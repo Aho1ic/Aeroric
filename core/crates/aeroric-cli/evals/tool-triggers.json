@@ -16,7 +16,7 @@
     },
     "read_session": {
       "should": [
-        "search_sessions 找到了 task-42 那个会话，把它的最后几条消息读给我看。",
+        "search_sessions 刚才找到了那个会话，它的 taskId 是 6F1C2A9E-3B7D-4E21-9A0C-55D2E8B41F07，把它的最后几条消息读给我看。",
         "继续读刚才那个会话被截断的那条消息，从 nextOffset 往后。",
         "看看我们这个会话前面说过的最近 40 条消息，确认我当时的要求。"
       ],

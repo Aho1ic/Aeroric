@@ -259,9 +259,10 @@ async function main() {
         const o = await runCase(opts, data, projectId, catalog, config, harness, c);
         appendFileSync(file, JSON.stringify(o) + "\n");
         done++;
-        const picked = o.calls[0] ?? null;
+        // 和 tool_eval.rs 一样：这一轮里调到过就算（2026-11-28 起），首选另记在结果里。
+        const called = o.calls.includes(c.tool);
         if (!o.listed || o.error) broken++;
-        if (c.should) { should++; if (picked === c.tool) hits++; } else { shouldNot++; if (picked === c.tool) wrong++; }
+        if (c.should) { should++; if (called) hits++; } else { shouldNot++; if (called) wrong++; }
         console.log(`[${done}/${list.length}] ${o.listed ? "" : "（没加载工具）"}${o.error ? `（出错：${o.error}）` : ""}${c.should ? "应" : "不应"} ${c.tool} → ${o.calls.join(" → ") || "不调用"}（${o.ended}）`);
       });
       console.log(`${harness}：应触发命中 ${hits}/${should}，误触发 ${wrong}/${shouldNot}，没加载工具或出错 ${broken} 条`);

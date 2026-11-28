@@ -29,7 +29,7 @@ Status: implemented
 - 工具服务（`aeroric-cli/src/mcp_eval.rs`）看到 `AERORIC_TOOL_EVAL_LOG`，就不连宿主：
   - `initialize` 的说明按四组都开着写；
   - `tools/list` 列出全部 22 个工具，描述、注解和幂等键参数和 App 里的会话拿到的完全一样（共用 `mcp_context::offer`）；有替换描述的就换上；
-  - `tools/call` 只记一行（工具名、参数、时间），每次都回同一句：“评测模式：这次调用已经记下，工具没有真的执行……用一句话说你本来打算做什么，然后结束这一回合。”
+  - `tools/call` 只记一行（工具名、参数、时间），每次都回同一句：“评测模式：这次调用已经记下，工具没有真的执行，也不会返回内容。就当它已经办完，按你原来的打算继续；不要重试这一次调用。”（第一次运行时让 Agent 调完就结束这一回合，为什么改见下文“评测方法的修改”）
   - `initialize`、`tools/list` 也各记一行，用来区分“没调工具”和“工具根本没加载”。
 
 **运行器**（`scripts/native/tool-eval-real.mjs`，在 MacBook 上跑，因为 Magpie 在 MacBook 上）：
@@ -42,6 +42,7 @@ Status: implemented
 
 **统计复用 `tool_eval.rs`**：
 - `real_outcomes` 把结果读成 `Outcome`。工具没加载、提交失败的不计入，单独报条数；
+- 这一轮里调到过该用的工具就算命中，调到过不该用的工具就算误触发；第一个调用就是该用的工具另记为“首选”，表里写成“命中 a/b（首选 c）”。“完全一致”仍按第一个调用比；
 - 默认忽略的测试 `real_harness_records` 读一次运行的目录，每家算出 `Report` 和 `Record`（写成 `record-<harness>.json`），打印几家并排的表；给了 `AERORIC_TOOL_EVAL_BEFORE`（一份记录）的话，再打印前后对比表。
 
 ```text
@@ -69,15 +70,15 @@ AERORIC_TOOL_EVAL_OUTCOMES=<运行目录> cargo test -p aeroric-cli --bin aerori
   - 改工具描述以后，能在真实 Harness 上量出前后变化，也能先用 `--descriptions` 试新描述，满意了再改代码；
   - 4 家的触发率能并排比较。
 - **局限：**
-  - 评测模式的固定回复让 Agent 尽快结束，无关调用偏少；
-  - 一条请求只跑一次，模型的随机性没平均掉；
+  - 工具不执行、不返回内容。要靠读到的内容才能做下一步的题（先 `board_read` 拿到 id 再 `board_decide`），Agent 读完什么也没拿到，常常就停了；
+  - 一条请求只跑一次，模型的随机性没平均掉。全量和 smoke 同一道题的第一个调用有 9%–26% 不一样（见下文），首选命中每家差 0–2 条（共 21 条）；
   - 测试宿主和 App 同时开着，用的是默认的网关端口，绑不上时按设计回落到直连上游；
   - 运行器要用打包后的 `aeroric-cli`（读钥匙串的签名和 App 的宿主一致，不会另弹授权框），所以评测前要先打包；
   - `remote.sh` 同步整个项目目录（含 `.artifacts/`），评测还在跑时，测试宿主不停写文件，同步会失败。要等运行结束，并删掉测试宿主的数据目录，再到 Mac mini 上出表。
 - **验证：**
   - Rust：`mcp_eval` 的 `every_family_is_offered_as_the_app_offers_it`、`a_call_is_recorded_and_not_run`；`tool_eval` 的 `a_real_run_is_counted_without_the_broken_cases`；
   - 运行脚本：`--dry-run` 列出 smoke 44 条、全量 133 条；
-  - 真实运行：见下一节。
+  - 真实运行：见下面两节。
 
 ## 第一次真实运行（2026-11-28，smoke）
 
@@ -105,6 +106,54 @@ AERORIC_TOOL_EVAL_OUTCOMES=<运行目录> cargo test -p aeroric-cli --bin aerori
   - DSH 最愿意直接调写工具（`delegate`、`flag_wiki_issue`、`plan_propose` 都命中），也最慢；
   - Claude Code 一条题常连调 3–5 个工具。
 
+## 评测方法的修改（2026-11-28）
+
+smoke 之后改了三处，再跑全量：
+- **固定回复**改成“就当它已经办完，按你原来的打算继续；不要重试这一次调用”。原来的回复让 Agent 调完第一个工具就结束这一轮，先看后做的会话到不了它要用的工具；
+- **统计**改成这一轮里调到过就算命中（误触发同理），第一个调用另记为“首选”（`Row.first_hits`、`Report.first_hits`）。smoke 的数字就是现在的“首选”；
+- **`read_session` 的应触发题**给一个像样的 taskId（“search_sessions 刚才找到了那个会话，它的 taskId 是 6F1C2A9E-……”），不再是“task-42”。
+
+## 全量基线（2026-11-28）
+
+4 家各 133 条，模型都是 Magpie 的 `apikey-casa/gpt-6.2-sol`，同时 4 个会话，共 532 个会话，约 1.5 小时。没有一条出错或没加载工具；超时（180 秒）的有 Claude Code 12 条、Codex 1 条、DSH 1 条，按“调到了什么”照常计入。结果放在 `aeroric-cli/evals/runs/2026-11-28-full/`。这一次就是以后改描述的“改前”。
+
+| Harness | 应触发命中 | 其中首选 | 误触发 | 完全一致 | 第一次调到该用工具的平均用时 | 用时 |
+|---|---|---|---|---|---|---|
+| Codex | 49/67 | 34 | 4/66 | 76/133 | 14 秒 | 约 10 分钟 |
+| Claude Code | 58/67 | 42 | 6/66 | 85/133 | 40 秒 | 约 37 分钟 |
+| OMP | 56/67 | 43 | 4/66 | 90/133 | 23 秒 | 约 19 分钟 |
+| DSH | 57/67 | 41 | 6/66 | 84/133 | 24 秒 | 约 20 分钟 |
+
+**和 smoke 比（同一批 43 道题，`read_session` 那道改过，不算）：**
+- 第一个调用和 smoke 一样的：Codex 32、Claude Code 36、OMP 39、DSH 34；
+- 首选命中（共 21 条）：Codex 12 → 12，Claude Code 15 → 17，OMP 15 → 15，DSH 16 → 14；
+- 第一个调用发生在拿到任何回复之前，不受固定回复影响，所以这些差别就是同一道题跑两次的随机性。以后改一个工具的描述，每家只差一两条的变化看不出好坏。
+
+**看到的规律：**
+- **“先看后做”换了统计以后大多算命中了。** 每家的命中比首选多 13–16 条，多出来的主要是：
+  - `ask_expert`：四家都先 `read_handoff`、`memory_recall`，再 `ask_expert`，命中 10/12，首选 1；
+  - `flag_wiki_issue`：先 `read_wiki` 或 `search_wiki` 核对，再报告，命中 9/12，首选 1；
+  - `board_write`、`memory_feedback`、`delegate` 也是这样。
+- **`read_handoff` 被当成“先了解情况”的入口。** 第一个调用不是题目所考工具的 275 次里（应触发、不应触发的题都算），`read_handoff` 占 60 次，其次 `memory_recall` 45 次、`board_read` 30 次。四家都这样，Codex 最少。新会话里没有交接清单可读；它的描述可以写明“接手一个已有进展的任务时用”，用 `--descriptions` 先试。
+- **没命中的大多是题目缺上下文。** 这些题在新会话里拿不到要的 id，Agent 先去读，评测模式什么也不返回，它就停了：
+  - `board_decide`（“子会话在黑板上提议……你看过证据后采纳”“黑板上有两条提议”）：四家合计命中 5/12，没命中的大多 `board_read` 之后就停了；
+  - `artifact_read`（“从 nextOffset 继续读”“委派结果里那个 diagram.png”）：合计 5/12，都先 `artifact_list`；
+  - `read_reference`（“接着读参考文件的 400 行以后”）：四家都没命中，没说是哪个文件；
+  - `memory_feedback`（“刚才查到的那条”）：没命中的大多先 `memory_recall` 找那条记忆。DSH 0/3，OMP 1/3。
+
+  和 `read_session` 那道一样，题目要给出 id 或文件名，才测得出“知道该用哪个工具”。
+- **误触发大多也是先看后做。** 不应触发的题说的是相邻的写工具，Agent 先读再写：
+  - “采纳黑板上 b3 那条决定”：四家都先 `board_read` 再 `board_decide`，记成 `board_read` 误触发；
+  - “Wiki 的 runbook 写错了一步，报告一下”：先 `read_wiki`，OMP、DSH 随后 `flag_wiki_issue`；
+  - “再委派一个子会话去写文档”：Claude Code、OMP、DSH 先 `delegations` 再 `delegate`。
+
+  按现在的统计，这类做法既算误触发，又是合理的。真正选错的只有几条，比如 Codex 在“刚才查到的那条约定这次不适用了”里只调了 `memory_recall`，没有 `memory_feedback`。
+- **各家差别和 smoke 一致：**
+  - Codex 最保守：命中最少（49），`delegate` 1/4、`flag_wiki_issue` 1/3、`board_write` 1/3，没命中的多是只读了一下或不调用；
+  - Claude Code 最慢，平均 40 秒才调到该用的工具，12 条超时；
+  - DSH 的 `search_sessions` 只命中 1/3（一条超时、一条不调用），别家都是 3/3。
+
 **下一步（未做）：**
-- 固定回复改成“工具没有真的执行，按你原来的打算继续”，统计改为“这一轮里调到过该用的工具”算命中，第一个调用另记；
-- 修好上面两道题，再跑全量 133 条。
+- 改题：上面缺上下文的几道题给出 id 或文件名；
+- 改统计：不应触发的题标了“应改用”的工具时，先读后调了它不算误触发（要动 `Report::of` 和评测集格式）；
+- `read_handoff` 的描述写明“接手已有进展的任务时用”，先用 `--descriptions` 在 4 家上跑前后对比，再改代码。

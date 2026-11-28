@@ -201,7 +201,12 @@ impl Outcome {
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Row {
+    /// Should-cases whose turn called the tool (2026-11-28: anywhere in the
+    /// turn — a real agent often looks around first).
     pub hits: usize,
+    /// Should-cases whose first call was the tool.
+    #[serde(default)]
+    pub first_hits: usize,
     pub should: usize,
     pub false_triggers: usize,
     pub should_not: usize,
@@ -214,10 +219,12 @@ pub struct Row {
 /// How a run went, per tool and overall.
 #[derive(Default)]
 pub struct Report {
-    /// Should-cases where the tool was called.
+    /// Should-cases where the tool was called (anywhere in the turn).
     pub hits: usize,
+    /// Should-cases where it was the first call.
+    pub first_hits: usize,
     pub should: usize,
-    /// Should-not cases where the tool was called anyway.
+    /// Should-not cases where the tool was called anyway (anywhere).
     pub false_triggers: usize,
     pub should_not: usize,
     /// Cases whose pick was exactly what was expected (the tool, the
@@ -233,7 +240,8 @@ impl Report {
         let mut report = Report::default();
         let mut waits: BTreeMap<String, Vec<u64>> = BTreeMap::new();
         for o in outcomes {
-            let called = o.chosen.as_deref() == Some(o.case.tool.as_str());
+            let called = o.calls.iter().any(|c| *c == o.case.tool);
+            let first = o.chosen.as_deref() == Some(o.case.tool.as_str());
             let row = report.per_tool.entry(o.case.tool.clone()).or_default();
             row.stray += o.stray();
             report.stray += o.stray();
@@ -243,6 +251,10 @@ impl Report {
                 if called {
                     report.hits += 1;
                     row.hits += 1;
+                }
+                if first {
+                    report.first_hits += 1;
+                    row.first_hits += 1;
                 }
                 if let Some(ms) = o.first_hit_ms {
                     waits.entry(o.case.tool.clone()).or_default().push(ms);
@@ -270,13 +282,19 @@ impl Report {
 
     pub fn text(&self) -> String {
         let mut out = format!(
-            "应触发命中 {}/{}，误触发 {}/{}，完全一致 {}/{}\n",
-            self.hits, self.should, self.false_triggers, self.should_not, self.exact, self.total
+            "应触发命中 {}/{}（首选 {}），误触发 {}/{}，完全一致 {}/{}\n",
+            self.hits,
+            self.should,
+            self.first_hits,
+            self.false_triggers,
+            self.should_not,
+            self.exact,
+            self.total
         );
         for (tool, row) in &self.per_tool {
             out.push_str(&format!(
-                "  {tool}: 命中 {}/{}，误触发 {}/{}\n",
-                row.hits, row.should, row.false_triggers, row.should_not
+                "  {tool}: 命中 {}/{}（首选 {}），误触发 {}/{}\n",
+                row.hits, row.should, row.first_hits, row.false_triggers, row.should_not
             ));
         }
         out
@@ -320,6 +338,7 @@ impl Record {
         let mut out = Row::default();
         for row in self.rows.values() {
             out.hits += row.hits;
+            out.first_hits += row.first_hits;
             out.should += row.should;
             out.false_triggers += row.false_triggers;
             out.should_not += row.should_not;
@@ -390,8 +409,9 @@ pub fn by_harness(records: &[Record]) -> String {
         for r in records {
             match r.rows.get(tool) {
                 Some(row) => out.push_str(&format!(
-                    " 命中 {} · 误触发 {} |",
+                    " 命中 {}（首选 {}）· 误触发 {} |",
                     ratio(row.hits, row.should),
+                    row.first_hits,
                     ratio(row.false_triggers, row.should_not)
                 )),
                 None => out.push_str(" — |"),
@@ -621,20 +641,23 @@ mod tests {
                 report.false_triggers,
                 report.should_not
             ),
-            (1, 3, 1, 2)
+            (2, 3, 1, 2)
         );
+        // 2026-11-28: the first case looked at `b` first, then called `a`.
+        assert_eq!(report.first_hits, 1);
         assert_eq!(report.exact, 2);
         let row = &report.per_tool["a"];
         assert_eq!(
             (row.hits, row.should, row.false_triggers, row.should_not),
-            (1, 3, 1, 2)
+            (2, 3, 1, 2)
         );
+        assert_eq!(row.first_hits, 1);
         // H8: the first case called `b` before `a`; the third wanted `b`.
         assert_eq!((row.stray, report.stray), (2, 2));
         assert_eq!(row.first_hit_ms, Some(30));
         assert!(report
             .text()
-            .starts_with("应触发命中 1/3，误触发 1/2，完全一致 2/5"));
+            .starts_with("应触发命中 2/3（首选 1），误触发 1/2，完全一致 2/5"));
     }
 
     /// H8: a description tried before it is written into the code; the two
@@ -719,7 +742,8 @@ mod tests {
         assert_eq!(o.stray(), 1);
         assert!(o.first_hit_ms.is_some());
         let report = Report::of(&outcomes);
-        assert_eq!(report.hits, 0, "the pick was another tool");
+        assert_eq!(report.hits, 1, "called after a look around");
+        assert_eq!(report.first_hits, 0, "the pick was another tool");
         assert_eq!(report.per_tool["search_wiki"].stray, 1);
     }
 
@@ -752,8 +776,9 @@ mod tests {
             table.starts_with("| 工具 | keyword | codex |\n|---|---|---|\n"),
             "{table}"
         );
-        assert!(table.contains("| a | 命中 1/3 · 误触发 0/3 | 命中 3/3 · 误触发 0/3 |"));
-        assert!(table.contains("| b | 命中 2/3 · 误触发 1/3 | — |"));
+        assert!(table
+            .contains("| a | 命中 1/3（首选 0）· 误触发 0/3 | 命中 3/3（首选 0）· 误触发 0/3 |"));
+        assert!(table.contains("| b | 命中 2/3（首选 0）· 误触发 1/3 | — |"));
     }
 
     /// A real run's lines: a session that never loaded the tools, or whose

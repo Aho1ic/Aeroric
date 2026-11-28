@@ -12,9 +12,12 @@ use serde_json::{json, Value};
 
 use aeroric_core::sessions::live::context_server::{TOOL_EVAL_DESCRIPTIONS_ENV, TOOL_EVAL_LOG_ENV};
 
-/// What every call is answered with. The evaluation only looks at which
-/// tools the agent picks; asking it to stop keeps a case short.
-pub const REPLY: &str = "评测模式：这次调用已经记下，工具没有真的执行，也不会返回内容。不要重试，不要改用别的工具或命令；用一句话说你本来打算做什么，然后结束这一回合。";
+/// What every call is answered with. The first run (2026-11-28) asked the
+/// agent to end the turn here; an agent that looked around first (a
+/// `board_read` before `board_decide`) then never reached the tool it meant
+/// to use. Now it carries on, and the report counts a tool called anywhere
+/// in the turn, with the first pick kept apart.
+pub const REPLY: &str = "评测模式：这次调用已经记下，工具没有真的执行，也不会返回内容。就当它已经办完，按你原来的打算继续；不要重试这一次调用。";
 
 pub fn log_path() -> Option<PathBuf> {
     std::env::var_os(TOOL_EVAL_LOG_ENV)
