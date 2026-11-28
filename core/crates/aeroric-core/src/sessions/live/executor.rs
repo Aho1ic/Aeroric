@@ -707,10 +707,23 @@ impl StructuredExecutor {
             return Injection::NoServer;
         };
         let token = self.context_tokens.issue(task_id, project_id);
+        let mut env = vec![(super::context_server::TOKEN_ENV.into(), token)];
+        if let Some(dir) = super::context_server::tool_eval_dir() {
+            env.push((
+                super::context_server::TOOL_EVAL_LOG_ENV.into(),
+                dir.join(format!("{task_id}.jsonl"))
+                    .to_string_lossy()
+                    .into_owned(),
+            ));
+            let descriptions = super::context_server::TOOL_EVAL_DESCRIPTIONS_ENV;
+            if let Some(file) = std::env::var_os(descriptions).filter(|f| !f.is_empty()) {
+                env.push((descriptions.into(), file.to_string_lossy().into_owned()));
+            }
+        }
         let server = super::context_server::ContextServer {
             command: program,
             args: vec!["--data-dir".into(), data_dir, "mcp-context".into()],
-            env: vec![(super::context_server::TOKEN_ENV.into(), token)],
+            env,
         };
         if !session.set_context_server(server) {
             self.context_tokens.revoke(task_id);
@@ -798,6 +811,16 @@ impl StructuredExecutor {
     /// C8: what the context server's conditional families are offered on,
     /// asked as `aeroric-cli mcp-context` asks the host.
     fn offered_tools(&self, project_id: &str) -> super::tool_catalog::Offered {
+        // C8 real-harness evaluation: the opening speaks of every family,
+        // as the evaluation's context server offers them all.
+        if super::context_server::tool_eval_dir().is_some() {
+            return super::tool_catalog::Offered {
+                memory: true,
+                wiki: true,
+                references: true,
+                expert: true,
+            };
+        }
         super::tool_catalog::Offered {
             memory: self.memory.project_enabled(project_id),
             wiki: self.wikis.has_pages(project_id) && self.wikis.agent_access(project_id),

@@ -6,6 +6,7 @@ mod attach;
 mod client;
 mod ctx;
 mod mcp_context;
+mod mcp_eval;
 #[cfg(test)]
 mod tool_eval;
 

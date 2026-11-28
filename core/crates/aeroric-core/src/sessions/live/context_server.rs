@@ -19,6 +19,25 @@ pub const SERVER_NAME: &str = "aeroric_context";
 /// skill `aeroric` can call `"$AERORIC_CLI" --data-dir "$AERORIC_DATA_DIR" ctx`.
 pub const CLI_ENV: &str = "AERORIC_CLI";
 pub const DATA_DIR_ENV: &str = "AERORIC_DATA_DIR";
+/// C8 real-harness evaluation (2026-11-27): a test host started with this
+/// set to a folder runs the trigger evaluation — every session is offered
+/// every tool family, and its context server records each call in
+/// `<folder>/<task id>.jsonl` instead of running it. Never set by the App.
+pub const TOOL_EVAL_DIR_ENV: &str = "AERORIC_TOOL_EVAL_DIR";
+/// The file a session's context server records its calls in (set by the
+/// host from [`TOOL_EVAL_DIR_ENV`]).
+pub const TOOL_EVAL_LOG_ENV: &str = "AERORIC_TOOL_EVAL_LOG";
+/// H8 on a real harness: a JSON file (tool name → description) whose
+/// descriptions a test host's sessions are offered instead; the host passes
+/// it on to the context server.
+pub const TOOL_EVAL_DESCRIPTIONS_ENV: &str = "AERORIC_TOOL_EVAL_DESCRIPTIONS";
+
+/// The evaluation folder, when this host is a test host.
+pub fn tool_eval_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os(TOOL_EVAL_DIR_ENV)
+        .filter(|dir| !dir.is_empty())
+        .map(Into::into)
+}
 
 /// How to start the context server for one session.
 #[derive(Clone, Debug, PartialEq, Eq)]

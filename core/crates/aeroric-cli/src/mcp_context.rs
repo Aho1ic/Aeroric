@@ -259,6 +259,23 @@ fn method_of(tool: &str) -> Option<&'static str> {
     }
 }
 
+/// The tools as `tools/list` offers them: annotated, and a keyed tool takes
+/// an idempotency key.
+pub(crate) fn offer(mut list: Vec<Value>) -> Vec<Value> {
+    annotate(&mut list);
+    for tool in &mut list {
+        let keyed = tool["name"].as_str().is_some_and(|n| KEYED.contains(&n));
+        if let (true, Some(properties)) = (keyed, tool["inputSchema"]["properties"].as_object_mut())
+        {
+            properties.insert(
+                KEY_ARGUMENT.into(),
+                json!({"type": "string", "description": "可选。自己起一个唯一的键；因为超时或断线要重试时带上同一个键，Aeroric 只执行一次并返回第一次的结果"}),
+            );
+        }
+    }
+    list
+}
+
 /// One MCP request → its response (`None` for notifications).
 async fn answer(
     client: &mut Option<HostClient>,
@@ -272,6 +289,9 @@ async fn answer(
         .and_then(Value::as_str)
         .unwrap_or_default();
     let params = message.get("params").cloned().unwrap_or(Value::Null);
+    if let Some(log) = crate::mcp_eval::log_path() {
+        return Some(reply(id, crate::mcp_eval::answer(&log, method, &params)));
+    }
     let result = match method {
         "initialize" => {
             let memory = memory_enabled(client, data_dir, token).await;
@@ -345,33 +365,25 @@ async fn answer(
             {
                 list.extend(expert_tools().as_array().cloned().unwrap_or_default());
             }
-            annotate(&mut list);
-            for tool in &mut list {
-                let keyed = tool["name"].as_str().is_some_and(|n| KEYED.contains(&n));
-                if let (true, Some(properties)) =
-                    (keyed, tool["inputSchema"]["properties"].as_object_mut())
-                {
-                    properties.insert(
-                        KEY_ARGUMENT.into(),
-                        json!({"type": "string", "description": "可选。自己起一个唯一的键；因为超时或断线要重试时带上同一个键，Aeroric 只执行一次并返回第一次的结果"}),
-                    );
-                }
-            }
-            Ok(json!({"tools": list}))
+            Ok(json!({"tools": offer(list)}))
         }
         "tools/call" => Ok(call_tool(client, data_dir, token, &params).await),
         _ => Err(json!({"code": -32601, "message": format!("unknown method {method}")})),
     };
-    Some(match result {
+    Some(reply(id, result))
+}
+
+fn reply(id: Value, result: Result<Value, Value>) -> Value {
+    match result {
         Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
         Err(error) => json!({"jsonrpc": "2.0", "id": id, "error": error}),
-    })
+    }
 }
 
 /// R4-3: Codex defers this server's tools and shows the model only these
 /// instructions, so a tool family they leave out is never loaded. The first
 /// Wiki evaluation had all 16 sessions skip the Wiki for exactly that reason.
-fn instructions(memory: bool, wiki: bool, references: bool, expert: bool) -> String {
+pub(crate) fn instructions(memory: bool, wiki: bool, references: bool, expert: bool) -> String {
     // H3: the same sentence the opening's purpose carries.
     aeroric_core::sessions::live::opening::tool_uses(
         aeroric_core::sessions::live::tool_catalog::Offered {

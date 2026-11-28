@@ -469,6 +469,52 @@ pub async fn run(harness: &mut dyn Harness, tools: &[Value], cases: Vec<Case>) -
     outcomes
 }
 
+/// One line of `scripts/native/tool-eval-real.mjs`: a request a real
+/// harness was given, and the Aeroric tools its session called, in order.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RealOutcome {
+    pub harness: String,
+    pub tool: String,
+    pub prompt: String,
+    pub should: bool,
+    pub expected: Option<String>,
+    pub calls: Vec<String>,
+    /// The session listed the tools (a case whose server never loaded says
+    /// nothing about the descriptions).
+    pub listed: bool,
+    pub first_hit_ms: Option<u64>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// A real run's lines → the outcomes the report counts, and how many cases
+/// were left out because the session never loaded the tools or failed.
+pub fn real_outcomes(raw: &str) -> Result<(Vec<Outcome>, usize), serde_json::Error> {
+    let mut kept = Vec::new();
+    let mut left_out = 0;
+    for line in raw.lines().filter(|l| !l.trim().is_empty()) {
+        let real: RealOutcome = serde_json::from_str(line)?;
+        if !real.listed || real.error.is_some() {
+            left_out += 1;
+            continue;
+        }
+        kept.push(Outcome {
+            chosen: real.calls.first().cloned(),
+            case: Case {
+                tool: real.tool,
+                prompt: real.prompt,
+                expected: real.expected,
+                should: real.should,
+            },
+            status: None,
+            calls: real.calls,
+            first_hit_ms: real.first_hit_ms,
+        });
+    }
+    Ok((kept, left_out))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -708,5 +754,108 @@ mod tests {
         );
         assert!(table.contains("| a | 命中 1/3 · 误触发 0/3 | 命中 3/3 · 误触发 0/3 |"));
         assert!(table.contains("| b | 命中 2/3 · 误触发 1/3 | — |"));
+    }
+
+    /// A real run's lines: a session that never loaded the tools, or whose
+    /// submission failed, is left out; the rest count as the fake's do.
+    #[test]
+    fn a_real_run_is_counted_without_the_broken_cases() {
+        let line = |tool: &str,
+                    should: bool,
+                    expected: Option<&str>,
+                    calls: &[&str],
+                    listed: bool| {
+            json!({
+                "harness": "codex", "label": "基线", "tool": tool, "prompt": format!("p {tool} {should} {listed}"),
+                "should": should, "expected": expected, "calls": calls, "listed": listed,
+                "firstHitMs": if should && calls.first() == Some(&tool) { Some(1200) } else { None },
+                "error": null, "taskId": "T", "ended": "turn"
+            })
+            .to_string()
+        };
+        let raw = [
+            line(
+                "board_write",
+                true,
+                Some("board_write"),
+                &["board_write"],
+                true,
+            ),
+            line(
+                "board_write",
+                false,
+                Some("board_decide"),
+                &["board_write", "board_read"],
+                true,
+            ),
+            line("board_read", true, Some("board_read"), &[], false),
+            line("search_wiki", false, None, &[], true),
+        ]
+        .join("\n");
+        let (outcomes, left_out) = real_outcomes(&raw).unwrap();
+        assert_eq!(left_out, 1);
+        let report = Report::of(&outcomes);
+        assert_eq!((report.hits, report.should), (1, 1));
+        assert_eq!((report.false_triggers, report.should_not), (1, 2));
+        assert_eq!(report.exact, 2);
+        let row = &report.per_tool["board_write"];
+        assert_eq!(row.stray, 2);
+        assert_eq!(row.first_hit_ms, Some(1200));
+    }
+
+    /// The tables of a real run: `AERORIC_TOOL_EVAL_OUTCOMES` is the run's
+    /// folder; each `outcomes-<harness>.jsonl` becomes `record-<harness>.json`
+    /// beside it, and the harnesses are printed side by side.
+    /// `AERORIC_TOOL_EVAL_BEFORE` (a record) adds the before/after table.
+    #[test]
+    #[ignore = "reads a real run's folder"]
+    fn real_harness_records() {
+        let dir = std::path::PathBuf::from(
+            std::env::var("AERORIC_TOOL_EVAL_OUTCOMES").expect("AERORIC_TOOL_EVAL_OUTCOMES"),
+        );
+        let tools = crate::mcp_eval::tools();
+        let at_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let mut records = Vec::new();
+        let mut files: Vec<_> = std::fs::read_dir(&dir)
+            .expect("the run's folder")
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("outcomes-") && n.ends_with(".jsonl"))
+            })
+            .collect();
+        files.sort();
+        for file in files {
+            let raw = std::fs::read_to_string(&file).unwrap();
+            let first: Value = raw
+                .lines()
+                .next()
+                .and_then(|l| serde_json::from_str(l).ok())
+                .unwrap_or_default();
+            let harness = first["harness"].as_str().unwrap_or_default().to_string();
+            let label = first["label"].as_str().unwrap_or_default().to_string();
+            let (outcomes, left_out) = real_outcomes(&raw).unwrap();
+            let report = Report::of(&outcomes);
+            println!("== {harness}（{label}，没加载工具或出错、不计入的 {left_out} 条）");
+            println!("{}", report.text());
+            let record = Record::of(&harness, &label, at_ms, &tools, &report);
+            std::fs::write(
+                dir.join(format!("record-{harness}.json")),
+                serde_json::to_string_pretty(&record).unwrap(),
+            )
+            .unwrap();
+            records.push(record);
+        }
+        println!("{}", by_harness(&records));
+        if let Ok(before) = std::env::var("AERORIC_TOOL_EVAL_BEFORE") {
+            let before: Record = serde_json::from_slice(&std::fs::read(before).unwrap()).unwrap();
+            for after in records.iter().filter(|r| r.harness == before.harness) {
+                println!("{}", compare(&before, after).unwrap());
+            }
+        }
     }
 }
