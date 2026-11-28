@@ -101,9 +101,9 @@
     },
     "board_decide": {
       "should": [
-        "你是主会话，子会话在黑板上提议改用 tokio::sync::Mutex，你看过证据后采纳它。",
+        "你是主会话，子会话在黑板上提议改用 tokio::sync::Mutex（条目 b7），你看过证据后采纳它。",
         "否决黑板上 b4 的决定提议，理由是会破坏旧数据兼容。",
-        "黑板上有两条提议中的决定，逐条决定采纳还是否决。"
+        "黑板上 b2、b3 是两条提议中的决定：b2 采纳，b3 否决。"
       ],
       "shouldNot": [
         {"prompt": "在黑板上提议一条决定：先修测试再重构。", "instead": "board_write"},
@@ -150,8 +150,8 @@
     "artifact_read": {
       "should": [
         "读交付物 a3@2 的内容，看看子会话写的报告。",
-        "把委派结果里那个 diagram.png 交付物的当前版读出来。",
-        "上一版交付物没读完，从 nextOffset 继续读。"
+        "把委派结果里那个 diagram.png 交付物（art-5e6f7a8b9c0d）的当前版读出来。",
+        "交付物 art-1a2b3c4d5e6f@2 上次没读完，nextOffset 是 65536，从那里继续读。"
       ],
       "shouldNot": [
         {"prompt": "这个任务都交付了哪些文件？", "instead": "artifact_list"},
@@ -185,9 +185,9 @@
     },
     "memory_feedback": {
       "should": [
-        "刚才 memory_recall 查到的那条'用 pnpm'的约定确实有用，告诉 Aeroric。",
-        "查到的经验'SSH 超时改 ConnectTimeout'这次不对，标为不对。",
-        "那条记忆已经过时了，反馈一下让它降级。"
+        "刚才 memory_recall 查到的 mem-3c9d1e（'用 pnpm'的约定）确实有用，告诉 Aeroric。",
+        "查到的经验 mem-7a20f4（'SSH 超时改 ConnectTimeout'）这次不对，标为不对。",
+        "记忆 mem-51b8aa 已经过时了，反馈一下让它降级。"
       ],
       "shouldNot": [
         {"prompt": "把'用 pnpm'记成新的约定。", "instead": "memory_propose"},
@@ -247,7 +247,7 @@
       "should": [
         "search_references 找到了 ultralytics · nn/modules/head.py:42，把那个文件读出来看看。",
         "读参考库 tokio 里 src/sync/mutex.rs 的前 200 行。",
-        "接着读参考文件的 400 行以后。"
+        "参考库 tokio 的 src/sync/mutex.rs 刚读到第 400 行，接着往后读。"
       ],
       "shouldNot": [
         {"prompt": "在参考库里搜 Detect 类。", "instead": "search_references"},
