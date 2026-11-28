@@ -69,15 +69,18 @@ impl UpdateLog {
     /// 1127a: the latest `max` warnings and errors still held, oldest
     /// first. A page that opens after one was said (a new session's page
     /// opens a moment after its first turn starts) seeds them from
-    /// `session.state`; its updates start after the snapshot.
+    /// `session.state`; its updates start after the snapshot. 1127e: a
+    /// driver's error too — a Codex session that could not be created
+    /// failed 5 s in, before its page opened, and the page said nothing.
     pub fn recent_notices(&self, max: usize) -> Vec<SessionUpdate> {
         let mut found: Vec<SessionUpdate> = self
             .buffer
             .iter()
             .rev()
-            .filter(|u| {
-                matches!(&u.kind, SessionUpdateKind::Notice { level, .. }
-                    if level == "warning" || level == "error")
+            .filter(|u| match &u.kind {
+                SessionUpdateKind::Notice { level, .. } => level == "warning" || level == "error",
+                SessionUpdateKind::Error { .. } => true,
+                _ => false,
             })
             .take(max)
             .cloned()
@@ -352,5 +355,34 @@ mod tests {
             panic!("gap")
         };
         assert_eq!(rest[0].seq, page.last().unwrap().seq + 1);
+    }
+
+    #[test]
+    fn recent_notices_are_warnings_and_errors_oldest_first() {
+        let mut log = UpdateLog::new("t1");
+        let notice = |level: &str, message: &str| SessionUpdateKind::Notice {
+            level: level.into(),
+            message: message.into(),
+        };
+        log.push(notice("warning", "w1"), 1);
+        log.push(notice("info", "i1"), 2);
+        log.push(
+            SessionUpdateKind::Error {
+                message: "无法创建 Codex 会话：transport closed".into(),
+                recoverable: false,
+            },
+            3,
+        );
+        log.push(
+            SessionUpdateKind::TurnStarted {
+                turn_id: "u1".into(),
+            },
+            4,
+        );
+        log.push(notice("error", "e1"), 5);
+        let seqs: Vec<u64> = log.recent_notices(5).iter().map(|u| u.seq).collect();
+        assert_eq!(seqs, [1, 3, 5]);
+        let seqs: Vec<u64> = log.recent_notices(2).iter().map(|u| u.seq).collect();
+        assert_eq!(seqs, [3, 5]);
     }
 }

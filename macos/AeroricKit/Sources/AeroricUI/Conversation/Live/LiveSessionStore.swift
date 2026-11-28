@@ -333,7 +333,7 @@ public final class LiveSessionStore {
     private var dismissedRunaway: Set<String> = []
 
     @ObservationIgnored private let actions: any LiveSessionActions
-    @ObservationIgnored private var baseline = 0
+    @ObservationIgnored private var baseline = LiveHistoryMerge.Mark()
 
     public static let fastInterval: Duration = .milliseconds(50)
     public static let idleInterval: Duration = .milliseconds(500)
@@ -384,7 +384,7 @@ public final class LiveSessionStore {
             model = LiveSessionModel(state: state)
             retainApprovals(pending: state.pending)
             await reloadHistory()
-            baseline = LiveHistoryMerge.assistantCount(history)
+            baseline = LiveHistoryMerge.mark(history)
             // Review 2026-11-22: a check that ran before the page opened (a
             // commands-only one has no turn record to show it otherwise).
             if let update = try? await actions.lastAutoCheck(taskID: taskID) {
@@ -428,7 +428,7 @@ public final class LiveSessionStore {
                 await resync()
                 return false
             case let .applied(turnEnded):
-                if !wasActive && current.turnActive { baseline = LiveHistoryMerge.assistantCount(history) }
+                if !wasActive && current.turnActive { baseline = LiveHistoryMerge.mark(history) }
                 if stopping && !current.turnActive { stopping = false }
                 if current != model { model = current }
                 retainApprovals(pending: current.pending)
@@ -474,7 +474,7 @@ public final class LiveSessionStore {
             await reloadHistory()
             model = fresh
             retainApprovals(pending: state.pending)
-            baseline = LiveHistoryMerge.assistantCount(history)
+            baseline = LiveHistoryMerge.mark(history)
             resyncs &+= 1
             // Review 2026-11-22: a check that ran before the page opened (a
             // commands-only one has no turn record to show it otherwise).
@@ -655,9 +655,10 @@ public final class LiveSessionStore {
     /// N4 D3: after a turn, history replaces the live rows once it has them.
     private func settleTurn() async {
         await reloadHistory()
-        if LiveHistoryMerge.historyCaughtUp(baseline: baseline, history: history) {
+        if LiveHistoryMerge.historyCaughtUp(baseline: baseline, history: history,
+                                            failed: model?.lastEndFailed ?? false) {
             model?.clearItems()
-            baseline = LiveHistoryMerge.assistantCount(history)
+            baseline = LiveHistoryMerge.mark(history)
         }
         if let state = try? await actions.state(taskID: taskID) { self.state = state }
     }
@@ -694,7 +695,7 @@ public final class LiveSessionStore {
 
     public func retryHistory() async {
         await reloadHistory()
-        baseline = LiveHistoryMerge.assistantCount(history)
+        baseline = LiveHistoryMerge.mark(history)
     }
 
     /// A6: read `pageStep` more host pages, older first; later reloads keep
@@ -709,7 +710,7 @@ public final class LiveSessionStore {
             historyPages -= LiveHistory.pageStep
             return
         }
-        baseline = LiveHistoryMerge.assistantCount(history)
+        baseline = LiveHistoryMerge.mark(history)
     }
 
     public func dismissHistoryError() { historyError = nil }
@@ -752,7 +753,7 @@ public final class LiveSessionStore {
             return .ranCommand
         }
         let waits = afterTurn && turnActive
-        if !turnActive { baseline = LiveHistoryMerge.assistantCount(history) }
+        if !turnActive { baseline = LiveHistoryMerge.mark(history) }
         let receipt = try await actions.prompt(taskID: taskID, text: text, afterTurn: waits, references: references)
         model?.echo(text, afterTurn: waits, delivery: receipt.deliveryId)
         sharedWriters = receipt.sharedWriters

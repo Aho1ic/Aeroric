@@ -375,15 +375,18 @@ struct LiveNoticeRow: View {
         return String(message[message.index(message.startIndex, offsetBy: prefix.count)..<end])
     }
 
-    /// D3 (2026-10-30): an error that means the local login cannot serve
-    /// right now — spent quota or rate limit, or a login that needs signing
-    /// in again; the page then offers 「换到第三方模型」.
+    /// D3 (2026-10-30): an error that means the model cannot be served right
+    /// now — spent quota or rate limit, or credentials that need signing in
+    /// again; the page then offers 「换个模型」. 1127e: not 「本机登录」 —
+    /// the gateway behind the login also routes to other channels, and a
+    /// session moved onto the login keeps its earlier rows: a third-party
+    /// channel's spent balance read as the login's.
     static func loginTrouble(in message: String) -> String? {
         let text = message.lowercased()
         let spent = ["usage limit", "rate limit", "quota", "429", "额度", "限流"]
         let auth = ["401", "unauthorized", "本机登录已失效", "sign in again", "log in again"]
-        if spent.contains(where: text.contains) { return "本机登录额度已用完或被限流" }
-        if auth.contains(where: text.contains) { return "本机登录需要重新登录" }
+        if spent.contains(where: text.contains) { return "这个模型的额度已用完或被限流" }
+        if auth.contains(where: text.contains) { return "这个模型的登录需要重新登录" }
         return nil
     }
 

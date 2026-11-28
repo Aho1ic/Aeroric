@@ -200,6 +200,21 @@ final class LiveSessionModelTests: XCTestCase {
         XCTAssertTrue(model.items.isEmpty, "\(model.items)")
     }
 
+    /// 1127e: a Codex session that could not be created failed 5 s in,
+    /// before its page opened; the page showed the prompt and nothing else.
+    func testAnErrorSaidBeforeThePageOpenedIsShown() throws {
+        let state = try LiveSessionState.decode(.object([
+            "taskId": .string("t"), "live": .bool(false), "turnActive": .bool(false), "pending": .array([]),
+            "plan": .array([]), "latestSeq": .number("1"),
+            "notices": .array([.object([
+                "taskId": .string("t"), "seq": .number("1"), "atMs": .number("0"), "type": .string("error"),
+                "message": .string("无法创建 Codex 会话：transport closed"), "recoverable": .bool(false),
+            ])]),
+        ]))
+        let model = LiveSessionModel(state: state)
+        XCTAssertEqual(model.items, [.info(id: "seq1", level: "error", message: "无法创建 Codex 会话：transport closed")])
+    }
+
     /// A05: the latest check replaces the earlier one, goes stale once a later
     /// turn changes files, and only a failure offers a report for the agent.
     func testAutoCheckStatesAndStaleness() {
@@ -340,9 +355,28 @@ final class LiveSessionModelTests: XCTestCase {
     func testHistoryReplacesLiveRowsOnlyOnceItCaughtUp() {
         let before = [AeroricUI.SessionMessage(role: "user", content: [.text(text: "hi")]),
                       AeroricUI.SessionMessage(role: "assistant", content: [.text(text: "a")])]
-        XCTAssertFalse(LiveHistoryMerge.historyCaughtUp(baseline: 1, history: before))
+        let mark = LiveHistoryMerge.mark(before)
+        XCTAssertEqual(mark, LiveHistoryMerge.Mark(assistant: 1, user: 1))
+        XCTAssertFalse(LiveHistoryMerge.historyCaughtUp(baseline: mark, history: before))
         let after = before + [AeroricUI.SessionMessage(role: "assistant", content: [.text(text: "b")])]
-        XCTAssertTrue(LiveHistoryMerge.historyCaughtUp(baseline: 1, history: after))
+        XCTAssertTrue(LiveHistoryMerge.historyCaughtUp(baseline: mark, history: after))
+        // 1127e: a failed turn wrote the message and no answer.
+        let failed = before + [AeroricUI.SessionMessage(role: "user", content: [.text(text: "again")])]
+        XCTAssertFalse(LiveHistoryMerge.historyCaughtUp(baseline: mark, history: failed))
+        XCTAssertTrue(LiveHistoryMerge.historyCaughtUp(baseline: mark, history: failed, failed: true))
+    }
+
+    /// 1127e: Codex reports a spent quota as an error, then ends the turn
+    /// with the same words; the page showed them twice.
+    func testAFailureSaidAsAnErrorShowsOnce() {
+        var model = LiveSessionModel(state: state())
+        _ = model.apply(batch([
+            .turnStarted(turnId: "u"),
+            .error(message: "Quota exceeded.", recoverable: false),
+            .turnEnded(turnId: "u", reason: .failed, error: "Quota exceeded."),
+        ]))
+        XCTAssertEqual(model.items, [.notice(id: "seq2", message: "Quota exceeded.", recoverable: false)])
+        XCTAssertTrue(model.lastEndFailed)
     }
 
     func testUsageFormatting() {

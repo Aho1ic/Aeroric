@@ -570,6 +570,38 @@ async fn the_context_server_is_required() {
     assert_eq!(server["command"], "aeroric-cli");
 }
 
+/// 1127e: a session moved to another source is forked; the fork carries
+/// the opening and the context server, as a resume does. The peer checks
+/// the request against every snapshot in `contracts/codex/`.
+#[tokio::test]
+async fn a_fork_carries_the_opening_and_the_context_server() {
+    let mut h = start(CodexSessionSpec {
+        thread_id: Some(format!("{}th0", crate::sessions::live::FORK_PREFIX)),
+        ..spec()
+    });
+    assert!(h.session.set_instructions("# Aeroric 能做什么".into()));
+    assert!(h
+        .session
+        .set_context_server(crate::sessions::live::context_server::ContextServer {
+            command: "aeroric-cli".into(),
+            args: vec!["mcp-context".into()],
+            env: vec![("AERORIC_CONTEXT_TOKEN".into(), "t".into())],
+        }));
+    h.session.prompt("hi".into()).unwrap();
+    let mut peer = launched(&mut h.peers).await;
+    peer.handshake().await;
+    let fork = peer.expect("thread/fork").await;
+    assert_eq!(fork["params"]["threadId"], "th0");
+    assert_eq!(
+        fork["params"]["developerInstructions"],
+        "# Aeroric 能做什么"
+    );
+    let server = &fork["params"]["config"]["mcp_servers"]["aeroric_context"];
+    assert_eq!(server["command"], "aeroric-cli", "{fork}");
+    peer.reply(&fork, json!({"thread": {"id": "th1"}}));
+    peer.expect("turn/start").await;
+}
+
 /// E9: `/compact` and `/review` go out in Codex's terms. The peer checks
 /// both requests against every snapshot in `contracts/codex/`.
 #[tokio::test]

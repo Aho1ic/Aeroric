@@ -644,6 +644,13 @@ async fn attempt_target(
     let prepared = transforms::prepare_request(original_body, target, policy);
     let request_model = prepared.request_model.clone();
     let outbound_model = prepared.outbound_model.clone();
+    if route.counts_tokens_locally(target) {
+        return AttemptResult::Return(AttemptResponse::estimated_tokens(
+            original_body,
+            route.forward_path.clone(),
+            outbound_model,
+        ));
+    }
     let mut one_m_context = prepared.one_m_context;
     // Two bridges share the Chat Completions upstream: Codex Responses (existing)
     // and Claude Messages (4c). `chat_bridge` is "the upstream speaks Chat".
@@ -1763,6 +1770,28 @@ impl AttemptResponse {
             body: AttemptBody::Buffered(body),
             is_streaming: false,
             error_summary: Some(message),
+            endpoint,
+            outbound_model,
+            attempt_count: 0,
+        }
+    }
+
+    /// 1127e: `count_tokens` answered here, for a channel without it: about
+    /// four bytes of the request per token. Claude Code only uses it to
+    /// size the context, and the turn's own usage comes back from upstream.
+    fn estimated_tokens(body: &[u8], endpoint: String, outbound_model: String) -> Self {
+        let input_tokens = body.len().div_ceil(4).max(1);
+        let body = Bytes::from(
+            serde_json::to_vec(&json!({ "input_tokens": input_tokens })).unwrap_or_default(),
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        Self {
+            status: StatusCode::OK,
+            headers,
+            body: AttemptBody::Buffered(body),
+            is_streaming: false,
+            error_summary: None,
             endpoint,
             outbound_model,
             attempt_count: 0,
@@ -4170,6 +4199,69 @@ mod tests {
         assert_eq!(payload["type"], "message");
         assert_eq!(payload["content"][0]["type"], "text");
         assert_eq!(payload["content"][0]["text"], "Hi there");
+
+        router.stop().await.unwrap();
+        upstream_task.abort();
+        let _ = upstream_task.await;
+        remove_database(&database_path);
+    }
+
+    /// 1127e:Claude Code 的 count_tokens 遇上只会 Responses 的上游,由路由器估算回答,
+    /// 不转发(转发过去是 404,每轮约 30 条失败请求)。
+    #[tokio::test]
+    async fn claude_count_tokens_is_estimated_for_a_responses_upstream() {
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = hits.clone();
+        let upstream = Router::new().fallback(any(move |_request: Request| {
+            let seen = seen.clone();
+            async move {
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                (StatusCode::NOT_FOUND, "Invalid URL")
+            }
+        }));
+        let (upstream_address, upstream_task) = start_mock_upstream(upstream).await;
+        let target = UpstreamTarget::with_details(
+            "resp",
+            "Responses",
+            format!("http://{upstream_address}/v1"),
+            "",
+            vec!["gpt-test".to_string()],
+            false,
+            true,
+        )
+        .unwrap()
+        .with_upstream_protocol(crate::agent_connections::model::WireProtocol::Responses);
+        let database_path = temp_database_path();
+        let router = LocalRouterState::with_database_path(database_path.clone());
+        let info = router
+            .start(RouterRuntimeConfig::new(
+                "127.0.0.1",
+                unused_port(),
+                true,
+                runtime_with_target(
+                    RouterAgent::Claude,
+                    target,
+                    RouterAgentPolicy {
+                        active_target: "resp".to_string(),
+                        ..RouterAgentPolicy::default()
+                    },
+                ),
+            ))
+            .await
+            .unwrap();
+        let response = test_client()
+            .post(format!("{}/claude/v1/messages/count_tokens", info.base_url))
+            .json(&json!({
+                "model":"gpt-test",
+                "messages":[{"role":"user","content":"Hello there, how many tokens is this?"}]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let payload: Value = response.json().await.unwrap();
+        assert!(payload["input_tokens"].as_u64().unwrap() > 0);
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
 
         router.stop().await.unwrap();
         upstream_task.abort();

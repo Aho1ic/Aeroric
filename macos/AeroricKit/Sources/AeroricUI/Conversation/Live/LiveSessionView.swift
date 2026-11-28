@@ -491,7 +491,7 @@ public struct LiveSessionView: View {
                         .font(.system(size: AeroricType.secondary))
                         .foregroundStyle(AeroricColor.textSecondary)
                         .lineLimit(1)
-                    Button("换到第三方模型") { modelPickerRequest += 1 }
+                    Button("换个模型") { modelPickerRequest += 1 }
                         .buttonStyle(AeroricCapsuleButtonStyle(.tinted, compact: true))
                         .fixedSize()
                         .accessibilityIdentifier("session.live.login-trouble.switch")

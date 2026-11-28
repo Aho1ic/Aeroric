@@ -34,8 +34,8 @@ final class LoginGatewayTests: XCTestCase {
     }
 
     func testLoginTroubleIsRecognisedOnlyForQuotaAndSignIn() {
-        XCTAssertEqual(LiveNoticeRow.loginTrouble(in: "You've hit your usage limit. Try again later."), "本机登录额度已用完或被限流")
-        XCTAssertEqual(LiveNoticeRow.loginTrouble(in: "unexpected status 401 Unauthorized"), "本机登录需要重新登录")
+        XCTAssertEqual(LiveNoticeRow.loginTrouble(in: "You've hit your usage limit. Try again later."), "这个模型的额度已用完或被限流")
+        XCTAssertEqual(LiveNoticeRow.loginTrouble(in: "unexpected status 401 Unauthorized"), "这个模型的登录需要重新登录")
         XCTAssertNil(LiveNoticeRow.loginTrouble(in: "stream disconnected before completion"))
     }
 }

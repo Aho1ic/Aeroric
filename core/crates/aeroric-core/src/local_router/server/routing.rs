@@ -91,6 +91,19 @@ impl SelectedRoute {
             && self.forward_path.trim_end_matches('/') == "/v1/messages"
     }
 
+    /// 1127e: Claude Code asks `count_tokens` before and during each turn.
+    /// A channel that does not speak Messages — one the router pivots to
+    /// Responses, or bridges to Chat — has no such endpoint: forwarded, each
+    /// ask came back 404 (about 30 failed requests a turn in the gateway's
+    /// records). The router answers it with an estimate instead.
+    pub(super) fn counts_tokens_locally(&self, target: &UpstreamTarget) -> bool {
+        use crate::agent_connections::model::WireProtocol;
+        self.agent == RouterAgent::Claude
+            && self.forward_path.trim_end_matches('/') == "/v1/messages/count_tokens"
+            && (matches!(target.upstream_protocol(), Some(WireProtocol::Responses))
+                || target.enable_chat_completions_proxy())
+    }
+
     /// Set only by config routing, from the channel's declared protocol.
     pub(super) fn pivot(&self, target: &UpstreamTarget) -> Option<Pivot> {
         use crate::agent_connections::model::WireProtocol;

@@ -292,6 +292,9 @@ public struct LiveSessionModel: Equatable, Sendable {
     public private(set) var stats = SessionStats()
     public private(set) var config: LiveConfig
     public private(set) var turnActive: Bool
+    /// 1127e: the latest turn that ended failed (history then catches up
+    /// with the person's message alone).
+    public private(set) var lastEndFailed = false
     /// A05: the last finished turn's working-tree changes. Kept apart from
     /// `items`, which history replaces after a turn.
     public private(set) var lastTurnChanges: LiveTurnChanges?
@@ -330,10 +333,18 @@ public struct LiveSessionModel: Equatable, Sendable {
         // page opens a moment after its first turn starts, and an MCP
         // server's failure comes 0.2 s in). From a finished turn they go
         // when the next one settles; from the running one, as usual.
+        // 1127e: a driver's error too (a Codex session that could not be
+        // created failed before its page opened), shown as an error line.
         for update in state.notices {
-            guard case let .notice(level, message) = update.kind else { continue }
             let id = "seq\(update.seq)"
-            items.append(.info(id: id, level: level, message: message))
+            switch update.kind {
+            case let .notice(level, message):
+                items.append(.info(id: id, level: level, message: message))
+            case let .error(message, _):
+                items.append(.info(id: id, level: "error", message: message))
+            default:
+                continue
+            }
             if !state.turnActive { keptNotices.insert(id) }
         }
     }
@@ -476,8 +487,17 @@ public struct LiveSessionModel: Equatable, Sendable {
             pending.removeAll()
             questions.removeAll()
             deliverSteers()
+            lastEndFailed = reason == .failed
             if reason == .failed {
-                items.append(.notice(id: "seq\(update.seq)", message: error ?? "这一轮失败了", recoverable: false))
+                // 1127e: Codex says the failure as an error just before; once is enough.
+                let message = error ?? "这一轮失败了"
+                let said = items.suffix(3).contains {
+                    if case let .notice(_, earlier, _) = $0 { return earlier == message }
+                    return false
+                }
+                if !said {
+                    items.append(.notice(id: "seq\(update.seq)", message: message, recoverable: false))
+                }
             } else if reason == .interrupted {
                 items.append(.notice(id: "seq\(update.seq)", message: "已中断", recoverable: true))
             }
@@ -642,12 +662,30 @@ public struct LiveSessionModel: Equatable, Sendable {
 /// live rows give way to history only once history has grown past what it held
 /// when those rows began.
 public enum LiveHistoryMerge {
-    public static func assistantCount(_ history: [SessionMessage]) -> Int {
-        history.filter { $0.role == "assistant" }.count
+    /// Where history stood when the page last caught up: its answers and
+    /// the person's messages.
+    public struct Mark: Equatable, Sendable {
+        public var assistant: Int
+        public var user: Int
+
+        public init(assistant: Int = 0, user: Int = 0) {
+            self.assistant = assistant
+            self.user = user
+        }
     }
 
-    public static func historyCaughtUp(baseline: Int, history: [SessionMessage]) -> Bool {
-        assistantCount(history) > baseline
+    public static func mark(_ history: [SessionMessage]) -> Mark {
+        Mark(assistant: history.filter { $0.role == "assistant" }.count,
+             user: history.filter { $0.role == "user" }.count)
+    }
+
+    /// History holds the turn that just ended: an answer past the mark.
+    /// 1127e: a failed turn has no answer — its message past the mark is
+    /// enough (history already shows it as 没跑成 with the error). Until
+    /// then the live rows stayed, and the message and error showed twice.
+    public static func historyCaughtUp(baseline: Mark, history: [SessionMessage], failed: Bool = false) -> Bool {
+        let now = mark(history)
+        return now.assistant > baseline.assistant || (failed && now.user > baseline.user)
     }
 }
 

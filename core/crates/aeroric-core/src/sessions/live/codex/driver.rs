@@ -573,8 +573,21 @@ impl Actor {
         }
         let response = match &thread_id {
             Some(thread) => match crate::sessions::live::fork_source(thread) {
+                // 1127e: the fork carries the opening and the config (the
+                // Aeroric context server) as a resume does. Sent bare, a
+                // session moved to another source lost Aeroric's tools for
+                // its first turn there ("aeroric_context 没有启动").
                 Some(source) => client
-                    .request("thread/fork", json!({"threadId": source}))
+                    .request("thread/fork", {
+                        let mut params = json!({"threadId": source});
+                        if let Some(text) = &instructions {
+                            params["developerInstructions"] = json!(text);
+                        }
+                        if let Some(config) = &config {
+                            params["config"] = config.clone();
+                        }
+                        params
+                    })
                     .await
                     .map_err(|e| format!("无法分叉 Codex 会话：{e}"))?,
                 None => client
