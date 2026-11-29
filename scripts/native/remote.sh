@@ -4,7 +4,8 @@
 #
 #   scripts/native/remote.sh sync        同步仓库和 ../dbx 到远端
 #   scripts/native/remote.sh run <命令>  同步后，在远端仓库根目录跑一条 shell 命令
-#   scripts/native/remote.sh verify      同步后跑全量验证，打印摘要（日志留在远端 logs/）
+#   scripts/native/remote.sh verify      同步后跑全量验证，打印摘要（日志留在远端 logs/）；
+#                                        任何一步没过，最后一行写“没通过”，以 1 退出
 #   scripts/native/remote.sh build       同步后远端 pnpm native:build，成功才把 .app 拷回本机
 #   scripts/native/remote.sh status      远端磁盘余量与各产物目录大小
 #
@@ -109,23 +110,36 @@ EOF
 }
 
 verify_script() {
+  # 每一步的退出码都记下，任何一步没过，verify 以 1 退出（2026-11-29：以前总是 0，
+  # Rust 测试挂了只能靠读计数发现）。prelude 开了 pipefail，`| tail` 不会吞掉退出码。
   cat <<'EOF'
 log=~/LOGDIR/verify-$(date +%Y%m%d-%H%M%S)
 mkdir -p "$log"
-(cd core && cargo fmt --check >/dev/null 2>&1); echo "fmt $?"
+bad=""
+step() { [ "$1" -eq 0 ] || bad="$bad $2"; }
+(cd core && cargo fmt --check >/dev/null 2>&1); r=$?; echo "fmt $r"; step $r fmt
 (cd core && cargo fmt --check 2>&1 | grep '^Diff in' | head -5)
 s=$(date +%s)
-(cd core && cargo test --workspace --no-fail-fast > "$log/ws.log" 2>&1); echo "ws rc=$? secs=$(( $(date +%s) - s ))"
+(cd core && cargo test --workspace --no-fail-fast > "$log/ws.log" 2>&1); r=$?
+echo "ws rc=$r secs=$(( $(date +%s) - s ))"; step $r ws
 awk '/test result:/ {p+=$4; f+=$6} END {print "passed", p, "failed", f}' "$log/ws.log"
 grep -E '^test .* FAILED|panicked' "$log/ws.log" | head -10
-node scripts/native/contracts.mjs --check 2>&1 | tail -1
-swift test --package-path macos/AeroricKit > "$log/swift.log" 2>&1; echo "swift rc=$?"
+node scripts/native/contracts.mjs --check 2>&1 | tail -1; step $? contracts
+swift test --package-path macos/AeroricKit > "$log/swift.log" 2>&1; r=$?; echo "swift rc=$r"; step $r swift
 grep -E "Test Suite 'Aeroric[A-Za-z]+\.xctest' (passed|failed)" "$log/swift.log"
-pnpm native:build > "$log/build.log" 2>&1; echo "build rc=$?"
+pnpm native:build > "$log/build.log" 2>&1; r=$?; echo "build rc=$r"; step $r build
 tail -1 "$log/build.log"
-pnpm -s verify-notes 2>&1 | tail -2
-pnpm -s verify-docs 2>&1 | tail -1
+pnpm -s verify-notes 2>&1 | tail -2; step $? notes
+pnpm -s verify-docs 2>&1 | tail -1; step $? docs
 echo "日志：$log"
+EOF
+}
+
+# verify 的结论放在磁盘报告之后，最后一行就是结论。
+verify_verdict() {
+  cat <<'EOF'
+if [ -n "$bad" ]; then echo "--- 没通过：${bad# }"; exit 1; fi
+echo "--- 全部通过"
 EOF
 }
 
@@ -142,7 +156,7 @@ case "$cmd" in
     ;;
   verify)
     sync
-    { prelude; verify_script | sed "s#LOGDIR#$dir/logs#"; report; } | remote bash -s
+    { prelude; verify_script | sed "s#LOGDIR#$dir/logs#"; report; verify_verdict; } | remote bash -s
     ;;
   build)
     sync

@@ -44,6 +44,7 @@ scripts/native/remote.sh status          # 远端磁盘余量与产物大小
 - `native:generate` 钉死 XcodeGen 2.46.0：远端在 `<目录>/tools/xcodegen-2.46.0/` 放一份（从本机 Homebrew 的 `Cellar/xcodegen/2.46.0` 原样拷过去），脚本把它排在 PATH 最前。
 - 远端磁盘有限：编译不留增量缓存，调试信息只留行号；`core/target` 超过 `AERORIC_REMOTE_MAX_TARGET_GB`（默认 60）时先 `cargo clean`；每次结束报告磁盘余量。
 - 几个地址（比如局域网和 WireGuard）是同一台机器：主机密钥按别名 `aeroric-remote` 记，第一次连接时记下，之后换了地址也核对同一把，密钥变了就拒绝。
+- `verify` 任何一步没过，最后一行写“没通过：<哪几步>”，以 1 退出；全过写“全部通过”，以 0 退出。
 - 同一时间只跑一次（远端 `.lock` 目录）。日志留在远端 `<目录>/logs/`。测试在远端临时目录里留下的 `aeroric-*` 目录，每次运行结束时删掉这次新建的。
 - 本机打包是临时签名（ad-hoc），远端打包也是，拷回来的 .app 与本机打的等价。
 
