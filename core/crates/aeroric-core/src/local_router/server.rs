@@ -656,9 +656,13 @@ async fn attempt_target(
     // and Claude Messages (4c). `chat_bridge` is "the upstream speaks Chat".
     let bridge = route.bridges_responses_to_chat(target);
     // CU F1: a Codex request's namespaced (MCP) tools, to split their calls back.
+    // 1128a: from the prepared body, which no longer offers a tool list left
+    // in the history by an earlier model.
     let namespaces = if bridge || route.pivot(target) == Some(Pivot::CodexToMessages) {
-        serde_json::from_slice::<Value>(original_body)
-            .map(|body| tool_namespaces(&body))
+        prepared
+            .json
+            .as_ref()
+            .map(tool_namespaces)
             .unwrap_or_default()
     } else {
         Default::default()

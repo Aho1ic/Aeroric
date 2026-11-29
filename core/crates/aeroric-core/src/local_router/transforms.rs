@@ -51,6 +51,8 @@ pub fn prepare_request(
     if let Some(fallback) = target.fallback() {
         rewrite_effort(&mut value, &fallback.effort);
     }
+    drop_stale_tool_lists(&mut value);
+    drop_stale_deferred_notes(&mut value);
 
     let bytes = serde_json::to_vec(&value).unwrap_or_else(|_| body.to_vec());
     PreparedRequest {
@@ -60,6 +62,127 @@ pub fn prepare_request(
         outbound_model,
         one_m_context,
     }
+}
+
+/// 1128a: a Codex request that lists its tools in `tools` declares them
+/// all there. Codex sends `additional_tools` input items only to a model it
+/// runs in Responses Lite, where they replace `tools`; one still in the
+/// history is what an earlier model of the session was offered. A session
+/// moved from such a model (code-mode `exec`, the MCP tools nested in it)
+/// to deepseek kept that item: the Chat bridge offered `exec` beside the
+/// real tools, the model called it, Codex answered "unsupported custom tool
+/// call: exec", and the model said Aeroric's tools were gone. A Responses
+/// upstream flattened both lists and refused the request ("Top-level
+/// function names conflict with flattened namespace tools"). Returns
+/// whether any was dropped.
+pub fn drop_stale_tool_lists(body: &mut Value) -> bool {
+    if !body.get("tools").is_some_and(Value::is_array) {
+        return false;
+    }
+    let Some(input) = body.get_mut("input").and_then(Value::as_array_mut) else {
+        return false;
+    };
+    let before = input.len();
+    input.retain(|item| item.get("type").and_then(Value::as_str) != Some("additional_tools"));
+    input.len() != before
+}
+
+/// 目检 1129a: Codex tells the model in a `<tools>` block which tool
+/// namespaces are deferred (to be loaded through its tool search), and on a
+/// later turn which of them are no longer ("Removed deferred tool
+/// namespaces: - mcp__aeroric_context … No deferred tool namespaces
+/// remain."). A session moved from GPT (Aeroric's tools deferred) to
+/// deepseek (offered directly) got the second note on its first turn; the
+/// model read "removed" as the tools being gone, looked for them with
+/// `list_mcp_resources`, and answered "The Aeroric context tools are not
+/// available in this session". A note whose namespaces this request offers
+/// directly in `tools` says nothing true any more and is dropped, the
+/// earlier "Deferred tool namespaces" one too. Returns whether any was.
+pub fn drop_stale_deferred_notes(body: &mut Value) -> bool {
+    let Some(tools) = body.get("tools").and_then(Value::as_array) else {
+        return false;
+    };
+    let direct: std::collections::HashSet<String> = tools
+        .iter()
+        .filter(|tool| tool.get("type").and_then(Value::as_str) == Some("namespace"))
+        .filter(|tool| {
+            !tool
+                .get("tools")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .any(|inner| inner.get("defer_loading").and_then(Value::as_bool) == Some(true))
+        })
+        .filter_map(|tool| tool.get("name").and_then(Value::as_str))
+        .map(str::to_string)
+        .collect();
+    if direct.is_empty() {
+        return false;
+    }
+    let Some(input) = body.get_mut("input").and_then(Value::as_array_mut) else {
+        return false;
+    };
+    let mut dropped = false;
+    for item in input.iter_mut() {
+        if !matches!(
+            item.get("role").and_then(Value::as_str),
+            Some("developer" | "system")
+        ) {
+            continue;
+        }
+        let Some(content) = item.get_mut("content").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        let before = content.len();
+        content.retain(|block| {
+            !block
+                .get("text")
+                .and_then(Value::as_str)
+                .is_some_and(|text| is_stale_deferred_note(text, &direct))
+        });
+        dropped |= content.len() != before;
+    }
+    input.retain(|item| {
+        item.get("content")
+            .and_then(Value::as_array)
+            .is_none_or(|content| !content.is_empty())
+    });
+    dropped
+}
+
+/// A `<tools>` block that lists deferred (or no longer deferred) namespaces,
+/// each one offered directly by the request.
+fn is_stale_deferred_note(text: &str, direct: &std::collections::HashSet<String>) -> bool {
+    let text = text.trim();
+    let Some(body) = text
+        .strip_prefix("<tools>")
+        .and_then(|rest| rest.strip_suffix("</tools>"))
+    else {
+        return false;
+    };
+    let mut lines = body.lines().map(str::trim).filter(|line| !line.is_empty());
+    let Some(heading) = lines.next() else {
+        return false;
+    };
+    if !matches!(
+        heading,
+        "Deferred tool namespaces:" | "Removed deferred tool namespaces:"
+    ) {
+        return false;
+    }
+    let mut listed = 0;
+    for line in lines {
+        if let Some(entry) = line.strip_prefix("- ") {
+            let namespace = entry.split(':').next().unwrap_or_default().trim();
+            if !direct.contains(namespace) {
+                return false;
+            }
+            listed += 1;
+        } else if line != "No deferred tool namespaces remain." {
+            return false;
+        }
+    }
+    listed > 0
 }
 
 /// R8-Q2: carry the reasoning tier over to a fallback model by label, or drop
@@ -404,6 +527,87 @@ mod tests {
         let plain = json!({"messages": [{"role": "assistant", "content": "ok"}]});
         assert!(strip_replayed_reasoning(&serde_json::to_vec(&plain).unwrap()).is_none());
         assert!(strip_replayed_reasoning(b"not json").is_none());
+    }
+
+    /// 1128a: the tool list an earlier model was offered, left in the
+    /// history, goes once the request lists its own tools; a Responses Lite
+    /// request, whose tools are those items, keeps them.
+    #[test]
+    fn a_tool_list_left_in_the_history_goes_once_the_request_lists_its_own() {
+        let old = json!({"type": "additional_tools", "role": "developer",
+            "tools": [{"type": "namespace", "name": "functions", "tools": [{"type": "custom", "name": "exec"}]}]});
+        let user = json!({"type": "message", "role": "user", "content": "hi"});
+        let mut body = json!({"model": "m", "tools": [{"type": "function", "name": "f"}],
+            "input": [old.clone(), user.clone()]});
+        assert!(drop_stale_tool_lists(&mut body));
+        assert_eq!(body["input"], json!([user.clone()]));
+        assert!(!drop_stale_tool_lists(&mut body));
+
+        let mut lite = json!({"model": "m", "input": [old.clone(), user.clone()]});
+        assert!(!drop_stale_tool_lists(&mut lite));
+        assert_eq!(lite["input"].as_array().unwrap().len(), 2);
+
+        let prepared = prepare_request(
+            &serde_json::to_vec(&json!({"model": "m", "tools": [], "input": [old, user]})).unwrap(),
+            &UpstreamTarget::with_details(
+                "t",
+                "T",
+                "https://example.com/v1",
+                "",
+                Vec::new(),
+                false,
+                false,
+            )
+            .unwrap(),
+            &RouterAgentPolicy::default(),
+        );
+        assert_eq!(prepared.json.unwrap()["input"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_deferred_note_goes_once_its_namespace_is_offered_directly() {
+        let deferred = "<tools>\nDeferred tool namespaces:\n- mcp__aeroric_context: Aeroric 上下文工具：检索、交接。\n</tools>";
+        let removed = "<tools>\nRemoved deferred tool namespaces:\n- mcp__aeroric_context: Aeroric 上下文工具：检索、交接。\nNo deferred tool namespaces remain.\n</tools>";
+        let other = "<tools>\nDeferred tool namespaces:\n- mcp__other: x\n</tools>";
+        let skills =
+            json!({"type": "input_text", "text": "<skills_instructions>s</skills_instructions>"});
+        let input = json!([
+            {"type": "message", "role": "developer", "content": [
+                {"type": "input_text", "text": "<collaboration_mode>c</collaboration_mode>"},
+                {"type": "input_text", "text": deferred}]},
+            {"type": "message", "role": "developer", "content": [skills.clone(), {"type": "input_text", "text": removed}]},
+            {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": other}]},
+            {"type": "message", "role": "user", "content": [{"type": "input_text", "text": removed}]},
+        ]);
+        let aeroric = json!({"type": "namespace", "name": "mcp__aeroric_context",
+            "tools": [{"type": "function", "name": "list_roles"}]});
+        let mut body = json!({"model": "m", "tools": [aeroric.clone()], "input": input.clone()});
+        assert!(drop_stale_deferred_notes(&mut body));
+        let kept = body["input"].as_array().unwrap();
+        assert_eq!(kept.len(), 4);
+        assert_eq!(kept[0]["content"].as_array().unwrap().len(), 1);
+        assert_eq!(kept[1]["content"], json!([skills]));
+        // A namespace not offered directly stays deferred; a user's words are never touched.
+        assert_eq!(kept[2]["content"][0]["text"], other);
+        assert_eq!(kept[3]["content"][0]["text"], removed);
+        assert!(!drop_stale_deferred_notes(&mut body));
+
+        // Still deferred (tool search), or no `tools` at all (Lite): kept.
+        let mut deferred_still = aeroric.clone();
+        deferred_still["tools"][0]["defer_loading"] = json!(true);
+        for mut body in [
+            json!({"model": "m", "tools": [deferred_still], "input": input.clone()}),
+            json!({"model": "m", "input": input.clone()}),
+        ] {
+            assert!(!drop_stale_deferred_notes(&mut body));
+            assert_eq!(body["input"], input);
+        }
+
+        // A message left with nothing goes.
+        let mut body = json!({"model": "m", "tools": [aeroric], "input": [
+            {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": deferred}]}]});
+        assert!(drop_stale_deferred_notes(&mut body));
+        assert_eq!(body["input"], json!([]));
     }
 
     #[test]

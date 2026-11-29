@@ -305,6 +305,42 @@ fn codex_merges_assistant_parts_and_dedups_adjacent_user_text() {
     );
 }
 
+/// 目检 1129a：被拒的一轮只留下用户消息、没有回答；同一句再发一次是另一条
+/// 消息。两条各带自己 id 的 user 项不合并，否则历史少了几轮，每轮的用时和
+/// “没跑成”从后往前对，就对到了更早的一轮上。
+#[test]
+fn codex_user_items_with_their_own_ids_stay_apart_even_with_the_same_text() {
+    let ask = |id: &str| {
+        format!(
+            r#"{{"type":"response_item","payload":{{"type":"message","id":"{id}","role":"user","content":[{{"type":"input_text","text":"Call list_roles"}}]}}}}"#
+        )
+    };
+    let started = r#"{"type":"event_msg","payload":{"type":"task_started"}}"#;
+    let lines = [
+        started.to_owned(),
+        ask("msg_1"),
+        started.to_owned(),
+        ask("msg_2"),
+        // Codex's own event for the same turn has no id: still folded in.
+        r#"{"type":"event_msg","payload":{"type":"user_message","message":"Call list_roles"}}"#.to_owned(),
+        r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"6"}]}}"#.to_owned(),
+    ];
+    let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let messages = parse_codex_session(&refs);
+    let shape: Vec<(String, Option<String>, usize)> = messages
+        .iter()
+        .map(|m| (m.role.clone(), m.message_id.clone(), m.content.len()))
+        .collect();
+    assert_eq!(
+        shape,
+        vec![
+            ("user".to_owned(), Some("msg_1".to_owned()), 1),
+            ("user".to_owned(), Some("msg_2".to_owned()), 1),
+            ("assistant".to_owned(), None, 1),
+        ]
+    );
+}
+
 /// 2026-11-08：Codex 原生多代理在落盘记录里是普通函数调用。形状取自 0.163 的
 /// 真实记录（v2 的 spawn 消息是加密串）和同版本 v1 的探针记录。
 #[test]

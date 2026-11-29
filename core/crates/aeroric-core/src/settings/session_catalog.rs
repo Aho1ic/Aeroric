@@ -396,9 +396,27 @@ fn model_detail(
     {
         limits.push("不支持图片".to_string());
     }
+    // 目检 1129a: the gateway picks among every candidate (priority, health),
+    // so a name two connections serve is labelled with both. Shown under the
+    // first alone, "ultrarouter › deepseek-v4.1-flash" went to 咕嘎咕嘎,
+    // which maps its own model to the same name.
+    let mut labels: Vec<&str> = Vec::new();
+    for candidate in &candidates {
+        let Some(label) = document
+            .connections
+            .iter()
+            .find(|c| c.id == candidate.connection_id)
+            .map(|c| c.label.as_str())
+        else {
+            continue;
+        };
+        if !labels.contains(&label) {
+            labels.push(label);
+        }
+    }
     Some(aeroric_protocol::submission::ModelDetail {
         model: name.to_string(),
-        connection: connection.label.clone(),
+        connection: labels.join(" / "),
         context_window: entry.context_window,
         limits,
     })
@@ -787,6 +805,24 @@ mod tests {
             !validate(&directory, &request).is_empty(),
             "agent must match"
         );
+    }
+
+    #[test]
+    fn a_model_two_connections_serve_is_labelled_with_both() {
+        let mut sources = sources(&[]);
+        let mut second = sources.connections.connections[0].clone();
+        second.id = "conn-second".into();
+        second.label = "Second".into();
+        second.models.truncate(1);
+        second.models[0].upstream_id = "up-a-1017".into();
+        sources.connections.connections.push(second);
+        let directory = catalog_with(&fields(), &sources, "p", "/synthetic", 0).unwrap();
+        let claude = entry(&directory, "agent-config:cfg-claude");
+        assert_eq!(claude.models, ["model-a"]);
+        assert_eq!(claude.model_details[0].connection, "Messages / Second");
+        // Pinned to one connection, it is that one's alone.
+        let codex = entry(&directory, "agent-config:cfg-codex");
+        assert_eq!(codex.model_details[0].connection, "Messages");
     }
 
     #[test]

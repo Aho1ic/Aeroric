@@ -117,7 +117,8 @@ pub fn parse_codex_session_line(line: &str, messages: &mut Vec<SessionMessage>) 
                                 });
                             }
                         } else {
-                            append_codex_user_message(messages, parts);
+                            let id = payload.and_then(|p| p.get("id")).and_then(Value::as_str);
+                            append_codex_user_item(messages, parts, id);
                         }
                     }
                 }
@@ -527,13 +528,27 @@ pub fn is_injected_context(text: &str) -> bool {
     text.starts_with('<') || text.starts_with("# AGENTS.md instructions")
 }
 
-pub fn append_codex_user_message(
+pub fn append_codex_user_message(messages: &mut Vec<SessionMessage>, content: Vec<SessionContent>) {
+    append_codex_user_item(messages, content, None);
+}
+
+/// 目检 1129a: `id` is the rollout item's own id (`msg_…`). Two user items
+/// with ids of their own are two messages even with the same text: a turn
+/// the API refused leaves its message with no answer, and the person sends
+/// the same words again. Only Codex's `user_message` event, which has no
+/// id, repeats the item of its own turn.
+fn append_codex_user_item(
     messages: &mut Vec<SessionMessage>,
     mut content: Vec<SessionContent>,
+    id: Option<&str>,
 ) {
     let duplicate_text = messages
         .last()
         .filter(|message| message.role == "user")
+        .filter(|message| match (message.message_id.as_deref(), id) {
+            (Some(earlier), Some(this)) => earlier == this,
+            _ => true,
+        })
         .map(|message| {
             content.iter().any(|candidate| {
                 let SessionContent::Text {
@@ -559,13 +574,16 @@ pub fn append_codex_user_message(
                 _ => true,
             });
             last.content.extend(content);
+            if last.message_id.is_none() {
+                last.message_id = id.map(str::to_string);
+            }
         }
         return;
     }
     messages.push(SessionMessage {
         role: "user".to_string(),
         content,
-        message_id: None,
+        message_id: id.map(str::to_string),
     });
 }
 

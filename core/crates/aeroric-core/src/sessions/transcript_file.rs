@@ -47,10 +47,143 @@ pub fn open(path: &Path) -> io::Result<Box<dyn BufRead + Send>> {
     })
 }
 
+/// The session's text. 1128a: a Codex fork made since 0.172 holds only
+/// what came after the fork, and names what came before as its
+/// `history_base`; that part is read from the base thread's rollout and
+/// put back in, as older Codex wrote it.
 pub fn read_to_string(path: &Path) -> io::Result<String> {
     let mut text = String::new();
     open(path)?.read_to_string(&mut text)?;
-    Ok(text)
+    Ok(with_fork_base(path, text))
+}
+
+/// Forks of forks are followed this deep.
+const MAX_FORK_DEPTH: usize = 8;
+
+/// `text` (the rollout at `path`) with the history of the thread it was
+/// forked from put back in after its `session_meta` line. Unchanged when it
+/// is not such a fork, or the base cannot be found.
+fn with_fork_base(path: &Path, text: String) -> String {
+    let (meta, rest) = text.split_once('\n').unwrap_or((text.as_str(), ""));
+    let Some((thread, end)) = history_base(meta) else {
+        return text;
+    };
+    let mut before = String::new();
+    let (mut thread, mut end) = (thread, end);
+    for _ in 0..MAX_FORK_DEPTH {
+        let Some(base) = find_rollout(path, &thread).and_then(|p| read_base(&p, end)) else {
+            break;
+        };
+        let (base_meta, base_rest) = base.split_once('\n').unwrap_or((base.as_str(), ""));
+        // The base's own `session_meta` would say the session began twice.
+        let base_rest = if is_session_meta(base_meta) {
+            base_rest
+        } else {
+            base.as_str()
+        };
+        before.insert_str(0, base_rest);
+        match history_base(base_meta) {
+            Some(next) => (thread, end) = next,
+            None => break,
+        }
+    }
+    if before.is_empty() {
+        return text;
+    }
+    if !before.ends_with('\n') {
+        before.push('\n');
+    }
+    format!("{meta}\n{before}{rest}")
+}
+
+/// The rollouts a Codex fork continues, oldest first; empty for one that
+/// is not a fork. A move to another home copies them along (1128a).
+pub fn fork_bases(path: &Path) -> Vec<PathBuf> {
+    let first_line = |file: &Path| -> Option<String> { open(file).ok()?.lines().next()?.ok() };
+    let mut bases = Vec::new();
+    let mut line = first_line(path);
+    while bases.len() < MAX_FORK_DEPTH {
+        let Some((thread, _)) = line.as_deref().and_then(history_base) else {
+            break;
+        };
+        let Some(base) = find_rollout(path, &thread) else {
+            break;
+        };
+        line = first_line(&base);
+        bases.insert(0, base);
+    }
+    bases
+}
+
+fn is_session_meta(line: &str) -> bool {
+    line.contains("\"session_meta\"")
+        && serde_json::from_str::<serde_json::Value>(line)
+            .is_ok_and(|v| v["type"] == "session_meta")
+}
+
+/// The base thread and how many of its bytes the fork took, from a
+/// rollout's first line.
+fn history_base(meta: &str) -> Option<(String, u64)> {
+    if !meta.contains("\"history_base\"") {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_str(meta).ok()?;
+    if value["type"] != "session_meta" {
+        return None;
+    }
+    let base = &value["payload"]["history_base"];
+    let thread = base["thread_id"].as_str().filter(|t| !t.is_empty())?;
+    Some((thread.to_string(), base["end_byte_offset"].as_u64()?))
+}
+
+/// The first `end` bytes of the rollout at `path`, ending at a line.
+fn read_base(path: &Path, end: u64) -> Option<String> {
+    let mut bytes = Vec::new();
+    open(path).ok()?.read_to_end(&mut bytes).ok()?;
+    let end = (end as usize).min(bytes.len());
+    bytes.truncate(end);
+    if !bytes.ends_with(b"\n") {
+        let cut = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+        bytes.truncate(cut);
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// Thread `thread`'s rollout in the `sessions` tree that holds `fork`:
+/// beside it first, then anywhere in the tree (`YYYY/MM/DD`).
+fn find_rollout(fork: &Path, thread: &str) -> Option<PathBuf> {
+    let wanted = format!("-{thread}.jsonl");
+    let matches = |dir: &Path| -> Option<PathBuf> {
+        std::fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            (is_session_log(&name) && plain_name(&name).ends_with(&wanted)).then(|| entry.path())
+        })
+    };
+    if let Some(found) = fork.parent().and_then(matches) {
+        return Some(found);
+    }
+    let root = fork
+        .ancestors()
+        .find(|dir| dir.file_name().is_some_and(|name| name == "sessions"))?;
+    let mut dirs = vec![(root.to_path_buf(), 0)];
+    while let Some((dir, depth)) = dirs.pop() {
+        if depth == 3 {
+            if let Some(found) = matches(&dir) {
+                return Some(found);
+            }
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                dirs.push((entry.path(), depth + 1));
+            }
+        }
+    }
+    None
 }
 
 /// Something to read the session from at any offset.
@@ -153,6 +286,71 @@ mod tests {
             read_to_string(&missing).unwrap_err().kind(),
             io::ErrorKind::NotFound
         );
+    }
+
+    fn meta(id: &str, base: Option<(&str, usize)>) -> String {
+        let mut payload = serde_json::json!({"id": id});
+        if let Some((thread, end)) = base {
+            payload["history_base"] = serde_json::json!({"thread_id": thread, "end_ordinal_exclusive": 2, "end_byte_offset": end});
+        }
+        format!(
+            "{}\n",
+            serde_json::json!({"type": "session_meta", "payload": payload})
+        )
+    }
+
+    /// 1128a: since Codex 0.172 a fork's rollout holds only what came after
+    /// the fork. The session moved to another source showed only its later
+    /// turns, and a failed turn there showed twice (the page waited for
+    /// history to grow past what it held before).
+    #[test]
+    fn a_fork_reads_with_the_history_it_was_forked_from() {
+        let root = dir().join("sessions");
+        let (day1, day2) = (root.join("2026/11/28"), root.join("2026/11/29"));
+        std::fs::create_dir_all(&day1).unwrap();
+        std::fs::create_dir_all(&day2).unwrap();
+        // The base went on after the fork; the fork took its first bytes.
+        let base_kept = format!("{}{{\"a\":1}}\n", meta("t0", None));
+        std::fs::write(
+            day1.join("rollout-2026-11-28T10-00-00-t0.jsonl.zst"),
+            zstd::stream::encode_all(format!("{base_kept}{{\"later\":1}}\n").as_bytes(), 3)
+                .unwrap(),
+        )
+        .unwrap();
+        // A fork of the base, then a fork of that fork.
+        let first = format!("{}{{\"b\":2}}\n", meta("t1", Some(("t0", base_kept.len()))));
+        std::fs::write(day2.join("rollout-2026-11-29T10-00-00-t1.jsonl"), &first).unwrap();
+        let second = day2.join("rollout-2026-11-29T11-00-00-t2.jsonl");
+        std::fs::write(
+            &second,
+            format!("{}{{\"c\":3}}\n", meta("t2", Some(("t1", first.len())))),
+        )
+        .unwrap();
+
+        // A move to another home copies the threads it continues along.
+        assert_eq!(
+            fork_bases(&second),
+            [
+                day1.join("rollout-2026-11-28T10-00-00-t0.jsonl.zst"),
+                day2.join("rollout-2026-11-29T10-00-00-t1.jsonl"),
+            ]
+        );
+        assert!(fork_bases(&day2.join("rollout-2026-11-29T10-00-00-t1.jsonl")).len() == 1);
+
+        let text = read_to_string(&second).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines[0].contains("\"t2\""), "{text}");
+        assert_eq!(
+            lines[1..],
+            ["{\"a\":1}", "{\"b\":2}", "{\"c\":3}"],
+            "{text}"
+        );
+
+        // No base to be found: the fork as it is.
+        let orphan = day2.join("rollout-2026-11-29T12-00-00-t3.jsonl");
+        let alone = format!("{}{{\"d\":4}}\n", meta("t3", Some(("gone", 10))));
+        std::fs::write(&orphan, &alone).unwrap();
+        assert_eq!(read_to_string(&orphan).unwrap(), alone);
     }
 
     #[test]

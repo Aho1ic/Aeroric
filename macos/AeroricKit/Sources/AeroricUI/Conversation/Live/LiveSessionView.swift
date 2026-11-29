@@ -820,6 +820,8 @@ public struct LiveSessionView: View {
                        identifier: "session.live.model") { id in
             guard let target = LivePickerOptions.moveTarget(id),
                   let source = facts.modelSources.first(where: { $0.key == target.source }) else {
+                // 目检 1129a: an earlier move's notice named the model this replaces.
+                moveNotice = nil
                 return configure(model: id)
             }
             // 2026-10-30: the host decides — in place on the login's gateway
@@ -933,6 +935,8 @@ public struct LiveSessionView: View {
         let picked = references
         draft = ""
         references = []
+        // "下一条消息开始生效" is said of this message.
+        moveNotice = nil
         Task { @MainActor in
             do {
                 switch try await store.send(text, afterTurn: afterTurn, references: picked.map(\.id)) {

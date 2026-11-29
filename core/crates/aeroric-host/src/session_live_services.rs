@@ -2274,6 +2274,23 @@ fn copy_transcript(
     to: &std::path::Path,
     family: ProtocolFamily,
 ) -> Option<std::path::PathBuf> {
+    // 1128a: a Codex fork (0.172) names the threads it continues instead of
+    // holding their history; Codex reads them from its own home, so they
+    // move along, or a second move would fork a thread with its start gone.
+    if family == ProtocolFamily::Codex {
+        for base in aeroric_core::sessions::transcript_file::fork_bases(path) {
+            copy_one_transcript(&base, from, to, family)?;
+        }
+    }
+    copy_one_transcript(path, from, to, family)
+}
+
+fn copy_one_transcript(
+    path: &std::path::Path,
+    from: &std::path::Path,
+    to: &std::path::Path,
+    family: ProtocolFamily,
+) -> Option<std::path::PathBuf> {
     let relative = match path.strip_prefix(from) {
         Ok(relative) => relative.to_path_buf(),
         Err(_) => {
@@ -2293,9 +2310,16 @@ fn copy_transcript(
             relative
         }
     };
-    let target = to.join(&relative);
+    let mut target = to.join(&relative);
     if target == path {
         return Some(target);
+    }
+    // The copy is plain, so its name is too (a base found compressed).
+    if let Some(name) = target.file_name().and_then(|n| n.to_str()) {
+        let plain = aeroric_core::sessions::transcript_file::plain_name(name).to_string();
+        if plain != name {
+            target.set_file_name(plain);
+        }
     }
     if !target.exists() {
         std::fs::create_dir_all(target.parent()?).ok()?;
