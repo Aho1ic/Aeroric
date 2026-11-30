@@ -2155,8 +2155,29 @@ impl Drop for ProxyBodyState {
             return;
         };
         let summary = "client disconnected before the upstream response completed".to_string();
+        let status_code = self.status_code;
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
+                // 目检 1129c: Codex hangs up once it has `response.completed`;
+                // some upstreams keep the connection open a moment longer.
+                // The client got the whole answer: that is a success, not an
+                // abort (it was recorded as status 0 with its usage).
+                if usage.completed {
+                    stream_completion
+                        .circuit_breakers
+                        .record_success(
+                            stream_completion.agent,
+                            &stream_completion.target_id,
+                            stream_completion.circuit_config,
+                            stream_completion.used_half_open_permit,
+                        )
+                        .await;
+                    stream_completion
+                        .completion
+                        .complete(usage, status_code, true, None)
+                        .await;
+                    return;
+                }
                 stream_completion
                     .circuit_breakers
                     .release_neutral(

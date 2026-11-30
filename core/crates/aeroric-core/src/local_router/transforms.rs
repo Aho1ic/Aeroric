@@ -53,6 +53,7 @@ pub fn prepare_request(
     }
     drop_stale_tool_lists(&mut value);
     drop_stale_deferred_notes(&mut value);
+    drop_superseded_instructions(&mut value);
 
     let bytes = serde_json::to_vec(&value).unwrap_or_else(|_| body.to_vec());
     PreparedRequest {
@@ -124,10 +125,7 @@ pub fn drop_stale_deferred_notes(body: &mut Value) -> bool {
     };
     let mut dropped = false;
     for item in input.iter_mut() {
-        if !matches!(
-            item.get("role").and_then(Value::as_str),
-            Some("developer" | "system")
-        ) {
+        if !is_instruction_message(item) {
             continue;
         }
         let Some(content) = item.get_mut("content").and_then(Value::as_array_mut) else {
@@ -142,12 +140,83 @@ pub fn drop_stale_deferred_notes(body: &mut Value) -> bool {
         });
         dropped |= content.len() != before;
     }
-    input.retain(|item| {
-        item.get("content")
-            .and_then(Value::as_array)
-            .is_none_or(|content| !content.is_empty())
-    });
+    drop_emptied_instructions(input);
     dropped
+}
+
+/// 目检 1129b: on every model switch Codex writes the new model's whole
+/// base instructions (`<model_switch>` or `<model_instructions>`, "the
+/// following instructions replace the previous base instructions") and the
+/// skills list (`<skills_instructions>`) into the history again, and they
+/// stay there. A session switched GPT → deepseek → GPT → deepseek carried
+/// three copies (about 100k characters); deepseek's input went from 34k to
+/// 62k tokens. Only the latest copy of each still says anything, so the
+/// earlier ones are dropped from developer and system messages. Returns
+/// whether any was.
+pub fn drop_superseded_instructions(body: &mut Value) -> bool {
+    const GROUPS: [&[&str]; 2] = [
+        &["model_switch", "model_instructions"],
+        &["skills_instructions"],
+    ];
+    let Some(input) = body.get_mut("input").and_then(Value::as_array_mut) else {
+        return false;
+    };
+    let group_of = |block: &Value| {
+        let text = block.get("text").and_then(Value::as_str)?.trim();
+        GROUPS.iter().position(|tags| {
+            tags.iter().any(|tag| {
+                text.starts_with(&format!("<{tag}>")) && text.ends_with(&format!("</{tag}>"))
+            })
+        })
+    };
+    let mut latest = [None; GROUPS.len()];
+    for (at, item) in input.iter().enumerate() {
+        if !is_instruction_message(item) {
+            continue;
+        }
+        for (index, block) in item["content"].as_array().into_iter().flatten().enumerate() {
+            if let Some(group) = group_of(block) {
+                latest[group] = Some((at, index));
+            }
+        }
+    }
+    let mut dropped = false;
+    for (at, item) in input.iter_mut().enumerate() {
+        if !is_instruction_message(item) {
+            continue;
+        }
+        let Some(content) = item.get_mut("content").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        let mut index = 0;
+        content.retain(|block| {
+            let keep = group_of(block).is_none_or(|group| latest[group] == Some((at, index)));
+            index += 1;
+            dropped |= !keep;
+            keep
+        });
+    }
+    drop_emptied_instructions(input);
+    dropped
+}
+
+fn is_instruction_message(item: &Value) -> bool {
+    matches!(
+        item.get("role").and_then(Value::as_str),
+        Some("developer" | "system")
+    )
+}
+
+/// A developer or system message whose blocks were all dropped goes too.
+/// Other items keep an empty `content` (a reasoning item may have one).
+fn drop_emptied_instructions(input: &mut Vec<Value>) {
+    input.retain(|item| {
+        !is_instruction_message(item)
+            || item
+                .get("content")
+                .and_then(Value::as_array)
+                .is_none_or(|content| !content.is_empty())
+    });
 }
 
 /// A `<tools>` block that lists deferred (or no longer deferred) namespaces,
@@ -608,6 +677,48 @@ mod tests {
             {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": deferred}]}]});
         assert!(drop_stale_deferred_notes(&mut body));
         assert_eq!(body["input"], json!([]));
+    }
+
+    #[test]
+    fn only_the_latest_base_instructions_and_skills_list_go_upstream() {
+        let text = |text: &str| json!({"type": "input_text", "text": text});
+        let developer =
+            |blocks: Vec<Value>| json!({"type": "message", "role": "developer", "content": blocks});
+        let user = json!({"type": "message", "role": "user", "content": [text("<skills_instructions>mine</skills_instructions>")]});
+        let reasoning = json!({"type": "reasoning", "summary": [], "content": []});
+        let mut body = json!({"model": "m", "input": [
+            developer(vec![text("<skills_instructions>a</skills_instructions>"), text("<collaboration_mode>c</collaboration_mode>")]),
+            user.clone(),
+            reasoning.clone(),
+            developer(vec![text("<model_instructions>\ngpt\n</model_instructions>")]),
+            developer(vec![text("<skills_instructions>b</skills_instructions>")]),
+            developer(vec![text("<model_switch>\ndeepseek\n</model_switch>")]),
+            developer(vec![text("<skills_instructions>c</skills_instructions>"), text("<model_switch>unclosed")]),
+        ]});
+        assert!(drop_superseded_instructions(&mut body));
+        assert_eq!(
+            body["input"],
+            json!([
+                developer(vec![text("<collaboration_mode>c</collaboration_mode>")]),
+                user,
+                reasoning,
+                developer(vec![text("<model_switch>\ndeepseek\n</model_switch>")]),
+                developer(vec![
+                    text("<skills_instructions>c</skills_instructions>"),
+                    text("<model_switch>unclosed")
+                ]),
+            ])
+        );
+        assert!(!drop_superseded_instructions(&mut body));
+
+        // One copy of each (a session that never switched): untouched.
+        let input = json!([
+            developer(vec![text("<skills_instructions>a</skills_instructions>")]),
+            developer(vec![text("<model_switch>x</model_switch>")])
+        ]);
+        let mut body = json!({"model": "m", "input": input.clone()});
+        assert!(!drop_superseded_instructions(&mut body));
+        assert_eq!(body["input"], input);
     }
 
     #[test]

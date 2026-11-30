@@ -143,6 +143,11 @@ pub(crate) struct TokenUsage {
     pub response_id: Option<String>,
     /// 首字延迟(毫秒)。只有流式响应且真的收到过 SSE 数据事件时才有值。
     pub ttft_ms: Option<u64>,
+    /// 目检 1129c: the stream that went to the client carried its last
+    /// event (Responses `response.completed`, Messages `message_stop`, Chat
+    /// `[DONE]`), so the client had the whole answer even if it hung up
+    /// before the upstream closed the connection.
+    pub completed: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -936,12 +941,22 @@ fn parse_sse_event(agent: RouterAgent, bytes: &[u8], usage: &mut TokenUsage) -> 
         .map(str::trim_start)
         .collect::<Vec<_>>()
         .join("\n");
-    if data.is_empty() || data.trim() == "[DONE]" {
+    if data.trim() == "[DONE]" {
+        usage.completed = true;
+        return false;
+    }
+    if data.is_empty() {
         return false;
     }
     match serde_json::from_str::<Value>(&data) {
         Ok(value) => {
             absorb_value(agent, &value, usage);
+            if matches!(
+                value.get("type").and_then(Value::as_str),
+                Some("response.completed" | "message_stop")
+            ) {
+                usage.completed = true;
+            }
             true
         }
         Err(_) => false,
@@ -1095,6 +1110,36 @@ mod tests {
         assert_eq!(usage.cache_read_tokens, 4);
         assert_eq!(usage.response_id.as_deref(), Some("resp_123"));
         assert_eq!(usage.model.as_deref(), Some("gpt-5.6"));
+    }
+
+    #[test]
+    fn a_stream_counts_as_complete_only_once_its_last_event_has_gone_by() {
+        let codex = |events: &[&str]| {
+            let mut capture = UsageCapture::new(RouterAgent::Codex, true, None);
+            for event in events {
+                capture.push(event.as_bytes());
+            }
+            capture.finish().completed
+        };
+        let created = "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r\"}}\n\n";
+        let completed = "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n";
+        assert!(!codex(&[created]));
+        assert!(codex(&[created, completed]));
+        // Chat ends with `[DONE]`, Messages with `message_stop`.
+        assert!(codex(&["data: {\"choices\":[]}\n\n", "data: [DONE]\n\n"]));
+        let claude = |events: &[&str]| {
+            let mut capture = UsageCapture::new(RouterAgent::Claude, true, None);
+            for event in events {
+                capture.push(event.as_bytes());
+            }
+            capture.finish().completed
+        };
+        let start = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m\"}}\n\n";
+        assert!(!claude(&[start]));
+        assert!(claude(&[
+            start,
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+        ]));
     }
 
     #[test]
