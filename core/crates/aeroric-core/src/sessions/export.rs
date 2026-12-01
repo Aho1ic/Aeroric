@@ -70,7 +70,8 @@ pub fn export_session_markdown(
     let mut lines = match read_compressed_dsh_lines(canonical)? {
         Some(decoded) => decoded,
         None => {
-            let session_file = super::transcript_file::open(canonical)
+            // 1128a: a Codex fork exports with what came before the fork.
+            let session_file = super::transcript_file::open_with_history(canonical)
                 .map_err(|error| format!("Cannot open session file: {}", error))?;
             session_file
                 .lines()

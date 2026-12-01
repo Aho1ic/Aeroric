@@ -265,19 +265,26 @@ fn watcher_spawns_and_cancels() {
         let _ = tx.send(outcome);
     })
     .expect("spawn watcher");
-    // 触发一个文件写入事件。
-    std::fs::write(root.join("watched.txt"), "x").unwrap();
-    let outcome = rx
-        .recv_timeout(std::time::Duration::from_secs(5))
-        .expect("watcher delivers a batch");
-    match outcome {
-        WatchOutcome::Batch(paths) => {
-            assert!(
-                paths.iter().any(|p| p.ends_with("watched.txt")),
-                "同批路径含被 watch 的文件"
-            );
+    // 触发文件写入事件，直到某一批里有这个文件。
+    // 2026-12-01：只写一次时偶尔失败。FSEvents 的流在 spawn 返回后才真正开始，
+    // 紧跟着的那次写入可能落在开始之前，等满 5 秒也收不到；先到的一批也可能
+    // 只有目录本身。现在每 500 毫秒再写一次，不相干的批跳过，10 秒内必须等到。
+    use std::sync::mpsc::RecvTimeoutError;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    for round in 0.. {
+        std::fs::write(root.join("watched.txt"), format!("x{round}")).unwrap();
+        match rx.recv_timeout(std::time::Duration::from_millis(500)) {
+            Ok(WatchOutcome::Batch(paths)) if paths.iter().any(|p| p.ends_with("watched.txt")) => {
+                break
+            }
+            Ok(WatchOutcome::Batch(_)) | Err(RecvTimeoutError::Timeout) => {}
+            Ok(WatchOutcome::Rescan) => panic!("单文件写入不应触发 rescan"),
+            Err(RecvTimeoutError::Disconnected) => panic!("watcher 线程提前退出"),
         }
-        WatchOutcome::Rescan => panic!("单文件写入不应触发 rescan"),
+        assert!(
+            std::time::Instant::now() < deadline,
+            "10 秒内没有一批路径含被 watch 的文件"
+        );
     }
     // 取消后 drop（线程退出）。
     watcher.cancel();

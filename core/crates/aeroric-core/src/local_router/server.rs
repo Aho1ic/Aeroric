@@ -5216,6 +5216,111 @@ mod tests {
             remove_database(&database_path);
         }
 
+        /// 目检 1129c: Codex hangs up as soon as it has the last event, and
+        /// some upstreams keep the connection open a moment after it. The
+        /// client got the whole answer, so the request is a success with the
+        /// upstream's status, not "client disconnected" — the branch of
+        /// `ProxyBodyState::drop` that had no test of its own until 1201.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+        async fn a_client_leaving_after_the_last_event_is_a_success() {
+            const REQUESTS: usize = 3;
+            let upstream = Router::new().fallback(any(|| async {
+                let events = [
+                    r#"{"type":"message_start","message":{"usage":{"input_tokens":11,"output_tokens":0}}}"#,
+                    r#"{"type":"message_delta","usage":{"output_tokens":7}}"#,
+                    r#"{"type":"message_stop"}"#,
+                ];
+                // The answer, then the connection held open with keep-alive
+                // comments: hyper notices the client gone on the next write.
+                let chunks = stream::unfold(0_usize, move |index| async move {
+                    let chunk = match events.get(index) {
+                        Some(event) => format!("data: {event}\n\n"),
+                        None => {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                            ": keep-alive\n\n".to_string()
+                        }
+                    };
+                    Some((Ok::<Bytes, Infallible>(Bytes::from(chunk)), index + 1))
+                });
+                let mut response = Response::new(Body::from_stream(chunks));
+                response
+                    .headers_mut()
+                    .insert(CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
+                response
+            }));
+            let (upstream_address, upstream_task) = start_mock_upstream(upstream).await;
+
+            let database_path = temp_database_path();
+            let router = Arc::new(LocalRouterState::with_database_path(database_path.clone()));
+            let target = UpstreamTarget::with_details(
+                "claude",
+                "Claude",
+                format!("http://{upstream_address}"),
+                "",
+                Vec::new(),
+                false,
+                false,
+            )
+            .unwrap();
+            let info = router
+                .start(RouterRuntimeConfig::new(
+                    "127.0.0.1",
+                    unused_port(),
+                    true,
+                    runtime_with_target(
+                        RouterAgent::Claude,
+                        target,
+                        RouterAgentPolicy {
+                            active_target: "claude".to_string(),
+                            ..RouterAgentPolicy::default()
+                        },
+                    ),
+                ))
+                .await
+                .unwrap();
+
+            let url = format!("{}/claude/v1/messages", info.base_url);
+            for _ in 0..REQUESTS {
+                let client = test_client();
+                let mut response = client
+                    .post(&url)
+                    .json(&json!({"model": "claude-sonnet-4-5", "stream": true}))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                // Read until the last event has gone by, then hang up.
+                let mut seen = Vec::new();
+                while let Some(chunk) = response.chunk().await.unwrap() {
+                    seen.extend_from_slice(&chunk);
+                    if String::from_utf8_lossy(&seen).contains("message_stop") {
+                        break;
+                    }
+                }
+                drop(response);
+                drop(client);
+            }
+
+            let status = wait_until_settled(&router, REQUESTS as u64).await;
+            assert_eq!(status.active_requests, 0);
+            assert_eq!(status.successful_requests, REQUESTS as u64);
+            assert_eq!(status.failed_requests, 0);
+            assert_eq!(status.last_error, None);
+            let recent = wait_for_rows(&router, REQUESTS).await;
+            assert_eq!(recent.len(), REQUESTS);
+            for row in &recent {
+                assert!(row.success, "{row:?}");
+                assert_eq!(row.status_code, 200, "{row:?}");
+                assert_eq!(row.error_summary, None, "{row:?}");
+                assert_eq!(row.output_tokens, 7, "{row:?}");
+            }
+
+            router.stop().await.unwrap();
+            upstream_task.abort();
+            let _ = upstream_task.await;
+            remove_database(&database_path);
+        }
+
         #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
         async fn a_request_cancelled_before_the_upstream_answers_still_balances_the_ledger() {
             // 上一条走的是**流式** body 那层守卫(`ProxyBodyState::drop`)。

@@ -58,3 +58,6 @@ hyper-util = { version = "0.1", features = ["tokio", "server", "http2"] }
 http-body-util = "0.1"
 axum = "0.8"
 p256 = { version = "0.14", features = ["ecdsa", "pem"] }
+# 1201: a Codex rollout compressed by Codex, as the session mover meets it.
+# Same crate and version as aeroric-core (手写约束 8).
+zstd = "0.13"

@@ -189,7 +189,8 @@ pub fn session_matches_project(path: &Path, project_path: &str, is_codex: bool) 
 }
 
 pub fn first_user_message(path: &Path, is_codex: bool) -> Option<String> {
-    let lines = super::transcript_file::open(path)
+    // 1128a: a Codex fork's first message is the one before the fork.
+    let lines = super::transcript_file::open_with_history(path)
         .ok()?
         .lines()
         .map_while(Result::ok)

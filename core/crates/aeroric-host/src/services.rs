@@ -4548,7 +4548,8 @@ fn session_retry_attention(
 }
 
 fn retry_of(path: &str, len: u64, family: ProtocolFamily) -> Option<Value> {
-    let stats = stats_of_tail(path, len, RETRY_TAIL_BYTES, family)?;
+    // The retry is in the latest turn: the fork's own tail is enough.
+    let stats = stats_of_tail(path, len, RETRY_TAIL_BYTES, family, false)?;
     serde_json::to_value(stats.retry?).ok()
 }
 
@@ -4557,13 +4558,21 @@ fn stats_of_tail(
     len: u64,
     max_bytes: u64,
     family: ProtocolFamily,
+    with_history: bool,
 ) -> Option<aeroric_core::sessions::transcript_stats::TranscriptStats> {
+    use aeroric_core::sessions::transcript_file;
     use aeroric_core::sessions::transcript_stats;
     let _ = len;
-    // A Codex rollout compressed since is read from its `.zst`.
-    let bytes =
-        aeroric_core::sessions::transcript_file::tail(std::path::Path::new(path), max_bytes)
-            .ok()?;
+    // A Codex rollout compressed since is read from its `.zst`. With
+    // `with_history`, a Codex fork (1128a) is read with the turns made
+    // before it was forked.
+    let path = std::path::Path::new(path);
+    let bytes = if with_history && family == ProtocolFamily::Codex {
+        transcript_file::tail_with_history(path, max_bytes)
+    } else {
+        transcript_file::tail(path, max_bytes)
+    }
+    .ok()?;
     // The first line of a tail is cut; it fails to parse and is skipped.
     let lines: Vec<String> = String::from_utf8_lossy(&bytes)
         .lines()
@@ -4676,7 +4685,7 @@ fn session_change_cost(
                 .get(&path)
                 .is_some_and(|(len, at, _)| *len == meta.len() && *at == modified);
             if !fresh {
-                let turns = stats_of_tail(&path, meta.len(), COST_TAIL_BYTES, family)
+                let turns = stats_of_tail(&path, meta.len(), COST_TAIL_BYTES, family, true)
                     .map(|s| s.turns)
                     .unwrap_or_default();
                 cache.insert(path.clone(), (meta.len(), modified, turns));

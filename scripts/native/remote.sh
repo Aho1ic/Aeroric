@@ -66,7 +66,11 @@ sync() {
   ignored="$(mktemp)"
   git -C "$repo" -c core.quotepath=off ls-files --others --ignored --exclude-standard --directory \
     | sed 's#^#/#' > "$ignored"
+  # 上面的清单只列本机现有的被忽略路径。本机删掉了构建目录（2026-12-01 清理过
+  # core/target），它就不在清单里，--delete 会去删远端那份，远端得从头编译。
+  # 构建目录固定排除：排除的路径 --delete 不碰。
   rsync -a --delete -e "ssh $ssh_opts" --exclude-from="$ignored" --exclude '.DS_Store' \
+    --exclude '/core/target/' --exclude '/.artifacts/' --exclude '.build/' --exclude 'node_modules/' \
     "$repo/" "$host:$dir/Aeroric/"
   # dbx 只要工作区（已打好补丁的那份），不要它的 git 与被忽略的产物。
   git -C "$dbx" -c core.quotepath=off ls-files --others --ignored --exclude-standard --directory \

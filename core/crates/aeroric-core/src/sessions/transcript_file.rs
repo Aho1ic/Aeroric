@@ -57,6 +57,37 @@ pub fn read_to_string(path: &Path) -> io::Result<String> {
     Ok(with_fork_base(path, text))
 }
 
+/// [`open`] for a reader that goes line by line from the start (export, the
+/// first user message): a Codex fork reads with the history it was forked
+/// from, as [`read_to_string`] gives it. Anything else streams as it is.
+pub fn open_with_history(path: &Path) -> io::Result<Box<dyn BufRead + Send>> {
+    let mut reader = open(path)?;
+    let mut first = String::new();
+    reader.read_line(&mut first)?;
+    if history_base(first.trim_end()).is_none() {
+        return Ok(Box::new(io::Cursor::new(first.into_bytes()).chain(reader)));
+    }
+    reader.read_to_string(&mut first)?;
+    Ok(Box::new(io::Cursor::new(
+        with_fork_base(path, first).into_bytes(),
+    )))
+}
+
+/// [`tail`], but a Codex fork's tail is taken from the session with the
+/// history it was forked from, so a costing that reads the whole session
+/// counts the turns made before a switch of model too.
+pub fn tail_with_history(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
+    let mut first = String::new();
+    open(path)?.read_line(&mut first)?;
+    if history_base(first.trim_end()).is_none() {
+        return tail(path, max_bytes);
+    }
+    let mut bytes = read_to_string(path)?.into_bytes();
+    let keep = bytes.len().saturating_sub(max_bytes as usize);
+    bytes.drain(..keep);
+    Ok(bytes)
+}
+
 /// Forks of forks are followed this deep.
 const MAX_FORK_DEPTH: usize = 8;
 
@@ -344,6 +375,35 @@ mod tests {
             lines[1..],
             ["{\"a\":1}", "{\"b\":2}", "{\"c\":3}"],
             "{text}"
+        );
+
+        // Line-by-line readers (export, the first user message) and the
+        // costing tail see the same history.
+        let mut streamed = String::new();
+        open_with_history(&second)
+            .unwrap()
+            .read_to_string(&mut streamed)
+            .unwrap();
+        assert_eq!(streamed, text);
+        assert_eq!(
+            tail_with_history(&second, u64::MAX).unwrap(),
+            text.as_bytes()
+        );
+        let short = tail_with_history(&second, 16).unwrap();
+        assert_eq!(short, &text.as_bytes()[text.len() - 16..]);
+        // Not a fork: streamed as it is, tail as before.
+        let plain = day1.join("plain-t9.jsonl");
+        let plain_text = format!("{}{{\"z\":9}}\n", meta("t9", None));
+        std::fs::write(&plain, &plain_text).unwrap();
+        let mut streamed = String::new();
+        open_with_history(&plain)
+            .unwrap()
+            .read_to_string(&mut streamed)
+            .unwrap();
+        assert_eq!(streamed, plain_text);
+        assert_eq!(
+            tail_with_history(&plain, 8).unwrap(),
+            tail(&plain, 8).unwrap()
         );
 
         // No base to be found: the fork as it is.

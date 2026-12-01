@@ -2515,6 +2515,57 @@ mod move_tests {
         assert_eq!(copied, to.join("sessions/2026/10/29/rollout-1.jsonl"));
         std::fs::remove_dir_all(root).ok();
     }
+
+    /// 1128a, untested until 1201: the second switch of source moves a fork
+    /// (made by the first switch) out of its home. The thread it continues
+    /// moves along, compressed or not, so Codex in the new home finds the
+    /// fork's start and Aeroric reads the whole history from the copy.
+    #[test]
+    fn a_second_move_takes_the_thread_a_fork_continues() {
+        let root = std::env::temp_dir().join(format!("aeroric-move2-{}", uuid::Uuid::new_v4()));
+        let (from, to) = (root.join("home-b"), root.join("home-c"));
+        let meta = |id: &str, base: Option<(&str, usize)>| {
+            let mut payload = json!({ "id": id, "history_mode": "paginated" });
+            if let Some((thread, end)) = base {
+                payload["history_base"] = json!({ "thread_id": thread, "end_byte_offset": end });
+            }
+            format!(
+                "{}\n",
+                json!({ "type": "session_meta", "payload": payload })
+            )
+        };
+        // The original thread, copied here by the first switch and since
+        // compressed by Codex; the fork the first switch made beside it.
+        let base_text = format!("{}{{\"before\":1}}\n", meta("t0", None));
+        let base = from.join("sessions/2026/11/28/rollout-2026-11-28T10-00-00-t0.jsonl.zst");
+        std::fs::create_dir_all(base.parent().unwrap()).unwrap();
+        std::fs::write(
+            &base,
+            zstd::stream::encode_all(base_text.as_bytes(), 3).unwrap(),
+        )
+        .unwrap();
+        let fork = from.join("sessions/2026/11/29/rollout-2026-11-29T10-00-00-t1.jsonl");
+        std::fs::create_dir_all(fork.parent().unwrap()).unwrap();
+        let fork_text = format!(
+            "{}{{\"after\":2}}\n",
+            meta("t1", Some(("t0", base_text.len())))
+        );
+        std::fs::write(&fork, &fork_text).unwrap();
+
+        let copied = copy_transcript(&fork, &from, &to, ProtocolFamily::Codex).unwrap();
+        assert_eq!(
+            copied,
+            to.join("sessions/2026/11/29/rollout-2026-11-29T10-00-00-t1.jsonl")
+        );
+        let base_copy = to.join("sessions/2026/11/28/rollout-2026-11-28T10-00-00-t0.jsonl");
+        assert_eq!(std::fs::read_to_string(&base_copy).unwrap(), base_text);
+        let whole = aeroric_core::sessions::transcript_file::read_to_string(&copied).unwrap();
+        let lines: Vec<&str> = whole.lines().collect();
+        assert_eq!(lines[1..], ["{\"before\":1}", "{\"after\":2}"], "{whole}");
+        // The originals stay where they were.
+        assert!(base.exists() && fork.exists());
+        std::fs::remove_dir_all(root).ok();
+    }
 }
 
 #[cfg(test)]
