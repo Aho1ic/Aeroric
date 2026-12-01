@@ -51,7 +51,7 @@ if [ -z "$host" ]; then
   exit 3
 fi
 [ "${#candidates[@]}" -gt 1 ] && echo "--- 远端：$host" >&2
-app_rel=".artifacts/native/DerivedData/Build/Products/Debug/AeroricNative.app"
+app_rel=".artifacts/native/AeroricDerivedData/Build/Products/Debug/Aeroric.app"
 
 remote() {
   # shellcheck disable=SC2086

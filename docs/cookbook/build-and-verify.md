@@ -17,7 +17,7 @@
 ```bash
 pnpm native:doctor                       # 环境检查
 pnpm native:generate                     # XcodeGen 生成 .xcodeproj
-pnpm native:build                        # 构建并本地签名 AeroricNative.app
+pnpm native:build                        # 构建并本地签名 Aeroric.app
 pnpm native:check <module>               # 跑 scripts/native/checks.json 中的门禁模块
 pnpm native:contracts --check            # 线协议 schema 与 Rust 生成结果逐字节比对
 pnpm native:digest                       # 重写 docs/native/digest/
@@ -27,6 +27,8 @@ cd core && cargo fmt --check
 swift test --package-path macos/AeroricKit [--filter <Suite>]
 swift test --package-path ios/AeroricCompanionKit
 ```
+
+本机构建产物位于 `.artifacts/native/AeroricDerivedData/Build/Products/Debug/Aeroric.app`。`pnpm native:dev` 从此路径启动应用，并注入隔离的开发数据目录。
 
 ## 在另一台 Mac 上跑
 

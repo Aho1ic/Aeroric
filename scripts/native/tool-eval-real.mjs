@@ -22,7 +22,7 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const EVAL_SET = join(ROOT, "core/crates/aeroric-cli/evals/tool-triggers.json");
-const DEFAULT_APP = join(ROOT, ".artifacts/native/DerivedData/Build/Products/Debug/AeroricNative.app");
+const DEFAULT_APP = join(ROOT, ".artifacts/native/AeroricDerivedData/Build/Products/Debug/Aeroric.app");
 const DEFAULT_FROM = join(homedir(), "Library/Application Support/com.aeroric.native.dev");
 const HARNESSES = ["codex", "claude", "omp", "dsh"];
 

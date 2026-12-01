@@ -9,21 +9,12 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SANDBOX="${1:-$HOME/Library/Caches/aeroric-n4-review}"
-DERIVED="$ROOT/.artifacts/native/DerivedData"
-APP="$DERIVED/Build/Products/Debug/AeroricNative.app"
+APP="$ROOT/.artifacts/native/AeroricDerivedData/Build/Products/Debug/Aeroric.app"
 FAKE="$ROOT/scripts/native/fake-codex-app-server.py"
 FAKE_CLAUDE="$ROOT/scripts/native/fake-claude.py"
 
-echo "== build aeroric-cli"
-(cd "$ROOT/core" && cargo build --locked -p aeroric-cli)
 echo "== build app"
-xcodegen generate -s "$ROOT/macos/project.yml" -p "$ROOT/macos" >/dev/null
-xcodebuild -project "$ROOT/macos/AeroricNative.xcodeproj" -scheme AeroricNative -configuration Debug \
-  -destination platform=macOS -derivedDataPath "$DERIVED" CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY= build \
-  | grep -E "error:|BUILD (SUCCEEDED|FAILED)"
-cp "$ROOT/core/target/debug/aeroric-cli" "$APP/Contents/MacOS/"
-bash "$ROOT/scripts/native/sign-local.sh" "$APP"
-bash "$ROOT/scripts/native/verify-bundle.sh" "$APP"
+node "$ROOT/scripts/native/build.mjs" --app
 
 echo "== sandbox $SANDBOX"
 mkdir -p "$SANDBOX/data" "$SANDBOX/projects/demo-app/Sources/App"

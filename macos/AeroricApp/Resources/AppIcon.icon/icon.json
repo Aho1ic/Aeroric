@@ -1,0 +1,88 @@
+{
+  "fill-specializations": [
+    {
+      "value": {
+        "linear-gradient": [
+          "srgb:1.00000,0.97400,0.94800,1.00000",
+          "srgb:0.94300,0.88600,0.83900,1.00000"
+        ]
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "srgb:0.03900,0.15700,0.27600,1.00000",
+          "srgb:0.01400,0.05200,0.10500,1.00000"
+        ]
+      }
+    }
+  ],
+  "groups": [
+    {
+      "blend-mode": "normal",
+      "layers": [
+        {
+          "glass": true,
+          "image-name": "SkyRibbon.svg",
+          "name": "Sky blue ribbon",
+          "fill-specializations": [
+            { "value": "automatic" },
+            {
+              "appearance": "tinted",
+              "value": { "solid": "srgb:0.93000,0.93000,0.93000,1.00000" }
+            }
+          ]
+        }
+      ],
+      "lighting": "individual",
+      "shadow": { "kind": "neutral", "opacity": 0.45 },
+      "specular": true
+    },
+    {
+      "blend-mode": "normal",
+      "layers": [
+        {
+          "glass": true,
+          "image-name": "JadeRibbon.svg",
+          "name": "Jade green ribbon",
+          "fill-specializations": [
+            { "value": "automatic" },
+            {
+              "appearance": "tinted",
+              "value": { "solid": "srgb:0.78000,0.78000,0.78000,1.00000" }
+            }
+          ]
+        }
+      ],
+      "lighting": "individual",
+      "shadow": { "kind": "neutral", "opacity": 0.40 },
+      "specular": true
+    },
+    {
+      "blend-mode": "normal",
+      "blur-material": 0.12,
+      "layers": [
+        {
+          "glass": true,
+          "image-name": "GlassRibbon.svg",
+          "name": "Clear glass ribbon",
+          "fill-specializations": [
+            {
+              "value": { "solid": "srgb:1.00000,1.00000,1.00000,0.22" }
+            },
+            {
+              "appearance": "tinted",
+              "value": { "solid": "srgb:0.65000,0.65000,0.65000,0.85" }
+            }
+          ]
+        }
+      ],
+      "lighting": "individual",
+      "shadow": { "kind": "neutral", "opacity": 0.35 },
+      "specular": true,
+      "translucency": { "enabled": true, "value": 0.88 }
+    }
+  ],
+  "supported-platforms": { "squares": ["macOS"] }
+}

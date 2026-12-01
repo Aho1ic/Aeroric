@@ -1,4 +1,4 @@
-# AeroricNative — native macOS preview app (MIGRATION_PLAN.md Task P4-01).
+# Aeroric — native macOS app (MIGRATION_PLAN.md Task P4-01).
 #
 # Structural reference only: ../primuse/project.yml (options / configFiles /
 # targets / schemes shape). Nothing is copied verbatim — this is a single
@@ -7,8 +7,7 @@
 #
 # The generated macos/AeroricNative.xcodeproj is a derived artifact
 # (.gitignore); project.yml and Config/*.xcconfig are the committed sources
-# and the .pbxproj is never hand-edited. P10-04 decides the final bundle
-# identifier / display name merge.
+# and the .pbxproj is generated from them.
 name: AeroricNative
 options:
   bundleIdPrefix: com.aeroric
@@ -72,8 +71,11 @@ targets:
         product: AeroricUI
     settings:
       base:
-        PRODUCT_NAME: AeroricNative
+        AERORIC_APP_PRODUCT_NAME: AeroricNative
+        PRODUCT_NAME: $(AERORIC_APP_PRODUCT_NAME)
+        EXECUTABLE_NAME: AeroricNative
         PRODUCT_BUNDLE_IDENTIFIER: com.aeroric.native.dev
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_FILE: AeroricApp/Info.plist
   # AP0 batch-1 real-sandbox probe carrier (MIGRATION_PLAN.md §D AP0;
   # .trellis/tasks/10-12-ap0-store-local-feasibility prd Q1=A).

@@ -8,7 +8,7 @@
   "scripts": {
     "native:doctor": "node scripts/native/doctor.mjs",
     "native:generate": "node scripts/native/generate.mjs",
-    "native:build": "node scripts/native/build.mjs",
+    "native:build": "node scripts/native/build.mjs --app",
     "native:dev": "node scripts/native/dev.mjs",
     "native:check": "node scripts/native/check.mjs",
     "native:digest": "node scripts/native/digest.mjs --write",

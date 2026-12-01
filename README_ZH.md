@@ -51,7 +51,7 @@ docs/            架构全景、子系统文档、操作手册与候选库（从
 
 ```bash
 pnpm native:doctor                 # 检查工具链
-pnpm native:build                  # 构建并本地签名 AeroricNative.app
+pnpm native:build                  # 构建并本地签名 Aeroric.app
 pnpm native:check <module>         # 运行 scripts/native/checks.json 里的门禁模块
 
 cargo test --manifest-path core/Cargo.toml --workspace

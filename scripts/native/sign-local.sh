@@ -23,6 +23,7 @@ fi
 
 APP="$1"
 CONTENTS="$APP/Contents"
+EXECUTABLE="$(plutil -extract CFBundleExecutable raw "$CONTENTS/Info.plist")"
 
 IDENTITY="-"
 if [[ -n "${AERORIC_SIGN_IDENTITY:-}" ]]; then
@@ -52,7 +53,7 @@ sign() {
 
 for helper in "$CONTENTS/MacOS/"*; do
   # Skip the main executable; it is re-signed by the bundle signature below.
-  if [[ "$(basename "$helper")" == "$(basename "${APP%.app}")" ]]; then
+  if [[ "$(basename "$helper")" == "$EXECUTABLE" ]]; then
     continue
   fi
   echo "sign-local: helper $(basename "$helper")"

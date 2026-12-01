@@ -15,7 +15,7 @@ import process from "node:process";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const ARTIFACTS = path.join(repoRoot, ".artifacts/native");
-const APP = path.join(ARTIFACTS, "DerivedData/Build/Products/Debug/AeroricNative.app");
+const APP = path.join(ARTIFACTS, "AeroricDerivedData/Build/Products/Debug/Aeroric.app");
 const EXECUTABLE = path.join(APP, "Contents/MacOS/AeroricNative");
 // Outside the repo on purpose — same reason as `ui-test.mjs`: the repo sits in
 // ~/Downloads, which is TCC-protected, and an ad-hoc rebuild voids the grant
@@ -30,7 +30,7 @@ function fail(message) {
 
 if (!existsSync(EXECUTABLE)) {
   console.log("native:dev: app bundle missing — running build first");
-  const build = spawnSync("node", [path.join(repoRoot, "scripts/native/build.mjs")], {
+  const build = spawnSync("node", [path.join(repoRoot, "scripts/native/build.mjs"), "--app"], {
     cwd: repoRoot,
     stdio: "inherit",
   });

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// `pnpm native:build` — full no-account build chain for the native preview
-// app (P4-01 Actions 2–7):
+// `pnpm native:build` — build and sign Aeroric.app for local use.
+// Direct invocation defaults to the Preview product used by the UI runner.
 //   1. regenerate the Xcode project from project.yml (kills staleness);
 //   2. cargo build the aeroric-cli host binary (Debug);
 //   3. xcodebuild the app bundle (Debug, CODE_SIGNING_ALLOWED=NO — the
@@ -19,7 +19,10 @@ import process from "node:process";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const ARTIFACTS = path.join(repoRoot, ".artifacts/native");
-const APP = path.join(ARTIFACTS, "DerivedData/Build/Products/Debug/AeroricNative.app");
+const productBuild = process.argv.includes("--app");
+const PRODUCT_NAME = productBuild ? "Aeroric" : "AeroricNative";
+const DERIVED_DATA = path.join(ARTIFACTS, productBuild ? "AeroricDerivedData" : "DerivedData");
+const APP = path.join(DERIVED_DATA, "Build", "Products", "Debug", `${PRODUCT_NAME}.app`);
 const CLI_BINARY = path.join(repoRoot, "core/target/debug/aeroric-cli");
 
 function run(label, command, args, options = {}) {
@@ -53,7 +56,7 @@ run("cargo", "cargo", [
   "aeroric-cli",
 ]);
 
-console.log("native:build: [3/6] xcodebuild (AeroricNative, Debug, no account signing)");
+console.log(`native:build: [3/6] xcodebuild (${PRODUCT_NAME}.app, Debug, no account signing)`);
 run("xcodebuild", "xcodebuild", [
   "-project",
   path.join(repoRoot, "macos/AeroricNative.xcodeproj"),
@@ -64,7 +67,8 @@ run("xcodebuild", "xcodebuild", [
   "-destination",
   "platform=macOS",
   "-derivedDataPath",
-  path.join(ARTIFACTS, "DerivedData"),
+  DERIVED_DATA,
+  `AERORIC_APP_PRODUCT_NAME=${PRODUCT_NAME}`,
   "CODE_SIGNING_ALLOWED=NO",
   "build",
 ]);

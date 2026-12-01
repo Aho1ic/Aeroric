@@ -15,12 +15,13 @@ fi
 
 APP="$1"
 CONTENTS="$APP/Contents"
+EXECUTABLE="$(plutil -extract CFBundleExecutable raw "$CONTENTS/Info.plist")"
 
 codesign --verify --strict --verbose=2 "$APP"
 codesign --display "$APP" > /dev/null
 
 for helper in "$CONTENTS/MacOS/"*; do
-  [[ "$(basename "$helper")" == "$(basename "${APP%.app}")" ]] && continue
+  [[ "$(basename "$helper")" == "$EXECUTABLE" ]] && continue
   codesign --verify --strict "$helper"
 done
 

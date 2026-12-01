@@ -55,7 +55,7 @@ Requirements: macOS 26+, Xcode, Rust (see `core/Cargo.toml` `rust-version`), Nod
 
 ```bash
 pnpm native:doctor                 # check toolchain
-pnpm native:build                  # build and locally sign AeroricNative.app
+pnpm native:build                  # build and locally sign Aeroric.app
 pnpm native:check <module>         # run a gate module from scripts/native/checks.json
 
 cargo test --manifest-path core/Cargo.toml --workspace

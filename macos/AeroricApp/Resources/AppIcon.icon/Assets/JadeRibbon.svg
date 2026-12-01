@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="82 52 430 430">
+  <defs>
+    <linearGradient id="jade" x1="262" y1="238" x2="292" y2="321" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#62F1C4"/>
+      <stop offset=".3" stop-color="#12CB9D"/>
+      <stop offset=".63" stop-color="#069873"/>
+      <stop offset="1" stop-color="#016951"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#jade)" d="
+    M 119 412
+    C 137 372 166 326 206 289
+    C 252 246 322 221 368 217
+    C 398 214 420 224 429 242
+    C 441 267 426 290 403 295
+    C 381 300 339 295 313 296
+    C 229 299 158 348 119 412
+    Z"/>
+</svg>
