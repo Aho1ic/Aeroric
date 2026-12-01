@@ -4935,9 +4935,7 @@ fn session_export(
             .unwrap_or_default()
             .to_string(),
         agent,
-        created_at: mutations::text(&record, "createdAt")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0),
+        created_at: record_millis(&record, "createdAt").unwrap_or(0),
         session_id: recorded_id,
         worktree_branch: mutations::text(&record, "worktreeBranch").map(str::to_string),
         base_branch: mutations::text(&record, "baseBranch").map(str::to_string),
@@ -4948,6 +4946,54 @@ fn session_export(
     match export_session_markdown(std::path::Path::new(&path), out, source, &meta) {
         Ok(()) => ok(&request, json!({ "exported": out })),
         Err(e) => failure(id, ErrorCode::IoError, &e),
+    }
+}
+
+/// A time a task record keeps in milliseconds. 目检 1201a: `createdAt` is a
+/// number; read as text it was never found and exports said "1970".
+fn record_millis(record: &aeroric_core::storage::Record, key: &str) -> Option<i64> {
+    let value = record.get(key)?;
+    value
+        .as_i64()
+        .or_else(|| value.as_f64().map(|v| v as i64))
+        .or_else(|| value.as_str()?.trim().parse().ok())
+}
+
+#[cfg(test)]
+mod record_millis_tests {
+    use super::record_millis;
+    use aeroric_core::storage::Record;
+
+    #[test]
+    fn a_record_time_is_read_as_a_number_or_as_text() {
+        let record = |value: serde_json::Value| {
+            Record(
+                serde_json::json!({ "createdAt": value })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            )
+        };
+        assert_eq!(
+            record_millis(&record(serde_json::json!(1796124490000_i64)), "createdAt"),
+            Some(1796124490000)
+        );
+        assert_eq!(
+            record_millis(&record(serde_json::json!(1796124490000.0)), "createdAt"),
+            Some(1796124490000)
+        );
+        assert_eq!(
+            record_millis(&record(serde_json::json!("1796124490000")), "createdAt"),
+            Some(1796124490000)
+        );
+        assert_eq!(
+            record_millis(&record(serde_json::json!(null)), "createdAt"),
+            None
+        );
+        assert_eq!(
+            record_millis(&record(serde_json::json!(1)), "missing"),
+            None
+        );
     }
 }
 
