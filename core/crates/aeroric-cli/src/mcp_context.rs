@@ -205,7 +205,7 @@ fn memory_tools() -> Value {
     json!([
         {
             "name": "memory_recall",
-            "description": "检索用户长期记忆：本项目的事实与约定、用户的偏好。返回带 ID、来源、日期的条目；找不到会明说。开始一项工作前、或不确定用户的约定时先查。",
+            "description": "检索用户长期记忆：本项目的事实与约定、用户的偏好。返回带 ID、来源、日期的条目；找不到会明说。要用到本项目以前的决定、用户的约定或偏好，而手头没有时查；消息里已经附了相关记忆的出处时，需要原文再查。不用每项工作开始前都先查一遍。",
             "inputSchema": {"type": "object", "required": ["query"], "properties": {
                 "query": {"type": "string", "description": "关键词，空格分开，任一命中即可"}
             }}

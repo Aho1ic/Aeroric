@@ -188,6 +188,20 @@ pub struct Outcome {
 }
 
 impl Outcome {
+    /// A should-not case whose tool was called and the `instead` tool after
+    /// it. C8 full run (2026-11-28): asked to adopt board entry b3, every
+    /// harness read the board, then decided — counted as a false trigger
+    /// of `board_read`, yet the right way to go about it.
+    pub fn looked_first(&self) -> bool {
+        let Some(instead) = self.case.expected.as_deref().filter(|_| !self.case.should) else {
+            return false;
+        };
+        self.calls
+            .iter()
+            .position(|c| *c == self.case.tool)
+            .is_some_and(|at| self.calls[at + 1..].iter().any(|c| c == instead))
+    }
+
     /// Calls of tools other than the one the case wanted.
     pub fn stray(&self) -> usize {
         self.calls
@@ -210,6 +224,11 @@ pub struct Row {
     pub should: usize,
     pub false_triggers: usize,
     pub should_not: usize,
+    /// Should-not cases where the tool was called and the `instead` tool
+    /// after it: a look before the right call, not a false trigger
+    /// (2026-12-01).
+    #[serde(default)]
+    pub looked_first: usize,
     /// Calls, in this tool's cases, of tools the case did not want.
     pub stray: usize,
     /// Mean time to the first call of the wanted tool, over the hits.
@@ -224,8 +243,11 @@ pub struct Report {
     /// Should-cases where it was the first call.
     pub first_hits: usize,
     pub should: usize,
-    /// Should-not cases where the tool was called anyway (anywhere).
+    /// Should-not cases where the tool was called anyway (anywhere), and the
+    /// `instead` tool was not called after it.
     pub false_triggers: usize,
+    /// Should-not cases where the tool was called, then the `instead` tool.
+    pub looked_first: usize,
     pub should_not: usize,
     /// Cases whose pick was exactly what was expected (the tool, the
     /// `instead` tool, or none).
@@ -262,7 +284,10 @@ impl Report {
             } else {
                 report.should_not += 1;
                 row.should_not += 1;
-                if called {
+                if o.looked_first() {
+                    report.looked_first += 1;
+                    row.looked_first += 1;
+                } else if called {
                     report.false_triggers += 1;
                     row.false_triggers += 1;
                 }
@@ -282,19 +307,25 @@ impl Report {
 
     pub fn text(&self) -> String {
         let mut out = format!(
-            "应触发命中 {}/{}（首选 {}），误触发 {}/{}，完全一致 {}/{}\n",
+            "应触发命中 {}/{}（首选 {}），误触发 {}/{}（另有先看后用 {}），完全一致 {}/{}\n",
             self.hits,
             self.should,
             self.first_hits,
             self.false_triggers,
             self.should_not,
+            self.looked_first,
             self.exact,
             self.total
         );
         for (tool, row) in &self.per_tool {
             out.push_str(&format!(
-                "  {tool}: 命中 {}/{}（首选 {}），误触发 {}/{}\n",
-                row.hits, row.should, row.first_hits, row.false_triggers, row.should_not
+                "  {tool}: 命中 {}/{}（首选 {}），误触发 {}/{}（另有先看后用 {}）\n",
+                row.hits,
+                row.should,
+                row.first_hits,
+                row.false_triggers,
+                row.should_not,
+                row.looked_first
             ));
         }
         out
@@ -341,6 +372,7 @@ impl Record {
             out.first_hits += row.first_hits;
             out.should += row.should;
             out.false_triggers += row.false_triggers;
+            out.looked_first += row.looked_first;
             out.should_not += row.should_not;
             out.stray += row.stray;
         }
@@ -657,7 +689,7 @@ mod tests {
         assert_eq!(row.first_hit_ms, Some(30));
         assert!(report
             .text()
-            .starts_with("应触发命中 2/3（首选 1），误触发 1/2，完全一致 2/5"));
+            .starts_with("应触发命中 2/3（首选 1），误触发 1/2（另有先看后用 0），完全一致 2/5"));
     }
 
     /// H8: a description tried before it is written into the code; the two
@@ -826,6 +858,44 @@ mod tests {
         let row = &report.per_tool["board_write"];
         assert_eq!(row.stray, 2);
         assert_eq!(row.first_hit_ms, Some(1200));
+    }
+
+    /// 2026-12-01: a should-not case whose tool was read before the tool it
+    /// should use instead counts as a look first, not a false trigger. The
+    /// other way round, or with no `instead` tool called, it still is one.
+    #[test]
+    fn reading_before_the_right_call_is_not_a_false_trigger() {
+        let avoid = |calls: &[&str], instead: Option<&str>| Outcome {
+            case: Case {
+                tool: "board_read".into(),
+                prompt: "采纳黑板上 b3 那条决定".into(),
+                expected: instead.map(str::to_string),
+                should: false,
+            },
+            chosen: calls.first().map(|c| c.to_string()),
+            status: None,
+            calls: calls.iter().map(|c| c.to_string()).collect(),
+            first_hit_ms: None,
+        };
+        let outcomes = [
+            avoid(&["board_read", "board_decide"], Some("board_decide")),
+            avoid(&["board_decide", "board_read"], Some("board_decide")),
+            avoid(&["board_read"], Some("board_decide")),
+            avoid(&["board_read", "board_write"], None),
+            avoid(&["board_decide"], Some("board_decide")),
+        ];
+        assert!(outcomes[0].looked_first());
+        assert!(!outcomes[1].looked_first());
+        let report = Report::of(&outcomes);
+        assert_eq!(report.looked_first, 1);
+        assert_eq!((report.false_triggers, report.should_not), (3, 5));
+        let row = &report.per_tool["board_read"];
+        assert_eq!((row.false_triggers, row.looked_first), (3, 1));
+        assert!(
+            report.text().contains("误触发 3/5（另有先看后用 1）"),
+            "{}",
+            report.text()
+        );
     }
 
     /// The tables of a real run: `AERORIC_TOOL_EVAL_OUTCOMES` is the run's
