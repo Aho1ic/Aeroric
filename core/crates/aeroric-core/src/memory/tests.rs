@@ -875,6 +875,35 @@ fn native_files_become_proposals_and_stay_untouched() {
     std::fs::remove_dir_all(&root).ok();
 }
 
+/// 目检 1202b: Codex's own `memories/` folder is shown but not harvested;
+/// its user-level AGENTS.md is.
+#[test]
+fn codex_memory_indexes_are_not_harvested() {
+    let (memory, _dir) = rig();
+    let root = std::env::temp_dir().join(format!("aeroric-harvest-{}", uuid::Uuid::new_v4()));
+    let codex = root.join(".codex");
+    std::fs::create_dir_all(codex.join("memories")).unwrap();
+    std::fs::write(codex.join("AGENTS.md"), "- 始终使用简体中文回复。\n").unwrap();
+    std::fs::write(
+        codex.join("memories").join("memory_summary.md"),
+        "- desc: [新旧 403](MEMORY.md#task-group)\n- learnings: 覆盖 1/1\n",
+    )
+    .unwrap();
+    let homes = [("codex".to_string(), codex.clone())];
+    let files = super::native::discover(&homes, None);
+    assert_eq!(files.len(), 2, "both still shown on the memory page");
+    let harvest = memory.harvest_native(&files, None, 10);
+    assert_eq!((harvest.read, harvest.proposed), (1, 1));
+    let texts: Vec<String> = memory
+        .list(None, None)
+        .unwrap()
+        .into_iter()
+        .map(|i| i.text)
+        .collect();
+    assert_eq!(texts, ["始终使用简体中文回复。"]);
+    std::fs::remove_dir_all(&root).ok();
+}
+
 /// H7 (2026-11-21): a fact the opening carried many times with no use
 /// leaves it (recall still finds it) and the move is recorded; looked up
 /// again twice, it comes back. Pinned facts and the profile stay; a fact

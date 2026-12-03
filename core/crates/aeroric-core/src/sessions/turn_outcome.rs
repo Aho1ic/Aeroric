@@ -97,6 +97,24 @@ fn not_run(status: Option<u16>, hint: &str, message: &str) -> NotRun {
     }
 }
 
+/// 目检 1202a: an upstream that does not take the request's API — `This
+/// gateway only supports /v1/responses; /v1/chat/completions is disabled`.
+/// Claude Code files every 403 as `authentication_failed` ("Failed to
+/// authenticate"), but signing in again will not help: the channel wants
+/// another protocol. Checked before the login words.
+pub fn endpoint_unsupported(text: &str) -> bool {
+    let text = text.to_lowercase();
+    text.contains("/v1/")
+        && [
+            "only supports",
+            "is disabled",
+            "not supported",
+            "unsupported",
+        ]
+        .iter()
+        .any(|word| text.contains(word))
+}
+
 /// The login words come first: a gateway reports an expired login upstream as
 /// its own 503 (`auth_unavailable … Please log in again`). Quota words come
 /// before the 401/403 status: a gateway out of credit answers 403
@@ -104,6 +122,9 @@ fn not_run(status: Option<u16>, hint: &str, message: &str) -> NotRun {
 fn classify(status: Option<u16>, hint: &str, message: &str) -> NotRunReason {
     let text = format!("{hint} {message}").to_lowercase();
     let says = |words: &[&str]| words.iter().any(|word| text.contains(word));
+    if endpoint_unsupported(&text) {
+        return NotRunReason::Rejected;
+    }
     let quota_words = [
         "usage_limit",
         "rate_limit",
@@ -374,6 +395,21 @@ mod tests {
             .reason,
             NotRunReason::Service
         );
+        // 目检 1202a: Claude Code files this 403 under the login; the channel
+        // wants another protocol, which signing in again does not change.
+        let wrong_api = "Failed to authenticate. API Error: 403 Chatflow: This gateway only \
+             supports /v1/responses; /v1/chat/completions is disabled (HTTP 403, \
+             permission_error, request id 1c277b50)";
+        assert_eq!(
+            claude_error("authentication_failed", Some(403), wrong_api).reason,
+            NotRunReason::Rejected
+        );
+        assert!(!crate::sessions::live::delivery::state::auth_failure(
+            wrong_api
+        ));
+        assert!(crate::sessions::live::delivery::state::auth_failure(
+            "Failed to authenticate. API Error: 403 API Key 所属分组已停用"
+        ));
         let long = claude_error("unknown", Some(400), &"x".repeat(1000));
         assert_eq!(long.message.chars().count(), MESSAGE_CHARS);
     }

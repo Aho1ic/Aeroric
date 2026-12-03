@@ -28,6 +28,9 @@ public struct LiveSessionView: View {
     @State private var pendingMove: PendingMove?
     @State private var moveNotice: String?
     @State private var permissionPickerRequest = 0
+    /// 目检 1202a: the capsules floating over the conversation's top; the
+    /// transcript starts below them, so the first message is not covered.
+    @State private var topCapsulesHeight: CGFloat = 0
     /// R1-3a: the "去登录" sheet.
     @State private var loginHelp: ExpiredLogin?
     /// R2-1: an undo waiting for the user's yes; where the pending capsule scrolls to.
@@ -172,6 +175,12 @@ public struct LiveSessionView: View {
                                     .padding(.top, AeroricSpace.s)
                             }
                         }
+                        .background(GeometryReader { geometry in
+                            Color.clear.preference(key: TopCapsulesHeightKey.self, value: geometry.size.height)
+                        })
+                    }
+                    .onPreferenceChange(TopCapsulesHeightKey.self) { height in
+                        if topCapsulesHeight != height { topCapsulesHeight = height }
                     }
                 if showsColumn {
                     infoResizeHandle
@@ -407,6 +416,7 @@ public struct LiveSessionView: View {
                     }
                     .frame(width: column)
                     .padding(.vertical, AeroricSpace.xxxl)
+                    .padding(.top, topCapsulesHeight)
                     .frame(maxWidth: .infinity)
                 }
                 // 2026-10-29: no scroll bar; opens at the latest message, and
@@ -1002,6 +1012,14 @@ struct PendingMove: Equatable {
     let model: String
     /// The context will not fit the new window (D9).
     var handoff = false
+}
+
+/// The height of the capsules over the conversation's top (目检 1202a).
+private struct TopCapsulesHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
 }
 
 /// The page colour behind the composer and 统计栏, fading in just above

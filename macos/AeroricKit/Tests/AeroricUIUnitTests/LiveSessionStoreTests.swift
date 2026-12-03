@@ -281,6 +281,29 @@ final class LiveSessionStoreTests: XCTestCase {
         XCTAssertEqual(model.items.map(\.id), ["delegation:dg-unsent"])
     }
 
+    /// 目检 1202b: a sent card whose criterion went stale (or was never
+    /// checked) keeps its 通过 / 未通过 after the turn and on reopen; one
+    /// that passed, or that the user marked 未通过, does not.
+    func testADelegationCardWithAcceptanceLeftToTheUserSurvivesHistory() async {
+        func card(_ id: String, _ state: String, stale: Bool = false) -> LiveDelegationCard {
+            LiveDelegationCard(delegationId: id, parentTaskId: "t", childTaskId: "c-\(id)", origin: "user",
+                               harnessLabel: "Codex", agent: "codex", contract: LiveDelegationContract(instruction: "查"),
+                               state: "reported", createdMs: 0,
+                               acceptance: [LiveDelegationAcceptance(id: "a1", text: "test -f s.md", state: state,
+                                                                     stale: stale)],
+                               sent: true)
+        }
+        let actions = FakeLiveActions(state: state(seq: 1))
+        actions.cards = [card("dg-stale", "passed", stale: true), card("dg-open", "open"),
+                         card("dg-passed", "passed"), card("dg-failed", "failed")]
+        let store = LiveSessionStore(taskID: "t", actions: actions)
+        await store.open()
+        var model = store.model!
+        model.echo("下一轮")
+        model.clearItems()
+        XCTAssertEqual(model.items.map(\.id), ["delegation:dg-stale", "delegation:dg-open"])
+    }
+
     /// Review 2026-11-23 (1123b): a criterion settled from the delegation
     /// card goes to the child's checkpoint, and the re-read card replaces
     /// the shown one at once.

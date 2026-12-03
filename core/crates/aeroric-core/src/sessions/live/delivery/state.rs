@@ -140,6 +140,10 @@ pub fn user_fixable(reason: &str) -> bool {
 
 /// R1-3a: the agent refused the login (signed out, a key it rejects).
 pub fn auth_failure(reason: &str) -> bool {
+    // 目检 1202a: a 403 for an API the channel does not take is no login.
+    if crate::sessions::turn_outcome::endpoint_unsupported(reason) {
+        return false;
+    }
     let lower = reason.to_lowercase();
     [
         "登录",

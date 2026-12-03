@@ -90,11 +90,30 @@ fn login_state(live: &Live, request: &Request) -> Frame {
         Err(frame) => return *frame,
     };
     let logins = live.executor.logins();
-    let expired = match p.task_id {
+    let mut expired: Vec<wire::ExpiredLogin> = match p.task_id {
         Some(task) => logins.of_task(&task).into_iter().collect(),
         None => logins.list(),
     };
+    for login in &mut expired {
+        relabel(live, login);
+    }
     ok(request, json!({ "expired": expired }))
+}
+
+/// 目检 1202b: the label is written when the login fails; one recorded
+/// before the Agent config was named (or renamed since) shows the name it
+/// has now.
+fn relabel(live: &Live, login: &mut wire::ExpiredLogin) {
+    let Some(id) = login.config_id.as_deref() else {
+        return;
+    };
+    if !login.label.ends_with("· Agent 配置）") {
+        return;
+    }
+    let (Some(name), Some(at)) = (config_label(live, id), login.label.rfind('（')) else {
+        return;
+    };
+    login.label = format!("{name}{}", &login.label[at..]);
 }
 
 /// A task's login: family, where it runs, and whose credentials.
@@ -102,9 +121,9 @@ fn login_state(live: &Live, request: &Request) -> Frame {
 fn config_label(live: &Live, id: &str) -> Option<String> {
     use aeroric_core::agent_connections::store;
     let doc = store::load(&store::document_path(live.context.paths.data_dir())).ok()?;
-    doc.configs
-        .into_iter()
-        .find(|c| c.id == id)
+    // 目检 1202a: `config` also knows the derived `via-<harness>-…` ids the
+    // new-session picker offers per connection, which are never stored.
+    doc.config(id)
         .map(|c| c.label)
         .filter(|label| !label.trim().is_empty())
 }

@@ -294,11 +294,17 @@ public struct MemoryPage: View {
                          : "只在 Agent 用 memory_recall 检索时出现，不会自动带进新会话 · 按置信度和有用次数排序")
         } else if store.tab == .history {
             sectionLabel(shown.active.isEmpty ? "还没有历史线索" : "每个结束的会话一条 · 只用于检索，不会自动带进新会话")
+        } else if store.tab == .about && store.scope != nil {
+            // 目检 1202b: a project's 关于你 lists only what is kept for this
+            // project; "还没有记忆" over "新会话会带入 11 条" read as lost.
+            sectionLabel(shown.active.isEmpty ? "这个项目没有单独的偏好" : "只用于这个项目 · \(shown.active.count)")
         } else {
             sectionLabel(shown.active.isEmpty ? "还没有记忆" : "生效中 · \(shown.active.count)")
         }
         if shown.active.isEmpty {
-            Text(store.tab == .about
+            Text(store.tab == .about && store.scope != nil
+                 ? "对所有项目都生效的偏好在左上角切到「全局」查看；新会话两边都会带上。"
+                 : store.tab == .about
                  ? "在任一会话里输入 /记住 回复一律用简体中文，或在下面直接添加。"
                  : store.tab == .history ? "在“整理设置”里打开自动整理后，结束的会话会整理到这里。"
                  : store.tab == .experience ? "整理解决了问题的会话时，会顺带记下可复用的解法。"

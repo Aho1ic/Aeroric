@@ -79,13 +79,22 @@ impl Store {
     }
 
     /// Store a page as its next revision; the index and Markdown follow.
+    /// A page that was removed and comes back (1202b: the runbook after its
+    /// experiences were withdrawn and a new one confirmed) starts from 0
+    /// while its old revisions stay, so the number goes on from the last one
+    /// stored.
     pub(super) fn save(
         &mut self,
         mut page: WikiPage,
         reason: RevisionReason,
         now: u64,
     ) -> Result<WikiPage, WikiError> {
-        page.revision += 1;
+        let last: Option<u32> = self.conn.query_row(
+            "SELECT MAX(n) FROM revisions WHERE slug = ?1",
+            [&page.slug],
+            |r| r.get(0),
+        )?;
+        page.revision = page.revision.max(last.unwrap_or(0)) + 1;
         page.updated_ms = now;
         let markdown = render(&page);
         let revision = WikiRevision {

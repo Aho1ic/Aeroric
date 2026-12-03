@@ -132,6 +132,22 @@ pub fn is_project_file(file: &NativeMemory) -> bool {
         || (file.path.contains("/projects/") && file.path.ends_with("/memory/MEMORY.md"))
 }
 
+/// 目检 1202b: what Codex writes for itself under `<codex home>/memories/`
+/// (`MEMORY.md`, `memory_summary.md`, `raw_memories.md`, its workspace
+/// diffs): indexes of its own sessions, rewritten each time it tidies
+/// them. Read line by line they were about 720 of 783 pending profile
+/// candidates ("A rollout_summaries/…", "desc: …"), more every day. Still
+/// shown on the memory page, and 导入为候选 still takes them on request;
+/// the automatic pass reads only what people write (AGENTS.md, CLAUDE.md,
+/// Claude's project MEMORY.md).
+pub fn is_harness_generated(file: &NativeMemory) -> bool {
+    file.harness.starts_with("codex")
+        && Path::new(&file.path)
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|name| name == "memories")
+}
+
 /// H7: a file's path as evidence names it, short enough to leave room for
 /// the line: the home folder as `~`, Claude's encoded project folder (the
 /// whole project path again) as `<本项目>`.
@@ -179,6 +195,9 @@ impl super::Memory {
             .unwrap_or_default();
         let mut out = Harvest::default();
         for file in files {
+            if is_harness_generated(file) {
+                continue;
+            }
             let project = if is_project_file(file) {
                 project_id
             } else {

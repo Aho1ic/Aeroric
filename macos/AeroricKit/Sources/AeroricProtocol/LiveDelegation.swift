@@ -86,8 +86,16 @@ public struct LiveDelegationCard: Equatable, Sendable {
         if let returnDelivery { return returnDelivery.canSendAgain || !sent }
         return !sent
     }
-    /// Still something to do on its card: running, unsent, or needing the user.
-    public var wantsUser: Bool { isOpen || canSend || needsUser }
+    /// 目检 1202b: the child reported and a criterion is still unchecked, or
+    /// its pass went stale; the card's 通过 / 未通过 are the place to settle
+    /// it. One the user marked 未通过 is settled.
+    public var awaitsAcceptance: Bool {
+        guard childTaskId != nil, !isOpen else { return false }
+        return acceptance.contains { $0.stale || !["passed", "failed"].contains($0.state) }
+    }
+    /// Still something to do on its card: running, unsent, needing the user,
+    /// or a criterion left for the user to settle.
+    public var wantsUser: Bool { isOpen || canSend || needsUser || awaitsAcceptance }
     /// B3: a stale pass is not counted.
     public var passedCount: Int { acceptance.filter { $0.state == "passed" && !$0.stale }.count }
 }

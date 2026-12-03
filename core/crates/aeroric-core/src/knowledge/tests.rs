@@ -581,3 +581,22 @@ fn links_between_notes_point_at_their_pages_and_other_relative_links_become_text
          ```\n[围栏](y.md)\n```"
     );
 }
+
+#[test]
+fn a_page_that_comes_back_goes_on_from_its_last_revision() {
+    let wikis = fresh();
+    let with = Sources {
+        experiences: vec![experience()],
+        ..Sources::default()
+    };
+    wikis.compile("p", &with, 1).unwrap();
+    assert_eq!(wikis.page("p", "runbook").unwrap().revision, 1);
+    let gone = wikis.compile("p", &Sources::default(), 2).unwrap();
+    assert_eq!(gone.removed, 1);
+    // 1202b: compiling it back failed on `UNIQUE constraint failed:
+    // revisions.slug, revisions.n`.
+    let back = wikis.compile("p", &with, 3).unwrap();
+    assert_eq!(back.added, 1);
+    assert_eq!(wikis.page("p", "runbook").unwrap().revision, 2);
+    assert_eq!(wikis.revisions("p", "runbook").unwrap().len(), 2);
+}

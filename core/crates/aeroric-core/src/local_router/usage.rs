@@ -361,6 +361,11 @@ impl UsageStore {
         .map_err(|error| RouterError::storage(format!("router database task failed: {error}")))?
     }
 
+    /// 目检 1202b: here, in `purposes` and in `recent_requests`, a
+    /// `count_tokens` that answered is left out. Claude Code asks it about
+    /// 30 times a turn to size its context; it generates nothing and reports
+    /// no usage, and it was half the gateway's rows and most of "用量未知".
+    /// One that failed still shows: it says something about the channel.
     pub(crate) async fn summary(&self) -> Result<RouterUsageSummary, RouterError> {
         let path = self.database_path.clone();
         tokio::task::spawn_blocking(move || {
@@ -381,6 +386,7 @@ impl UsageStore {
                         COALESCE(SUM(cache_write_5m_tokens), 0),
                         COALESCE(SUM(cache_write_1h_tokens), 0)
                     FROM router_requests
+                    WHERE NOT (endpoint = '/v1/messages/count_tokens' AND success = 1)
                     ",
                     [],
                     |row| {
@@ -434,6 +440,7 @@ impl UsageStore {
                         GROUP BY request_id
                     ) f ON f.request_id = r.request_id
                     WHERE r.completed_at >= ?1
+                      AND NOT (r.endpoint = '/v1/messages/count_tokens' AND r.success = 1)
                     GROUP BY r.purpose
                     ORDER BY COUNT(*) DESC, r.purpose
                     ",
@@ -502,6 +509,7 @@ impl UsageStore {
                         task_id,
                         purpose
                     FROM router_requests
+                    WHERE NOT (endpoint = '/v1/messages/count_tokens' AND success = 1)
                     ORDER BY completed_at DESC, rowid DESC
                     LIMIT ?1
                     ",
@@ -1311,6 +1319,45 @@ mod tests {
             (review.purpose.as_str(), review.task_id.as_deref()),
             (purpose::REVIEW, Some("t2"))
         );
+    }
+
+    /// 目检 1202b: a `count_tokens` that answered is in no sum, purpose or
+    /// list; one that failed is.
+    #[tokio::test]
+    async fn counting_tokens_is_not_a_request_unless_it_failed() {
+        let dir = std::env::temp_dir().join(format!("aeroric-count-{}", uuid::Uuid::new_v4()));
+        let store = UsageStore::new(dir.join("router.db"));
+        store.initialize().await.unwrap();
+        let mut answer = record("answer", 1_000, UsageSource::Reported, 10);
+        answer.purpose = purpose::ANSWER.to_string();
+        store.insert(answer).await.unwrap();
+        for (id, ok) in [("count-ok", true), ("count-404", false)] {
+            let mut row = record(id, 1_001, UsageSource::Unknown, 0);
+            row.endpoint = "/v1/messages/count_tokens".to_string();
+            row.purpose = purpose::ANSWER.to_string();
+            row.success = ok;
+            row.status_code = if ok { 200 } else { 404 };
+            store.insert(row).await.unwrap();
+        }
+        let summary = store.summary().await.unwrap();
+        assert_eq!(
+            (
+                summary.total_requests,
+                summary.failed_requests,
+                summary.unknown_usage_requests
+            ),
+            (2, 1, 1)
+        );
+        let purposes = store.purposes(0).await.unwrap();
+        assert_eq!(purposes[0].requests, 2);
+        let ids: Vec<_> = store
+            .recent_requests(10)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.request_id)
+            .collect();
+        assert_eq!(ids, ["count-404", "answer"]);
     }
 
     #[test]
