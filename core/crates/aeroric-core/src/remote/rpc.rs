@@ -44,7 +44,29 @@ pub const RPC_CAPABILITIES: &[&str] = &[
     // M3 (2026-12-04): `delivery.get` follows a message `task.input` sent:
     // queued, delivered, into which turn.
     "delivery.follow",
+    // M4 (2026-12-04): `attention.list` (有事要你决定); a delegation's
+    // criteria settled (`checkpoint.setObligation`); a review sent on or
+    // run again (`review.send`, `review.retry`); deliverables listed and
+    // read up to [`REMOTE_ARTIFACT_MAX`] (`artifacts.list`, `artifacts.read`).
+    "attention.decide",
+    "artifacts.read",
 ];
+
+/// M4: the host methods a phone reaches as they are (checked here; the
+/// host checks its own arguments).
+pub const HOST_METHODS: &[&str] = &[
+    "attention.list",
+    "checkpoint.setObligation",
+    "review.send",
+    "review.retry",
+    "artifacts.list",
+];
+
+/// M4: a deliverable larger than this is not sent to a phone: "到 Mac 上看".
+pub const REMOTE_ARTIFACT_MAX: u64 = 4 * 1024 * 1024;
+
+/// The refusal's prefix for one too large (the phone matches it).
+pub const ARTIFACT_TOO_LARGE: &str = "ARTIFACT_TOO_LARGE";
 
 /// Every capability this host's code has, whatever this Mac turned on.
 pub fn rpc_capabilities_value() -> Value {
@@ -171,6 +193,12 @@ pub async fn dispatch(
                 .to_string();
             handle.task_input(&task_id, &text).await
         }
+        // M4: 有事要你决定 and what settles it.
+        method if HOST_METHODS.contains(&method) => {
+            let ask = host_params(method, &params)?;
+            handle.host_call(method, ask).await
+        }
+        "artifacts.read" => artifacts_read(handle, params).await,
         "delivery.get" => {
             let task_id = str_param(&params, "taskId")?;
             let id = str_param(&params, "id")?;
@@ -233,6 +261,60 @@ async fn hello(state: &RemoteState, handle: &dyn RemoteHostHandle) -> Result<Val
         }
     }
     Ok(value)
+}
+
+/// M4: what the host method takes, out of what the phone sent (which also
+/// carries `commandId`, `hostEpoch`, `projectId`; the host refuses fields it
+/// does not know).
+fn host_params(method: &str, params: &Value) -> Result<Value, String> {
+    Ok(match method {
+        "attention.list" => json!({}),
+        "checkpoint.setObligation" => {
+            let state = str_param(params, "state")?;
+            if state != "passed" && state != "failed" {
+                return Err(format!("state 只能是 passed 或 failed：{state}"));
+            }
+            json!({ "taskId": str_param(params, "taskId")?, "id": str_param(params, "id")?,
+                "state": state })
+        }
+        "artifacts.list" => {
+            let mut ask = json!({ "taskId": str_param(params, "taskId")? });
+            if let Some(cursor) = params.get("cursor").and_then(Value::as_str) {
+                ask["cursor"] = json!(cursor);
+            }
+            ask
+        }
+        _ => json!({ "taskId": str_param(params, "taskId")? }),
+    })
+}
+
+/// M4: `artifacts.read {taskId, artifactId, version?, offset?}` for a phone:
+/// one slice of a version no larger than [`REMOTE_ARTIFACT_MAX`]; a larger
+/// one is refused with [`ARTIFACT_TOO_LARGE`] and its size.
+async fn artifacts_read(handle: &dyn RemoteHostHandle, params: Value) -> Result<Value, String> {
+    let task_id = str_param(&params, "taskId")?;
+    let artifact_id = str_param(&params, "artifactId")?;
+    let offset = params.get("offset").and_then(Value::as_u64).unwrap_or(0);
+    let mut ask = json!({ "taskId": task_id, "artifactId": artifact_id, "offset": offset,
+        "limit": aeroric_protocol::artifacts::READ_MAX });
+    if let Some(version) = params.get("version").and_then(Value::as_u64) {
+        ask["version"] = json!(version);
+    }
+    let slice = handle.host_call("artifacts.read", ask).await?;
+    fits_a_phone(&slice)?;
+    Ok(slice)
+}
+
+/// M4: a version a phone may have, by the size the slice reports.
+fn fits_a_phone(slice: &Value) -> Result<(), String> {
+    let size = slice.get("size").and_then(Value::as_u64).unwrap_or(0);
+    if size > REMOTE_ARTIFACT_MAX {
+        return Err(format!(
+            "{ARTIFACT_TOO_LARGE}: {size} 字节，超过手机能看的 {} MB，到 Mac 上看",
+            REMOTE_ARTIFACT_MAX / 1024 / 1024
+        ));
+    }
+    Ok(())
 }
 
 /// RPC `projects.setPinned { projectId, pinned }`:跨端同步的置顶开关。
@@ -332,5 +414,41 @@ mod tests {
         assert!(values
             .iter()
             .any(|value| value == "remote.relay-diagnostics"));
+    }
+
+    /// M4 (2026-12-04): what a phone sends reaches the host without the
+    /// command's own fields, and a criterion takes only 通过 or 未通过.
+    #[test]
+    fn a_phones_decision_reaches_the_host_with_only_what_it_takes() {
+        let sent = json!({"taskId": "task-c", "id": "a1", "state": "passed",
+            "projectId": "p1", "commandId": "c-1", "hostEpoch": "e1"});
+        assert_eq!(
+            host_params("checkpoint.setObligation", &sent).unwrap(),
+            json!({"taskId": "task-c", "id": "a1", "state": "passed"})
+        );
+        let open = json!({"taskId": "task-c", "id": "a1", "state": "open"});
+        assert!(host_params("checkpoint.setObligation", &open).is_err());
+        assert_eq!(
+            host_params("review.send", &sent).unwrap(),
+            json!({"taskId": "task-c"})
+        );
+        assert_eq!(host_params("attention.list", &sent).unwrap(), json!({}));
+        assert!(host_params("artifacts.list", &json!({})).is_err());
+        for method in ["checkpoint.setObligation", "review.send", "review.retry"] {
+            assert!(
+                crate::remote::commands::COMMANDS.contains(&method),
+                "{method}"
+            );
+        }
+    }
+
+    /// M4: a deliverable over the phone's limit is refused with its size.
+    #[test]
+    fn a_deliverable_too_large_for_the_phone_is_refused() {
+        assert!(fits_a_phone(&json!({"size": 1024})).is_ok());
+        assert!(fits_a_phone(&json!({"size": REMOTE_ARTIFACT_MAX})).is_ok());
+        let refused = fits_a_phone(&json!({"size": REMOTE_ARTIFACT_MAX + 1})).unwrap_err();
+        assert!(refused.starts_with(ARTIFACT_TOO_LARGE), "{refused}");
+        assert!(refused.contains("到 Mac 上看"), "{refused}");
     }
 }

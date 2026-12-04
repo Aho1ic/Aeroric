@@ -554,6 +554,29 @@ impl Delegations {
             .collect()
     }
 
+    /// M4: cards whose criteria wait for the user's 通过 / 未通过, their
+    /// criteria read again first (one settled by hand, a pass gone stale).
+    pub fn awaiting_acceptance(&self) -> Vec<DelegationCard> {
+        let mut parents: Vec<String> = self
+            .all()
+            .into_iter()
+            .filter(DelegationCard::awaits_acceptance)
+            .map(|c| c.parent_task_id)
+            .collect();
+        parents.sort();
+        parents.dedup();
+        for parent in &parents {
+            self.refresh_acceptance(parent);
+        }
+        let mut out: Vec<DelegationCard> = parents
+            .iter()
+            .flat_map(|parent| self.list(parent))
+            .filter(DelegationCard::awaits_acceptance)
+            .collect();
+        out.sort_by_key(|c| c.created_ms);
+        out
+    }
+
     /// Delegations that need the user ("需要我处理").
     pub fn attention(&self) -> Vec<DelegationCard> {
         let mut out: Vec<DelegationCard> =

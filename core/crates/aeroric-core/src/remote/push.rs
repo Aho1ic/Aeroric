@@ -100,6 +100,21 @@ pub fn decide(payload: &Value, event_seq: u64) -> Option<PushDecision> {
     })
 }
 
+/// M4 (2026-12-04): a `decision-needed` event (something new waits on the
+/// user: a delegation's acceptance, a review) → 有事要你决定. Only the task
+/// id is read; the host emits it once per thing.
+pub fn decide_decision(payload: &Value, event_seq: u64) -> Option<PushDecision> {
+    let task_id = payload.get("taskId").and_then(Value::as_str)?.trim();
+    if task_id.is_empty() {
+        return None;
+    }
+    let kind = PushKind::DecisionNeeded;
+    Some(PushDecision {
+        kind,
+        envelope: envelope_for(task_id, kind, event_seq),
+    })
+}
+
 // ── 设备绑定(宿主侧镜像) ────────────────────────────────────────────────────
 
 /// 宿主侧的一条推送绑定。**不含** APNs device token:token 在发送端,

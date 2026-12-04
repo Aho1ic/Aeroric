@@ -384,6 +384,28 @@ impl DelegationCard {
                 .is_some_and(|r| r.state == DeliveryState::Unknown)
     }
 
+    /// 目检 1202b, M4 (2026-12-04, from the App): the child reported and a
+    /// criterion is still unchecked, or its pass went stale; the user's
+    /// 通过 / 未通过 settle it. One marked 未通过 is settled.
+    pub fn awaits_acceptance(&self) -> bool {
+        if self.child_task_id.is_none()
+            || matches!(
+                self.state,
+                DelegationState::Starting | DelegationState::Running | DelegationState::Checking
+            )
+        {
+            return false;
+        }
+        self.open_acceptance().next().is_some()
+    }
+
+    /// The criteria not settled: unchecked, or a pass gone stale.
+    pub fn open_acceptance(&self) -> impl Iterator<Item = &AcceptanceResult> {
+        self.acceptance.iter().filter(|a| {
+            a.stale || !matches!(a.state, ObligationState::Passed | ObligationState::Failed)
+        })
+    }
+
     /// Every criterion checked and none failed (vacuously false with none).
     /// Every criterion passed, and none of those passes went stale (B3).
     pub fn acceptance_passed(&self) -> bool {
@@ -481,6 +503,44 @@ pub struct ReputationRow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// M4 (2026-12-04): a reported child with a criterion unchecked, or a
+    /// pass gone stale, waits for the user; a running one, one with no
+    /// child, and one whose criteria are all settled do not. The attention
+    /// id names the open criteria.
+    #[test]
+    fn a_reported_delegation_with_open_criteria_awaits_acceptance() {
+        let criterion = |id: &str, state: ObligationState, stale: bool| AcceptanceResult {
+            id: id.into(),
+            text: format!("条款 {id}"),
+            state,
+            evidence: Vec::new(),
+            checked_revision: None,
+            stale,
+        };
+        let mut card = DelegationCard {
+            delegation_id: "dg-1".into(),
+            child_task_id: Some("task-c".into()),
+            state: DelegationState::Reported,
+            acceptance: vec![
+                criterion("a1", ObligationState::Passed, false),
+                criterion("a2", ObligationState::Open, false),
+            ],
+            ..DelegationCard::default()
+        };
+        assert!(card.awaits_acceptance());
+        assert_eq!(crate::attention::acceptance_id(&card), "acceptance:dg-1:a2");
+        card.state = DelegationState::Running;
+        assert!(!card.awaits_acceptance(), "still running");
+        card.state = DelegationState::Reported;
+        card.acceptance[1].state = ObligationState::Failed;
+        assert!(!card.awaits_acceptance(), "未通过 settles it");
+        card.acceptance[0].stale = true;
+        assert!(card.awaits_acceptance(), "a pass gone stale is open again");
+        assert_eq!(crate::attention::acceptance_id(&card), "acceptance:dg-1:a1");
+        card.child_task_id = None;
+        assert!(!card.awaits_acceptance(), "no child to settle it on");
+    }
 
     #[test]
     fn agent_choice_is_a_word_or_a_named_agent() {

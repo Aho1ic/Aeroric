@@ -19,7 +19,12 @@ use crate::events::{EventObserver, LoggedEvent};
 use crate::remote::state::RemoteState;
 
 /// The events a phone acts on (it reads its snapshot again on each).
-pub const PHONE_EVENTS: &[&str] = &["task-status", "task-changed"];
+pub const PHONE_EVENTS: &[&str] = &[
+    "task-status",
+    "task-changed",
+    // M4: something new waits on the user (the phone reads its list again).
+    aeroric_protocol::attention::DECISION_EVENT,
+];
 
 pub struct PhoneEventBridge {
     remote: Arc<RemoteState>,

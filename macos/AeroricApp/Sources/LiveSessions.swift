@@ -384,6 +384,10 @@ extension AppServices {
         guard let client = sessionsClient, let list = try? await client.autoCheckFailures() else { return }
         let next = list.mapValues { AttentionQueue.CheckFailure(summary: $0.summary, atMs: $0.atMs) }
         if next != checkFailures { checkFailures = next }
+        // M4: the host's 有事要你决定 — the same list the phone gets. Its
+        // acceptances join the delegations below; its reviews are the
+        // review rows (with findings held for 发出, not only escalations).
+        let waiting = try? await client.attention()
         // B4-2: delegations that need the user, under their parent.
         if let stuck = try? await client.delegationAttention() {
             let now = UInt64(Date().timeIntervalSince1970 * 1000)
@@ -391,6 +395,10 @@ extension AppServices {
             for card in stuck where next[card.parentTaskId] == nil {
                 next[card.parentTaskId] = AttentionQueue.CheckFailure(
                     summary: DelegationText.summary(card), atMs: delegationNeeds[card.parentTaskId]?.atMs ?? now)
+            }
+            for item in waiting ?? [] where item.kind == "acceptance" && next[item.taskId] == nil {
+                next[item.taskId] = AttentionQueue.CheckFailure(
+                    summary: item.summary, atMs: delegationNeeds[item.taskId]?.atMs ?? now)
             }
             if next != delegationNeeds { delegationNeeds = next }
         }
@@ -479,7 +487,17 @@ extension AppServices {
         }
         // B4-1: review loops that need the user join the same queue; a loop
         // keeps the time it was first seen so the queue order holds still.
-        guard let reviews = try? await client.reviewAttention() else { return }
+        // M4: from the host's list (an older host: its review.attention).
+        var reviews: [String: LiveReviewCard] = [:]
+        if let waiting {
+            for item in waiting where item.kind == "review" {
+                if let card = item.review { reviews[item.taskId] = card }
+            }
+        } else if let old = try? await client.reviewAttention() {
+            reviews = old
+        } else {
+            return
+        }
         let now = UInt64(Date().timeIntervalSince1970 * 1000)
         var nextReviews: [String: AttentionQueue.CheckFailure] = [:]
         for (task, card) in reviews {

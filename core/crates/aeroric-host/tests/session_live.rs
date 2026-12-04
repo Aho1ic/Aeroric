@@ -735,6 +735,15 @@ async fn a_users_message_steers_now_or_waits_for_the_turn() {
     assert_eq!(kinds, ["user", "user"], "{queue}");
 }
 
+/// M4 (2026-12-04): `attention.list` answers with nothing waiting on a
+/// host where nothing asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_waits_on_a_quiet_host() {
+    let host = Host::start(true).await;
+    let list = host.call("attention.list", json!({})).await.unwrap();
+    assert_eq!(list["items"], json!([]));
+}
+
 /// M3: read `id` until the queue calls it delivered.
 async fn delivered(host: &Host, id: &str) -> Value {
     for _ in 0..200 {

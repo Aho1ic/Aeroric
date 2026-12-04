@@ -116,7 +116,8 @@ pub fn host_data_url(base: &str, conn_id: &str) -> String {
 //   * 宿主按 **device id** 推送,APNs device token 只在 `push.register` 时
 //     单向上报一次并由发送端保存(见 `PushBindRequest`),之后不再出现在线路上。
 
-/// 允许触发外部通知的事件种类。**只有三种**:任务完成/失败/等待审批。
+/// 允许触发外部通知的事件种类:任务完成/失败/等待审批,以及 M4(2026-12-04)
+/// 的「有事要你决定」(委派验收、审查要你定)。
 /// 其它状态(`running`/`pending` 等)不产生通知——通知是提醒,不是状态同步。
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -124,6 +125,7 @@ pub enum PushKind {
     TaskDone,
     TaskFailed,
     ApprovalPending,
+    DecisionNeeded,
 }
 
 impl PushKind {
@@ -134,6 +136,7 @@ impl PushKind {
             Self::TaskDone => "push.task_done",
             Self::TaskFailed => "push.task_failed",
             Self::ApprovalPending => "push.approval_pending",
+            Self::DecisionNeeded => "push.decision_needed",
         }
     }
 
@@ -143,6 +146,7 @@ impl PushKind {
             Self::TaskDone => "done",
             Self::TaskFailed => "failed",
             Self::ApprovalPending => "approval",
+            Self::DecisionNeeded => "decision",
         }
     }
 
@@ -153,6 +157,7 @@ impl PushKind {
             Self::TaskDone => "task_done",
             Self::TaskFailed => "task_failed",
             Self::ApprovalPending => "approval_pending",
+            Self::DecisionNeeded => "decision_needed",
         }
     }
 }
@@ -452,6 +457,12 @@ mod tests {
         assert_eq!(PushKind::TaskDone.loc_key(), "push.task_done");
         assert_eq!(PushKind::TaskFailed.loc_key(), "push.task_failed");
         assert_eq!(PushKind::ApprovalPending.loc_key(), "push.approval_pending");
+        assert_eq!(PushKind::DecisionNeeded.loc_key(), "push.decision_needed");
+        assert_eq!(PushKind::DecisionNeeded.wire_name(), "decision_needed");
+        assert_eq!(
+            serde_json::to_value(PushKind::DecisionNeeded).unwrap(),
+            serde_json::json!("decision_needed")
+        );
         assert_eq!(PushKind::TaskDone.collapse_tag(), "done");
     }
 

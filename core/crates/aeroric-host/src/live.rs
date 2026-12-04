@@ -51,6 +51,10 @@ use crate::executor::{
 pub struct TaskServiceSink {
     service: Mutex<Weak<TaskService>>,
     log: Arc<EventLog>,
+    /// M4: what was already said to wait on the user (an attention id), so
+    /// a card published again does not notify again. Not kept across a
+    /// restart: a card still waiting then is said once more.
+    decided: Mutex<std::collections::HashSet<String>>,
 }
 
 impl TaskServiceSink {
@@ -58,7 +62,29 @@ impl TaskServiceSink {
         Arc::new(Self {
             service: Mutex::new(Weak::new()),
             log,
+            decided: Mutex::default(),
         })
+    }
+
+    /// M4: a card that now waits on the user, once per attention id.
+    fn decision(&self, update: &SessionUpdate) {
+        use aeroric_protocol::attention as wire;
+        let (id, kind) = match &update.kind {
+            SessionUpdateKind::Delegation { delegation } if delegation.awaits_acceptance() => {
+                (wire::acceptance_id(delegation), "acceptance")
+            }
+            SessionUpdateKind::Review { review } if review.waits_on_user() => {
+                (wire::review_id(&update.task_id, review), "review")
+            }
+            _ => return,
+        };
+        if !self.decided.lock().expect("lock").insert(id.clone()) {
+            return;
+        }
+        self.log.append(
+            wire::DECISION_EVENT,
+            serde_json::json!({ "taskId": update.task_id, "id": id, "kind": kind }),
+        );
     }
 
     /// Linked after `TaskService::new`, like `CliPtyExecutor::attach`.
@@ -151,6 +177,7 @@ impl LiveStatusSink for TaskServiceSink {
             }
             _ => None,
         };
+        self.decision(update);
         if let Some(change) = change {
             let mut data = serde_json::json!({ "taskId": update.task_id, "change": change });
             if let SessionUpdateKind::Delivery { delivery } = &update.kind {
@@ -1555,5 +1582,66 @@ mod linked_folder_args {
         assert!(none.is_none());
         assert!(bare_args.is_empty() && bare.env.is_empty());
         let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[cfg(test)]
+mod decisions {
+    use super::*;
+    use aeroric_protocol::checkpoint::ObligationState;
+    use aeroric_protocol::delegation::{AcceptanceResult, DelegationCard, DelegationState};
+
+    fn card(state: ObligationState) -> DelegationCard {
+        DelegationCard {
+            delegation_id: "dg-1".into(),
+            parent_task_id: "task-p".into(),
+            child_task_id: Some("task-c".into()),
+            state: DelegationState::Reported,
+            acceptance: vec![AcceptanceResult {
+                id: "a1".into(),
+                text: "测试通过".into(),
+                state,
+                evidence: Vec::new(),
+                checked_revision: None,
+                stale: false,
+            }],
+            ..DelegationCard::default()
+        }
+    }
+
+    fn published(sink: &TaskServiceSink, delegation: DelegationCard) {
+        sink.update(&SessionUpdate {
+            task_id: "task-p".into(),
+            seq: 1,
+            at_ms: 1,
+            kind: SessionUpdateKind::Delegation { delegation },
+        });
+    }
+
+    /// M4 (2026-12-04): a card that starts waiting on the user is said once
+    /// (the phone's list and the push follow it), however often it is
+    /// published again; a settled one says nothing.
+    #[test]
+    fn a_card_waiting_on_the_user_is_said_once() {
+        let log = Arc::new(EventLog::default());
+        let sink = TaskServiceSink::new(Arc::clone(&log));
+        published(&sink, card(ObligationState::Passed));
+        published(&sink, card(ObligationState::Open));
+        published(&sink, card(ObligationState::Open));
+        let (events, _, _) = log.since(0);
+        let said: Vec<_> = events
+            .iter()
+            .filter(|e| e.event == aeroric_protocol::attention::DECISION_EVENT)
+            .collect();
+        assert_eq!(
+            said.len(),
+            1,
+            "{:?}",
+            events.iter().map(|e| &e.event).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            said[0].data,
+            serde_json::json!({"taskId": "task-p", "id": "acceptance:dg-1:a1", "kind": "acceptance"})
+        );
     }
 }

@@ -541,6 +541,14 @@ public final class CompanionStore {
     public var onRead: (@MainActor (CompanionRead) -> Void)?
     /// D4 (2026-11-23): the last message or 停止 sent from each task page.
     public private(set) var taskActions: [String: CompanionTaskAction] = [:]
+    /// M4 (2026-12-04): 有事要你决定 as the Mac last listed it (approvals
+    /// included; they also keep `pendingApprovals`), why it could not be
+    /// read, what became of each decision sent from here (by item id), and
+    /// the deliverable being read for Quick Look.
+    public internal(set) var attention: [CompanionAttentionItem] = []
+    public internal(set) var attentionError: String?
+    public internal(set) var attentionActions: [String: CompanionDecisionAction] = [:]
+    public internal(set) var artifactPreview: CompanionArtifactPreview?
     /// D4 (2026-11-23): the open task's 改动.
     public private(set) var taskChanges: CompanionTaskChanges?
     public private(set) var sentFramesLog: [String] = []
@@ -657,6 +665,8 @@ public final class CompanionStore {
         refreshTranscriptAfterSnapshot()
         refreshBrowse()
         refreshDeliveries()
+        // M4: what waits on the user, as the Mac now says.
+        onRead?(.attention)
     }
 
     /// M3: the Mac said something moved: read again each message still on
@@ -770,6 +780,10 @@ public final class CompanionStore {
         browse = nil
         taskChanges = nil
         taskActions = [:]
+        attention = []
+        attentionError = nil
+        attentionActions = [:]
+        artifactPreview = nil
         adapterCapabilities = .none
         controlOutcomes = []
     }
@@ -853,7 +867,7 @@ public final class CompanionStore {
 
     // MARK: - Authoritative Mac Actions (Never Queue Offline, Never Execute Stale Approvals)
 
-    private func requireMacOnline() throws -> String {
+    func requireMacOnline() throws -> String {
         return try requireEpoch()
     }
 
@@ -1051,7 +1065,17 @@ public final class CompanionStore {
                                                   state: .sending)
     }
 
+    /// M4: a decision for the Mac, into the outbox like any command.
+    func issueDecision(_ method: String, _ params: [String: String], epoch: String) -> CompanionCommand {
+        issue(method, params, epoch: epoch)
+    }
+
     private func settleTaskAction(_ commandId: String, _ state: CompanionTaskAction.State) {
+        // M4: a decision sent from 有事要你决定; once done, read the list again.
+        if let key = attentionActions.first(where: { $0.value.commandId == commandId })?.key {
+            attentionActions[key]?.state = state
+            if state == .done { onRead?(.attention) }
+        }
         guard let entry = taskActions.first(where: { $0.value.commandId == commandId }) else { return }
         taskActions[entry.key]?.state = state
     }
@@ -1151,6 +1175,16 @@ public final class CompanionStore {
     /// What the Mac answered for `read`; ignored unless the page still shows
     /// what it was read for.
     public func applyRead(_ read: CompanionRead, answer: String) {
+        switch read {
+        case .attention:
+            applyAttention(answer)
+            return
+        case .artifact:
+            applyArtifactSlice(read, answer: answer)
+            return
+        default:
+            break
+        }
         if case let .delivery(_, taskId, id) = read {
             if taskActions[taskId]?.deliveryId == id, let delivery = CompanionDelivery.decode(answer) {
                 taskActions[taskId]?.delivery = delivery
@@ -1200,6 +1234,12 @@ public final class CompanionStore {
     /// A read got no answer. What the page already shows stays.
     public func readFailed(_ read: CompanionRead, message: String) {
         switch read {
+        case .attention:
+            attentionError = "读不到要你决定的事：\(message)"
+            return
+        case .artifact:
+            artifactFailed(read, message: message)
+            return
         case let .changes(_, taskId?):
             if taskChanges?.taskId == taskId, taskChanges?.changes.value == nil {
                 taskChanges?.changes = .failed(message)
@@ -1234,6 +1274,8 @@ public final class CompanionStore {
         case let .files(projectId, _), let .changes(projectId, _), let .diff(projectId, _, _, _), let .file(projectId, _),
              let .delivery(projectId, _, _):
             projectId
+        case .attention, .artifact:
+            ""
         }
     }
 

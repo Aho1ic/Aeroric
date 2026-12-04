@@ -44,6 +44,11 @@ pub const COMMANDS: &[&str] = &[
     "task.resume",
     "push.register",
     "push.test",
+    // M4 (2026-12-04): a delegation's criterion settled, a review sent on or
+    // run again from the phone.
+    "checkpoint.setObligation",
+    "review.send",
+    "review.retry",
 ];
 
 /// The prefix of a stale-command refusal (the phone matches it).

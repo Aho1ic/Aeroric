@@ -235,6 +235,19 @@ impl ReviewLoop {
         out
     }
 
+    /// M4: the loops 有事要你决定 lists ([`ReviewCard::waits_on_user`]).
+    pub fn waiting(&self) -> Vec<(String, ReviewCard)> {
+        let state = self.state.lock();
+        let mut out: Vec<(String, ReviewCard)> = state
+            .loops
+            .iter()
+            .filter(|(_, l)| l.card.waits_on_user())
+            .map(|(task, l)| (task.clone(), l.card.clone()))
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
     /// Review the task's last changed turn now, whether or not the loop is on.
     pub fn request(&self, task_id: &str) -> Result<ReviewCard, ReviewError> {
         let host = self.host.lock().clone().ok_or(ReviewError::NotReviewable)?;
@@ -1000,12 +1013,7 @@ fn turn_of(update: &SessionUpdate) -> String {
 }
 
 fn needs_user(card: &ReviewCard) -> bool {
-    card.state == ReviewState::Escalated
-        || (card.state == ReviewState::Settled
-            && card
-                .findings
-                .iter()
-                .any(|f| f.severity == Severity::Blocker && f.decision == Some(Decision::Reject)))
+    card.needs_user()
 }
 
 /// B5: why a loop stopped before its last round.

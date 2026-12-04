@@ -15,6 +15,10 @@ public enum CompanionRead: Equatable, Sendable {
     case file(projectId: String, path: String)
     /// M3 (2026-12-04): `delivery.get` — where a message the task page sent is now.
     case delivery(projectId: String, taskId: String, id: String)
+    /// M4 (2026-12-04): `attention.list` — 有事要你决定.
+    case attention
+    /// M4: `artifacts.read` — one slice of a deliverable's version.
+    case artifact(taskId: String, artifactId: String, version: Int, offset: Int)
 
     public var method: String {
         switch self {
@@ -23,6 +27,8 @@ public enum CompanionRead: Equatable, Sendable {
         case .diff: "git.diff"
         case .file: "project.readFile"
         case .delivery: "delivery.get"
+        case .attention: "attention.list"
+        case .artifact: "artifacts.read"
         }
     }
 
@@ -44,6 +50,10 @@ public enum CompanionRead: Equatable, Sendable {
             return ["projectId": projectId, "path": path]
         case let .delivery(_, taskId, id):
             return ["taskId": taskId, "id": id]
+        case .attention:
+            return [:]
+        case let .artifact(taskId, artifactId, version, offset):
+            return ["taskId": taskId, "artifactId": artifactId, "version": version, "offset": offset]
         }
     }
 }

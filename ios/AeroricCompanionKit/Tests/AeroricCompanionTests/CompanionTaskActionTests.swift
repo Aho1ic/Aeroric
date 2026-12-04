@@ -65,7 +65,8 @@ final class CompanionTaskActionTests: XCTestCase {
     func testAMessagesReceiptFollowsItIntoItsTurn() throws {
         let store = CompanionStore()
         var reads: [CompanionRead] = []
-        store.onRead = { reads.append($0) }
+        // M4: the 有事要你决定 list a snapshot also reads is not this test's.
+        store.onRead = { if $0 != .attention { reads.append($0) } }
         store.handleReconnect(newEpoch: "e1", latestHostSeq: 0, mode: .directLAN, snapshotTasks: [task], snapshotApprovals: [])
         try store.sendMessage(taskId: "t1", text: "顺便改 README")
         let message = try XCTUnwrap(store.outbox.last)

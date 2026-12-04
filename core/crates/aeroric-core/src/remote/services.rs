@@ -55,6 +55,11 @@ pub trait RemoteHostHandle: Send + Sync {
     async fn task_interrupt(&self, _project_id: &str, _task_id: &str) -> Result<Value, String> {
         Err("this host cannot interrupt a task".to_string())
     }
+    /// M4 (2026-12-04): one of the structured-session host methods a phone
+    /// may call (the dispatcher allows only [`crate::remote::rpc::HOST_METHODS`]).
+    async fn host_call(&self, _method: &str, _params: Value) -> Result<Value, String> {
+        Err("this host has no structured sessions".to_string())
+    }
     /// `delivery.get` (M3, 2026-12-04): one message a phone sent with
     /// `task.input`, as the delivery queue has it now (`{delivery}`).
     async fn delivery_get(&self, _task_id: &str, _id: &str) -> Result<Value, String> {

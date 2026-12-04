@@ -38,6 +38,8 @@ public struct PushAlert: Equatable, Sendable {
         case taskDone = "task_done"
         case taskFailed = "task_failed"
         case approvalPending = "approval_pending"
+        /// M4 (2026-12-04): 有事要你决定 — a delegation's acceptance or a review.
+        case decisionNeeded = "decision_needed"
     }
 
     public var kind: Kind

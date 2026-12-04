@@ -62,7 +62,8 @@ final class CompanionBrowseTests: XCTestCase {
     func testThePageAsksForWhatItShowsAndIgnoresWhatItLeft() {
         let store = CompanionStore()
         var reads: [CompanionRead] = []
-        store.onRead = { reads.append($0) }
+        // M4: the 有事要你决定 list a snapshot also reads is not this test's.
+        store.onRead = { if $0 != .attention { reads.append($0) } }
         store.openBrowse(projectId: "p1")
         XCTAssertEqual(reads, [.changes(projectId: "p1"), .files(projectId: "p1", directory: nil)])
         store.applyRead(.files(projectId: "p1", directory: nil), answer: json(rootFiles))
@@ -102,7 +103,8 @@ final class CompanionBrowseTests: XCTestCase {
     func testASnapshotRereadsThePageOrSaysTheProjectIsGone() {
         let store = CompanionStore()
         var reads: [CompanionRead] = []
-        store.onRead = { reads.append($0) }
+        // M4: the 有事要你决定 list a snapshot also reads is not this test's.
+        store.onRead = { if $0 != .attention { reads.append($0) } }
         store.applySnapshotProjects([CompanionProject(id: "p1", name: "Demo", path: "/demo")])
         store.openBrowse(projectId: "p1")
         store.openFile(CompanionFileEntry(name: "README.md", path: "/demo/README.md", isDirectory: false))
@@ -190,7 +192,8 @@ final class CompanionBrowseTests: XCTestCase {
     func testTheTaskPageReadsChangesInTheTasksTree() {
         let store = CompanionStore()
         var reads: [CompanionRead] = []
-        store.onRead = { reads.append($0) }
+        // M4: the 有事要你决定 list a snapshot also reads is not this test's.
+        store.onRead = { if $0 != .attention { reads.append($0) } }
         let task = CompanionTask(id: "t1", projectId: "p1", title: "x", agent: "codex", status: "running")
         store.handleReconnect(newEpoch: "e1", latestHostSeq: 0, mode: .directLAN, snapshotTasks: [task], snapshotApprovals: [])
         XCTAssertEqual(CompanionRead.changes(projectId: "p1", taskId: "t1").params["taskId"] as? String, "t1")

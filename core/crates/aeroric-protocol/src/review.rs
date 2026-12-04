@@ -271,6 +271,22 @@ pub enum FileCoverage {
 }
 
 impl ReviewCard {
+    /// Stopped for the user: escalated, or settled with a blocker the
+    /// writer rejected.
+    pub fn needs_user(&self) -> bool {
+        self.state == ReviewState::Escalated
+            || (self.state == ReviewState::Settled
+                && self.findings.iter().any(|f| {
+                    f.severity == Severity::Blocker && f.decision == Some(Decision::Reject)
+                }))
+    }
+
+    /// M4: what 有事要你决定 lists — [`Self::needs_user`], or findings held
+    /// until the user sends them.
+    pub fn waits_on_user(&self) -> bool {
+        self.needs_user() || self.state == ReviewState::WaitingSend
+    }
+
     pub fn blockers(&self) -> impl Iterator<Item = &Finding> {
         self.findings
             .iter()
@@ -413,6 +429,36 @@ pub struct ReviewSettings {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// M4 (2026-12-04): 有事要你决定 lists an escalated loop, one settled
+    /// with a rejected blocker, and findings held for the user to send.
+    #[test]
+    fn a_review_waits_on_the_user_when_it_stopped_or_holds_findings() {
+        let mut card = ReviewCard {
+            review_id: "rv-1".into(),
+            round: 2,
+            state: ReviewState::Escalated,
+            ..ReviewCard::default()
+        };
+        assert!(card.needs_user() && card.waits_on_user());
+        card.state = ReviewState::WaitingSend;
+        assert!(!card.needs_user() && card.waits_on_user());
+        card.state = ReviewState::Settled;
+        assert!(!card.waits_on_user());
+        card.findings.push(Finding {
+            id: "r1".into(),
+            severity: Severity::Blocker,
+            decision: Some(Decision::Reject),
+            ..Finding::default()
+        });
+        assert!(card.waits_on_user());
+        card.state = ReviewState::Passed;
+        assert!(!card.waits_on_user());
+        assert_eq!(
+            crate::attention::review_id("task-1", &card),
+            "review:task-1:rv-1:2"
+        );
+    }
 
     #[test]
     fn settings_read_auto_and_named_reviewers() {

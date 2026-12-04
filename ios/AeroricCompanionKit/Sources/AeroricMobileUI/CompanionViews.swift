@@ -230,6 +230,9 @@ public struct CompanionTasksPane: View {
                     .accessibilityIdentifier("companion.approvals")
                 }
 
+                // M4 (2026-12-04): 有事要你决定.
+                CompanionAttentionSection(store: store, attempt: attempt)
+
                 HStack(spacing: 8) {
                     // B4-4: only what the Mac's adapter says it offers.
                     ForEach(store.adapterCapabilities.offeredControls, id: \.self) { ctrl in

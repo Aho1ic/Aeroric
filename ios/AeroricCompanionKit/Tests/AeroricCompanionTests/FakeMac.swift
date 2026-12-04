@@ -251,6 +251,9 @@ final class FakeMac: CompanionSocket, @unchecked Sendable {
             let taskId = params["taskId"] as? String ?? ""
             transcriptReads.append((taskId, params["limit"] as? Int))
             return [ok(config.transcripts[taskId] ?? ["available": false, "reason": "no_session", "messages": []])]
+        case "attention.list":
+            // M4: nothing waits on the user unless a test says so.
+            return [ok(["items": []])]
         case "project.files", "git.changes", "git.diff", "project.readFile":
             var key = "\(method) \(params["path"] as? String ?? "")"
             if let taskId = params["taskId"] as? String { key += " @\(taskId)" }

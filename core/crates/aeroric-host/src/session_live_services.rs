@@ -39,6 +39,7 @@ use crate::services::{find_project_of_task, ok};
 pub use wire::CAPABILITY;
 
 mod artifacts;
+mod attention;
 mod board;
 mod budget;
 mod capability;
@@ -207,6 +208,8 @@ pub fn register_session_live_services(
     turns::install(set, &live);
     // B6: what each task delivered.
     artifacts::install(set, &live);
+    // M4: 有事要你决定.
+    attention::install(set, &live);
     // C4: the gateway's requests, try by try.
     gateway_usage::install(set, &live);
     rerun::install(set, &live);

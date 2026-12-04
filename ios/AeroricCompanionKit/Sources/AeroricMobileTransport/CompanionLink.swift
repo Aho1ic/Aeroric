@@ -66,7 +66,7 @@ public final class CompanionLink {
     /// D4 step 8: the Mac pushed that a task changed; read again.
     private var refreshWanted = false
     /// D4 step 8: the pushes that mean "read again".
-    public static let refreshEvents: Set<String> = ["task-status", "task-changed"]
+    public static let refreshEvents: Set<String> = ["task-status", "task-changed", "decision-needed"]
 
     public init(store: CompanionStore) {
         self.store = store

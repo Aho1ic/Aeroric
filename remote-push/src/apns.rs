@@ -238,6 +238,7 @@ impl ApnsClient {
                 PushKind::TaskDone => "task_done",
                 PushKind::TaskFailed => "task_failed",
                 PushKind::ApprovalPending => "approval_pending",
+                PushKind::DecisionNeeded => "decision_needed",
             },
         }))
         .map_err(|e| e.to_string())?;

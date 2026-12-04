@@ -231,7 +231,16 @@ impl PushDispatcher {
 
     /// 一次派发的完整决策 + 执行(测试直接调用,不必真的 append 事件)。
     pub fn dispatch_status(&self, payload: &Value, seq: u64) {
-        let Some(decision) = decide(payload, seq) else {
+        self.dispatch(decide(payload, seq));
+    }
+
+    /// M4: 有事要你决定 (a `decision-needed` event).
+    pub fn dispatch_decision(&self, payload: &Value, seq: u64) {
+        self.dispatch(crate::remote::push::decide_decision(payload, seq));
+    }
+
+    fn dispatch(&self, decision: Option<PushDecision>) {
+        let Some(decision) = decision else {
             return;
         };
         self.stats.decisions.fetch_add(1, Ordering::Relaxed);
@@ -321,11 +330,15 @@ impl PushDispatcher {
 
 impl EventObserver for PushDispatcher {
     fn observed(&self, event: &LoggedEvent) {
-        // 只认任务状态族。其它事件(传输进度、rag 进度、审批确认)与通知无关。
-        if event.event != "task-status" {
-            return;
+        // 只认任务状态族和 M4 的「有事要你决定」。其它事件(传输进度、rag 进度、
+        // 审批确认)与通知无关。
+        match event.event.as_str() {
+            "task-status" => self.dispatch_status(&event.data, event.seq),
+            aeroric_protocol::attention::DECISION_EVENT => {
+                self.dispatch_decision(&event.data, event.seq)
+            }
+            _ => {}
         }
-        self.dispatch_status(&event.data, event.seq);
     }
 }
 
@@ -593,6 +606,29 @@ mod tests {
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].0, vec!["d1".to_string()]);
         assert_eq!(sent[0].1.envelope.event_seq, 5);
+    }
+
+    /// M4 (2026-12-04): 有事要你决定 is its own kind, built from the task
+    /// id alone — the summary and the card stay off the wire.
+    #[test]
+    fn a_decision_event_pushes_decision_needed_without_its_content() {
+        let recorder = Arc::new(Recorder::default());
+        let dispatcher = dispatcher(recorder.clone());
+        dispatcher.set_client(Some(client()));
+        dispatcher.bindings().register("d1", "ios", 0);
+        dispatcher.observed(&LoggedEvent {
+            seq: 7,
+            event: aeroric_protocol::attention::DECISION_EVENT.to_string(),
+            data: json!({"taskId": "t1", "id": "acceptance:dg-1:a1", "kind": "acceptance",
+                "summary": "委派「修复超时」做完了"}),
+        });
+        let sent = sent(&recorder);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].1.kind, PushKind::DecisionNeeded);
+        assert_eq!(sent[0].1.envelope.event_seq, 7);
+        let wire = serde_json::to_string(&sent[0].1.envelope).unwrap();
+        assert!(!wire.contains("修复") && !wire.contains("dg-1"), "{wire}");
+        assert!(wire.contains(":decision"), "{wire}");
     }
 
     #[test]

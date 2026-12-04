@@ -8,6 +8,7 @@
 //! Swift and TypeScript decoders read the same fixtures.
 
 pub mod artifacts;
+pub mod attention;
 pub mod board;
 pub mod budget;
 pub mod capability;

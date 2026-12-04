@@ -715,6 +715,12 @@ extension SessionsClient {
     }
 
     /// B4-2: delegations that need the user (`delegation.attention`).
+    /// M4 (2026-12-04): 有事要你决定, as the host works it out.
+    public func attention() async throws -> [LiveAttentionItem] {
+        let frame = try await connection.request("attention.list", params: .object([:]))
+        return (frame.result["items"]?.arrayValue ?? []).compactMap(LiveAttentionItem.decode)
+    }
+
     public func delegationAttention() async throws -> [LiveDelegationCard] {
         let frame = try await connection.request("delegation.attention", params: .object([:]))
         return (frame.result["items"]?.arrayValue ?? []).compactMap(LiveDelegationCard.decode)
