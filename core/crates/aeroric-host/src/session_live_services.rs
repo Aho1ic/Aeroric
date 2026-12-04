@@ -936,6 +936,19 @@ struct ObligationParams {
     state: cp_wire::ObligationState,
 }
 
+/// Where a task's agent works on this Mac: the live session's folder, else
+/// the one its record names (a remote task has none).
+fn task_directory(live: &Live, task_id: &str) -> Option<std::path::PathBuf> {
+    if let Some(cwd) = live.executor.task_cwd(task_id) {
+        return Some(cwd);
+    }
+    let (record, project) = live.record(task_id)?;
+    match working_directory(&record, &project)? {
+        aeroric_core::tasks::executor::WorkingDirectory::Local { path } => Some(path.into()),
+        _ => None,
+    }
+}
+
 /// `checkpoint.setObligation {taskId, id, state}`: settle a criterion by hand.
 fn checkpoint_set_obligation(live: &Live, request: &Request) -> Frame {
     let p: ObligationParams = match params(request) {
@@ -945,10 +958,15 @@ fn checkpoint_set_obligation(live: &Live, request: &Request) -> Frame {
     if let Err(frame) = project_of(live, request, &p.task_id) {
         return *frame;
     }
+    // 目检 1202c: a pass by hand rests on the files the user looked at.
+    let revision = (p.state == cp_wire::ObligationState::Passed)
+        .then(|| task_directory(live, &p.task_id))
+        .flatten()
+        .and_then(|cwd| staleness::pin_acceptance(&cwd, &p.task_id, &p.id));
     if live
         .executor
         .checkpoints()
-        .set_obligation(&p.task_id, &p.id, p.state)
+        .set_obligation(&p.task_id, &p.id, p.state, revision)
     {
         ok(request, json!({}))
     } else {

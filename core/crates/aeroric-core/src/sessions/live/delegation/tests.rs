@@ -820,7 +820,7 @@ fn done_without_the_criteria_or_without_evidence_is_flagged() {
     assert_eq!(probes(&rig, &id), ["unverifiedDone"]);
     assert!(rig.card(&id).probes[0].detail.contains("还没有自动核对"));
     // Review 2026-11-23 (1123 A5): once the user confirms it, the probe goes.
-    assert!(checkpoints.set_obligation(&child, "a1", ObligationState::Passed));
+    assert!(checkpoints.set_obligation(&child, "a1", ObligationState::Passed, None));
     rig.d.refresh_acceptance("p");
     assert!(rig.card(&id).acceptance_passed());
     assert!(probes(&rig, &id).is_empty(), "{:?}", probes(&rig, &id));
@@ -1512,11 +1512,31 @@ fn a_passed_criterion_has_its_evidence_and_goes_stale_when_files_change() {
     assert!(card.acceptance[0].stale, "{:?}", card.acceptance);
     assert!(!card.acceptance_passed());
 
-    // Settled by hand: the evidence is the user's confirmation.
-    assert!(checkpoints.set_obligation(&child, "a1", ObligationState::Passed));
+    // Settled by hand: the evidence is the user's confirmation, and the
+    // pass rests on the files the user looked at (目检 1202c: it used to rest
+    // on the child's last turn, so the edit kept it stale after 通过).
+    let seen = crate::sessions::live::staleness::pin_acceptance(&dir, &child, "a1");
+    assert!(seen.is_some());
+    assert!(checkpoints.set_obligation(&child, "a1", ObligationState::Passed, seen.clone()));
     let a = &checkpoints.get(&child).unwrap().obligations[0];
     assert_eq!(a.evidence[0].kind, EvidenceKind::UserConfirmation);
-    assert_eq!(a.checked_revision, None);
+    assert_eq!(a.checked_revision, seen);
+    rig.d.refresh_acceptance("p");
+    let card = rig.card(&id);
+    assert!(!card.acceptance[0].stale, "{:?}", card.acceptance);
+    assert!(card.acceptance_passed());
+
+    // Edited again after the user's pass: stale again.
+    std::fs::write(dir.join("a.txt"), "again\n").unwrap();
+    rig.d.refresh_acceptance("p");
+    assert!(rig.card(&id).acceptance[0].stale);
+
+    // Marked failed by hand: nothing to rest on.
+    assert!(checkpoints.set_obligation(&child, "a1", ObligationState::Failed, seen));
+    assert_eq!(
+        checkpoints.get(&child).unwrap().obligations[0].checked_revision,
+        None
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 

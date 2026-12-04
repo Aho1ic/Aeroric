@@ -237,7 +237,16 @@ impl CheckpointSink {
     }
 
     /// Settle an obligation by hand; false when the task has no such one.
-    pub fn set_obligation(&self, task_id: &str, id: &str, state: ObligationState) -> bool {
+    /// `revision`: the work tree the user looked at (目检 1202c), which a
+    /// pass rests on from now on; without it the pass rests on the files the
+    /// task's own turns left.
+    pub fn set_obligation(
+        &self,
+        task_id: &str,
+        id: &str,
+        state: ObligationState,
+        revision: Option<String>,
+    ) -> bool {
         let mut found = false;
         self.edit(task_id, |b| {
             match b.checkpoint.obligations.iter_mut().find(|o| o.id == id) {
@@ -252,7 +261,7 @@ impl CheckpointSink {
                         turn: None,
                         detail: String::new(),
                     }];
-                    o.checked_revision = None;
+                    o.checked_revision = revision.filter(|_| state == ObligationState::Passed);
                     Change::Save
                 }
                 None => Change::None,

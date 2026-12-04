@@ -70,9 +70,17 @@ pub fn stale(task_id: &str, cp: &Checkpoint, ledger: &TurnLedger) -> Vec<StaleCo
         let (ObligationState::Passed, Some(at)) = (o.state, o.passed_ms) else {
             continue;
         };
-        let pairs = latest_by_path(&records, at);
+        let mut pairs = latest_by_path(&records, at);
         if pairs.is_empty() {
             continue;
+        }
+        // 目检 1202c: the tree the deciding check (or the user) saw, when
+        // known, is what the pass rests on; a hand edit made before it is
+        // part of what was passed, not a reason to doubt it.
+        if let Some(tree) = &o.checked_revision {
+            for pair in &mut pairs {
+                pair.0 = tree.clone();
+            }
         }
         bases.push((
             Basis {
@@ -304,6 +312,15 @@ pub fn snapshot(cwd: &Path, branch_task: &str) -> Option<SnapshotRef> {
         top: top.to_string_lossy().to_string(),
         tree,
     })
+}
+
+/// 目检 1202c: the files as they are now, when the user settles a
+/// criterion by hand, pinned so `git gc` keeps the tree.
+pub fn pin_acceptance(cwd: &Path, task_id: &str, id: &str) -> Option<String> {
+    let (top, tree) = super::turn_changes::snapshot_tree(cwd)?;
+    let name = format!("refs/aeroric/acceptance/{}/{}", safe(task_id), safe(id));
+    let _ = git(&top, &["update-ref", &name, &tree], None);
+    Some(tree)
 }
 
 fn safe(id: &str) -> String {
