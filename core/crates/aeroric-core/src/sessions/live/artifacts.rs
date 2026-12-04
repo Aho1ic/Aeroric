@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use aeroric_protocol::artifacts::{
-    Artifact, ArtifactContent, ArtifactKind, ArtifactPage, ArtifactVersion, ValidationRecord, GONE,
-    READ_DEFAULT, READ_MAX,
+    Artifact, ArtifactContent, ArtifactExport, ArtifactKind, ArtifactPage, ArtifactVersion,
+    ValidationRecord, GONE, READ_DEFAULT, READ_MAX,
 };
 use aeroric_protocol::checkpoint::{EvidenceKind, EvidenceRef};
 use aeroric_protocol::turn_ledger::{TurnRecord, TurnState};
@@ -234,6 +234,68 @@ impl ArtifactRegistry {
         offset: u64,
         limit: Option<u64>,
     ) -> Result<ArtifactContent, String> {
+        let (artifact, wanted) = self.locate(task_id, artifact_id, version)?;
+        let bytes = git_bytes(
+            Path::new(&artifact.top),
+            &["cat-file", "blob", &wanted.blob],
+        )
+        .ok_or(GONE)?;
+        Ok(slice(&artifact, &wanted, &bytes, offset, limit))
+    }
+
+    /// M1 (2026-12-04): one version written out whole, so the app can open
+    /// it in a PDF reader or Quick Look: `cache/<id>@<version>/<file name>`.
+    /// The name is the blob's content, so a file already there of the
+    /// blob's size is that version; nothing is written twice.
+    pub fn export(
+        &self,
+        task_id: &str,
+        artifact_id: &str,
+        version: Option<u32>,
+        cache: &Path,
+    ) -> Result<ArtifactExport, String> {
+        let (artifact, wanted) = self.locate(task_id, artifact_id, version)?;
+        let name = artifact
+            .path
+            .rsplit('/')
+            .next()
+            .filter(|n| !n.is_empty() && *n != "." && *n != "..")
+            .unwrap_or("artifact");
+        let dir = cache.join(format!("{}@{}", safe(&artifact.id), wanted.version));
+        let path = dir.join(name);
+        let done = |path: PathBuf| ArtifactExport {
+            artifact_id: artifact.id.clone(),
+            version: wanted.version,
+            path: path.to_string_lossy().to_string(),
+            size: wanted.size,
+        };
+        if std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() == wanted.size) {
+            return Ok(done(path));
+        }
+        let bytes = git_bytes(
+            Path::new(&artifact.top),
+            &["cat-file", "blob", &wanted.blob],
+        )
+        .ok_or(GONE)?;
+        prune_exports(cache);
+        std::fs::create_dir_all(&dir).map_err(|e| format!("写不进缓存目录：{e}"))?;
+        let partial = dir.join(format!(".{name}.partial"));
+        std::fs::write(&partial, &bytes)
+            .and_then(|()| std::fs::rename(&partial, &path))
+            .map_err(|e| {
+                let _ = std::fs::remove_file(&partial);
+                format!("写不出这个版本：{e}")
+            })?;
+        Ok(done(path))
+    }
+
+    /// An artifact and one of its versions (`None`: the one standing now).
+    fn locate(
+        &self,
+        task_id: &str,
+        artifact_id: &str,
+        version: Option<u32>,
+    ) -> Result<(Stored, StoredVersion), String> {
         let book = self.load(task_id);
         let artifact = book
             .artifacts
@@ -249,12 +311,7 @@ impl ArtifactRegistry {
             }
         }
         .ok_or(NO_VERSION)?;
-        let bytes = git_bytes(
-            Path::new(&artifact.top),
-            &["cat-file", "blob", &wanted.blob],
-        )
-        .ok_or(GONE)?;
-        Ok(slice(artifact, wanted, &bytes, offset, limit))
+        Ok((artifact.clone(), wanted.clone()))
     }
 
     /// The user says `artifact_id` does (not) count as a deliverable.
@@ -475,6 +532,29 @@ pub fn counts(path: &str) -> bool {
         return false;
     }
     !parts.any(|p| SCRATCH_DIRS.contains(&p))
+}
+
+/// Exported versions are kept this long after they were written; opening
+/// one again writes it again.
+pub const EXPORT_KEEP_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+
+/// Drop exported versions written more than [`EXPORT_KEEP_MS`] ago.
+fn prune_exports(cache: &Path) {
+    let Ok(entries) = std::fs::read_dir(cache) else {
+        return;
+    };
+    let keep = std::time::Duration::from_millis(EXPORT_KEEP_MS);
+    for entry in entries.flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|at| at.elapsed().ok())
+            .is_some_and(|age| age > keep);
+        if old {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 pub fn kind_of(path: &str) -> ArtifactKind {

@@ -367,6 +367,14 @@ impl RemoteHostHandle for CliRemoteHandle {
         Ok(json!({ "sent": true }))
     }
 
+    async fn delivery_get(&self, task_id: &str, id: &str) -> Result<Value, String> {
+        if !self.structured_task(task_id) {
+            return Err("这个任务不是结构化会话，没有投递记录".to_string());
+        }
+        self.call_host("delivery.get", json!({ "taskId": task_id, "id": id }))
+            .await
+    }
+
     async fn task_interrupt(&self, _project_id: &str, task_id: &str) -> Result<Value, String> {
         if self.structured_task(task_id) {
             self.call_host("session.interrupt", json!({ "taskId": task_id }))

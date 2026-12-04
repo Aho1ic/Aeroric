@@ -279,6 +279,14 @@ impl StructuredExecutor {
         let checkpoints = super::checkpoint::CheckpointSink::new(sink);
         reviews.set_checkpoints(Arc::downgrade(&checkpoints));
         delegations.set_checkpoints(Arc::downgrade(&checkpoints));
+        // M3: a delivered message's turn is numbered as the 进度 page counts.
+        let counted = Arc::downgrade(&checkpoints);
+        deliveries.set_turn_count(Arc::new(move |task: &str| {
+            counted
+                .upgrade()
+                .and_then(|cp| cp.get(task))
+                .map_or(0, |c| c.turn)
+        }));
         let sink: Arc<dyn LiveStatusSink> = Arc::clone(&checkpoints) as Arc<dyn LiveStatusSink>;
         let turn_changes = super::turn_changes::TurnChangeTracker::new(sink, Arc::clone(&registry));
         delegations.set_ledger(Arc::clone(&turn_changes.ledger));
@@ -294,6 +302,7 @@ impl StructuredExecutor {
         let weak_delegations = Arc::downgrade(&delegations);
         let memory: Arc<crate::memory::Memory> = Arc::default();
         let weak_memory = Arc::downgrade(&memory);
+        delegations.set_memory(Arc::downgrade(&memory));
         let weak_tracker = Arc::downgrade(&turn_changes);
         let wikis: Arc<crate::knowledge::Wikis> = Arc::default();
         let weak_wikis = Arc::downgrade(&wikis);
@@ -673,6 +682,16 @@ impl StructuredExecutor {
                 .note(super::rollout::RECALL, !hits.is_empty());
         }
         let attached = matches!(mode, RecallMode::On | RecallMode::Described) && !hits.is_empty();
+        // M2: a memory's text in front of the message is a use of it; a
+        // pointer (只挂描述) is not until the agent recalls it.
+        if attached && mode == RecallMode::On {
+            let ids: Vec<String> = hits
+                .iter()
+                .filter(|h| h.kind == "memory")
+                .map(|h| h.id.clone())
+                .collect();
+            self.memory.note_attached(&ids, task_id);
+        }
         let block = attached.then(|| match mode {
             RecallMode::Described => recall::pointer_block(&hits),
             _ => recall::block(&hits),

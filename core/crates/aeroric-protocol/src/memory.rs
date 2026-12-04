@@ -81,6 +81,8 @@ pub const DREAM_GROUP_MAX: usize = 6;
 // definition, undone ones kept, shown under the memories they came from
 // (frontier-roadmap J6, §6.1). Never searched on its own.
 pub const CHAIN_METHOD: &str = "memory.chain";
+// M2 (2026-12-04): 这次用到的记忆 — what one task was handed or found.
+pub const USES_OF_METHOD: &str = "memory.usesOf";
 /// Changes kept this long, and at most this many per project.
 pub const CHAIN_KEEP_MS: u64 = 180 * 24 * 60 * 60 * 1000;
 pub const CHAIN_KEEP_PER_PROJECT: usize = 5000;
@@ -771,4 +773,41 @@ mod tests {
         let settings: MemorySettings = serde_json::from_value(serde_json::json!({})).unwrap();
         assert_eq!(settings.daily_limit, DEFAULT_DAILY_LIMIT);
     }
+}
+
+/// M2: how a task came to have an item in front of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MemoryUseKind {
+    /// In the profile a starting session is handed.
+    Injected,
+    /// H4 put its text in front of one of the user's messages.
+    Attached,
+    /// The agent found it with `memory_recall`.
+    Retrieved,
+}
+
+impl MemoryUseKind {
+    /// The `uses` table's word for it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Injected => "injected",
+            Self::Attached => "attached",
+            Self::Retrieved => "retrieved",
+        }
+    }
+
+    pub fn parse(word: &str) -> Option<Self> {
+        [Self::Injected, Self::Attached, Self::Retrieved]
+            .into_iter()
+            .find(|k| k.as_str() == word)
+    }
+}
+
+/// M2: one item a task used, and every way it came (each at most once).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryUse {
+    pub item: MemoryItem,
+    pub kinds: Vec<MemoryUseKind>,
 }

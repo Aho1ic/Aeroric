@@ -1475,6 +1475,28 @@ impl Store {
         Ok(())
     }
 
+    /// M2 (2026-12-04): the items `task_id` was handed or found, in the
+    /// order first used, each with its ways (`injected`, `attached`,
+    /// `retrieved`; votes are not uses).
+    pub(super) fn uses_of(&self, task_id: &str) -> Result<Vec<(String, Vec<String>)>, MemoryError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT item_id, kind FROM uses
+             WHERE task_id = ?1 AND kind IN ('injected', 'attached', 'retrieved') ORDER BY rowid",
+        )?;
+        let rows = stmt.query_map([task_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut out: Vec<(String, Vec<String>)> = Vec::new();
+        for row in rows {
+            let (id, kind) = row?;
+            match out.iter_mut().find(|(known, _)| *known == id) {
+                Some((_, kinds)) => kinds.push(kind),
+                None => out.push((id, vec![kind])),
+            }
+        }
+        Ok(out)
+    }
+
     /// Whether this is the item's first `kind` in this task (and record it).
     pub(super) fn first_use(
         &self,

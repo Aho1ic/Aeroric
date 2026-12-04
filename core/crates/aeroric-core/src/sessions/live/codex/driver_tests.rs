@@ -638,6 +638,19 @@ fn receipts(sink: &Sink) -> Vec<(String, ReceiptOutcome)> {
         .collect()
 }
 
+/// M3: the turn the driver said a delivered message went into.
+fn landed(sink: &Sink, id: &str) -> Option<aeroric_protocol::delivery::DeliveredTurn> {
+    sink.updates.lock().iter().find_map(|u| match &u.kind {
+        SessionUpdateKind::DeliveryReceipt {
+            id: got,
+            outcome: ReceiptOutcome::Delivered,
+            turn,
+            ..
+        } if got == id => turn.clone(),
+        _ => None,
+    })
+}
+
 async fn receipt(sink: &Arc<Sink>, outcome: ReceiptOutcome) {
     let sink = Arc::clone(sink);
     until("receipt", move || {
@@ -713,6 +726,9 @@ async fn a_delivered_message_is_receipted_by_codexs_answer() {
     assert_eq!(steer["params"]["input"][0]["text"], "委派的结果");
     peer.reply(&steer, json!({}));
     receipt(&h.sink, ReceiptOutcome::Delivered).await;
+    // M3: it went into the running turn.
+    let turn = landed(&h.sink, "dv-1").expect("a turn");
+    assert_eq!((turn.turn_id.as_str(), turn.steered), ("u1", true));
     h.session.prompt("plain".into()).unwrap();
     let plain = peer.expect("turn/steer").await;
     peer.reply(&plain, json!({}));

@@ -365,6 +365,9 @@ pub enum SessionUpdateKind {
         outcome: crate::delivery::ReceiptOutcome,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
+        /// M3: with `delivered`, the turn it went into when the driver knows.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn: Option<crate::delivery::DeliveredTurn>,
     },
     Error {
         message: String,
@@ -858,6 +861,7 @@ pub fn fixture_updates() -> Vec<SessionUpdate> {
                     reason: None,
                     evidence: Some(crate::delivery::DeliveryEvidence::Protocol),
                 }),
+                memory_uses: 2,
             },
         },
         K::Delivery {
@@ -876,12 +880,18 @@ pub fn fixture_updates() -> Vec<SessionUpdate> {
                 source_ref: Some("delegation:task-1/dg-1".into()),
                 created_ms: 1_761_350_400_000,
                 updated_ms: 1_761_350_401_000,
+                turn: None,
             },
         },
         K::DeliveryReceipt {
             id: "dv-1".into(),
             outcome: crate::delivery::ReceiptOutcome::Delivered,
             reason: None,
+            turn: Some(crate::delivery::DeliveredTurn {
+                turn_id: "u2".into(),
+                steered: true,
+                number: None,
+            }),
         },
         K::Unknown {
             kind: "item/futureThing".into(),
@@ -1068,6 +1078,9 @@ pub fn schema() -> Value {
         json!({"type": "object", "required": req, "properties": props})
     };
     let s = json!({"type": "string"});
+    // M3: where a delivered message landed.
+    let delivered_turn = json!({"type": "object", "required": ["turnId", "steered"],
+        "properties": {"turnId": s, "steered": {"type": "boolean"}, "number": {"type": "integer"}}});
     // Its own value: nesting it inline exceeds `json!`'s recursion limit.
     let auto_check_item = json!({"type": "object",
         "required": ["kind", "profile", "label", "state", "summary"],
@@ -1259,7 +1272,8 @@ pub fn schema() -> Value {
                 "returnDelivery": {"type": "object", "required": ["id", "state"],
                     "properties": {"id": s,
                     "state": {"enum": ["waiting", "sending", "accepted", "delivered", "failed", "unknown", "paused", "withdrawn"]},
-                    "reason": s, "evidence": {"enum": ["protocol", "echo", "turnStarted", "transcript"]}}}}}}),
+                    "reason": s, "evidence": {"enum": ["protocol", "echo", "turnStarted", "transcript"]}}},
+                "memoryUses": {"type": "integer"}}}}),
         ),
         update_variant(
             "delivery",
@@ -1272,12 +1286,14 @@ pub fn schema() -> Value {
                 "attempts": {"type": "integer"}, "reason": s,
                 "evidence": {"enum": ["protocol", "echo", "turnStarted", "transcript"]},
                 "blocked": {"type": "boolean"}, "sourceRef": s,
-                "createdMs": {"type": "integer"}, "updatedMs": {"type": "integer"}}}}),
+                "createdMs": {"type": "integer"}, "updatedMs": {"type": "integer"},
+                "turn": delivered_turn.clone()}}}),
         ),
         update_variant(
             "deliveryReceipt",
             json!(["id", "outcome"]),
-            json!({"id": s, "outcome": {"enum": ["accepted", "delivered", "rejected"]}, "reason": s}),
+            json!({"id": s, "outcome": {"enum": ["accepted", "delivered", "rejected"]}, "reason": s,
+                "turn": delivered_turn}),
         ),
         update_variant(
             "error",

@@ -14,12 +14,64 @@ struct DelegationCard: View {
     /// Review 2026-11-23 (1123b): settle a criterion by hand from the card
     /// (`id`, `"passed"` or `"failed"`), without opening the child.
     var onSettle: (_ id: String, _ state: String) -> Void = { _, _ in }
+    /// M1 (2026-12-04): open one of the child's deliverables whole.
+    var onOpenArtifact: (LiveArtifactRef) -> Void = { _ in }
+    /// M2 (2026-12-04): what the child was handed or found from memory, and
+    /// showing one item on the memory page.
+    var loadMemoryUses: () async -> [LiveMemoryUse] = { [] }
+    var onOpenMemory: (LiveMemoryItem) -> Void = { _ in }
+    @State private var memoryShown = false
+    @State private var memoryUses: [LiveMemoryUse]?
     @State private var expanded = false
     @State private var redoing = false
     @State private var note = ""
 
     // B3-4: counts, sizes and times that change keep their width.
     var body: some View { bodyContent.monospacedDigit() }
+
+    /// M2: the child's 这次用到的记忆; a row opens the item on the memory page.
+    @ViewBuilder private var memoryList: some View {
+        VStack(alignment: .leading, spacing: AeroricSpace.s) {
+            Text(MemoryUsesText.header(memoryUses?.count ?? card.memoryUses))
+                .font(.system(size: AeroricType.caption, weight: .medium))
+                .foregroundStyle(AeroricColor.textSecondary)
+            if let uses = memoryUses {
+                if uses.isEmpty {
+                    Text(MemoryUsesText.empty)
+                        .font(.system(size: AeroricType.caption))
+                        .foregroundStyle(AeroricColor.textSecondary)
+                }
+                ForEach(uses) { use in
+                    Button {
+                        memoryShown = false
+                        onOpenMemory(use.item)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(use.item.text)
+                                .font(.system(size: AeroricType.secondary))
+                                .foregroundStyle(AeroricColor.text)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                            Text([MemoryUsesText.kinds(use.kinds), MemoryUsesText.scope(use.item),
+                                  MemoryUsesText.state(use.item)].compactMap { $0 }.joined(separator: " · "))
+                                .font(.system(size: AeroricType.caption))
+                                .foregroundStyle(AeroricColor.textTertiary)
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("到记忆页修订或撤回")
+                    .accessibilityIdentifier("delegation.memory.\(use.item.id)")
+                }
+            } else {
+                ProgressView().controlSize(.small)
+            }
+        }
+        .padding(AeroricSpace.l)
+        .frame(width: 320, alignment: .leading)
+    }
 
     @ViewBuilder private var bodyContent: some View {
         VStack(alignment: .leading, spacing: AeroricSpace.s) {
@@ -137,6 +189,42 @@ struct DelegationCard: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .help(note)
+            }
+            if (!card.artifacts.isEmpty || card.memoryUses > 0) && card.childTaskId != nil {
+                HStack(spacing: AeroricSpace.s) {
+                    if !card.artifacts.isEmpty {
+                        Text("交付")
+                            .font(.system(size: AeroricType.caption))
+                            .foregroundStyle(AeroricColor.textSecondary)
+                    }
+                    ForEach(card.artifacts.prefix(DelegationText.shownDeliverables), id: \.artifactId) { ref in
+                        Button(DelegationText.chip(ref)) { onOpenArtifact(ref) }
+                            .buttonStyle(AeroricCapsuleButtonStyle(.ghost, compact: true))
+                            .lineLimit(1)
+                            .help("打开 \(ref.path) 的第 \(ref.version) 版")
+                            .accessibilityIdentifier("delegation.artifact.\(ref.artifactId)")
+                    }
+                    if card.artifacts.count > DelegationText.shownDeliverables {
+                        Text("等 \(card.artifacts.count) 个，见子会话的进度页")
+                            .font(.system(size: AeroricType.caption))
+                            .foregroundStyle(AeroricColor.textTertiary)
+                            .lineLimit(1)
+                    }
+                    if let used = MemoryUsesText.count(card.memoryUses) {
+                        Spacer(minLength: 0)
+                        Button(used) {
+                            memoryShown.toggle()
+                            if memoryShown { Task { memoryUses = await loadMemoryUses() } }
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: AeroricType.caption))
+                        .foregroundStyle(AeroricColor.accent)
+                        .fixedSize()
+                        .help("子会话开场带入、附在消息前或自己查到的记忆")
+                        .accessibilityIdentifier("delegation.memory")
+                        .popover(isPresented: $memoryShown, arrowEdge: .bottom) { memoryList }
+                    }
+                }
             }
             if redoing {
                 HStack(spacing: AeroricSpace.m) {
@@ -350,7 +438,9 @@ public enum DelegationText {
         if let note = deliveryNote(card) { parts.append(note) }
         if let error = card.error { parts.append(error) }
         if card.files > 0 { parts.append("改动 \(card.files) 个文件 +\(card.additions) −\(card.deletions)") }
-        if let delivered = deliverables(card) { parts.append(delivered) }
+        // M1: deliverables are buttons of their own; only named here when
+        // there is no child to open them from.
+        if card.childTaskId == nil, let delivered = deliverables(card) { parts.append(delivered) }
         if card.state == "reported" && !card.evidence { parts.append("没有可核对的证据") }
         if card.contract.acceptance.isEmpty && card.state == "reported" {
             parts.append("没有验收条款，建议继续拆分")
@@ -359,6 +449,12 @@ public enum DelegationText {
         if let tokens = card.tokens { parts.append("\(tokens) token") }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
+
+    /// M1: deliverables shown as buttons on the card.
+    public static let shownDeliverables = 3
+
+    /// M1: one deliverable's button, e.g. `report.md · 第 2 版`.
+    public static func chip(_ ref: LiveArtifactRef) -> String { "\(ref.name) · 第 \(ref.version) 版" }
 
     /// B6: what the child delivered, by name and version.
     public static func deliverables(_ card: LiveDelegationCard) -> String? {

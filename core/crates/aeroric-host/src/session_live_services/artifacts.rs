@@ -28,6 +28,7 @@ pub(super) fn install(set: &mut ServiceSet, live: &Arc<Live>) {
     set.register(wire::VERSIONS_METHOD, blocking(live, versions));
     set.register(wire::READ_METHOD, blocking(live, read));
     set.register(wire::EXCLUDE_METHOD, blocking(live, exclude));
+    set.register(wire::EXPORT_METHOD, blocking(live, export));
     set.register(wire::CONTEXT_LIST_METHOD, blocking(live, context_list));
     set.register(wire::CONTEXT_READ_METHOD, blocking(live, context_read));
 }
@@ -80,6 +81,27 @@ fn read(live: &Live, request: &Request) -> Frame {
     {
         Ok(content) => ok(request, json!({ "content": content })),
         // No such artifact or version, or its bytes are gone (`GONE`).
+        Err(reason) => failure(request, ErrorCode::NotFound, &reason),
+    }
+}
+
+/// M1 (2026-12-04): `artifacts.export {taskId, artifactId, version?}`: the
+/// version written out whole under the data folder, for the app to open.
+fn export(live: &Live, request: &Request) -> Frame {
+    let p: ArtifactParams = match params(request) {
+        Ok(p) => p,
+        Err(frame) => return *frame,
+    };
+    let Some(id) = p.artifact_id.as_deref() else {
+        return failure(request, ErrorCode::InvalidArgument, "缺少 artifactId");
+    };
+    let cache = live.context.paths.data_dir().join("artifact-cache");
+    match live
+        .executor
+        .artifacts()
+        .export(&p.task_id, id, p.version, &cache)
+    {
+        Ok(export) => ok(request, serde_json::to_value(&export).unwrap_or_default()),
         Err(reason) => failure(request, ErrorCode::NotFound, &reason),
     }
 }

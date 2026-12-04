@@ -81,7 +81,13 @@ final class ArtifactPanelTests: XCTestCase {
         ])))
         XCTAssertEqual(card.artifacts, [LiveArtifactRef(artifactId: "art-1", version: 2, path: "docs/report.md")])
         XCTAssertEqual(DelegationText.deliverables(card), "交付 report.md（第 2 版）")
+        // No child to open it from: the footnote names it.
         XCTAssertTrue(DelegationText.footnote(card)?.contains("交付 report.md（第 2 版）") == true)
+        // M1: with a child, the deliverable is a button instead.
+        var opened = card
+        opened.childTaskId = "child-1"
+        XCTAssertFalse(DelegationText.footnote(opened)?.contains("交付") == true)
+        XCTAssertEqual(DelegationText.chip(card.artifacts[0]), "report.md · 第 2 版")
         var many = card
         many.artifacts += [LiveArtifactRef(artifactId: "art-2", version: 1, path: "a.rs"),
                            LiveArtifactRef(artifactId: "art-3", version: 1, path: "b.rs")]
@@ -112,9 +118,23 @@ final class ArtifactPanelTests: XCTestCase {
         guard case let .lines(lines)? = store.viewing?.body else { return XCTFail("no comparison") }
         XCTAssertEqual(lines.map(\.kind), [.removed, .added, .same])
 
+        // M1: a binary version opens whole with Quick Look.
+        store.viewing = nil
         await store.open(store.artifacts[1], version: nil)
-        guard case let .note(text)? = store.viewing?.body else { return XCTFail("binary shows a note") }
-        XCTAssertTrue(text.contains("二进制文件"))
+        XCTAssertNil(store.viewing)
+        XCTAssertEqual(store.previewURL?.path, "/cache/art-png@1/logo.png")
+
+        // M1: text longer than one slice opens whole too, not cut at 256 KB.
+        store.previewURL = nil
+        await store.open(LiveArtifact(id: "art-long", path: "docs/long.md", kind: "document", latestVersion: 1,
+                                      current: LiveArtifactVersion(artifactId: "art-long", version: 1)),
+                         version: 1)
+        XCTAssertNil(store.viewing)
+        XCTAssertEqual(store.previewURL?.path, "/cache/art-long@1/long.md")
+        XCTAssertEqual(host.exportCalls(), ["art-png@1", "art-long@1"])
+
+        let file = await store.file(code, version: nil)
+        XCTAssertEqual(file?.path, "/cache/art-rs@2/a.rs")
 
         await store.open(code, version: 9)
         XCTAssertEqual(store.viewing?.body, .note("这个版本的内容已不可用"))
@@ -147,11 +167,24 @@ private final class FakeArtifactHost: ArtifactActions, @unchecked Sendable {
         case ("art-rs", 1): return LiveArtifactContent(version: 1, size: 10, content: "fn a() {}\n")
         case ("art-rs", 2): return LiveArtifactContent(version: 2, size: 11, content: "fn a() { 2 }\n")
         case ("art-png", _): return LiveArtifactContent(version: 1, size: 4, encoding: "base64", content: "iVBO")
+        case ("art-long", _):
+            return LiveArtifactContent(version: 1, size: 400_000, content: "# long\n", nextOffset: 262_144)
         default: throw Gone()
         }
     }
 
     func excludeArtifact(taskId: String, artifactId: String, excluded flag: Bool) async throws {
         lock.withLock { excluded.append("\(artifactId)=\(flag)") }
+    }
+
+    private var exports: [String] = []
+    func exportCalls() -> [String] { lock.withLock { exports } }
+
+    func exportArtifact(taskId: String, artifactId: String, version: Int?) async throws -> LiveArtifactExport {
+        let names = ["art-rs": "a.rs", "art-png": "logo.png", "art-long": "long.md"]
+        let version = version ?? 2
+        lock.withLock { exports.append("\(artifactId)@\(version)") }
+        return LiveArtifactExport(artifactId: artifactId, version: version,
+                                  path: "/cache/\(artifactId)@\(version)/\(names[artifactId] ?? "x")", size: 1)
     }
 }

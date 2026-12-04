@@ -463,7 +463,7 @@ public final class CompanionLink {
                 // Takes the command out of the outbox too.
                 store.applyApprovalReply(requestId: requestId, resultJSON: result)
             case let .command(commandId, _, nil):
-                store.applyCommandReply(commandId: commandId)
+                store.applyCommandReply(commandId: commandId, resultJSON: result)
             case nil:
                 break
             }

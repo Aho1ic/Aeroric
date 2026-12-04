@@ -538,6 +538,19 @@ fn receipts(sink: &Sink) -> Vec<(String, ReceiptOutcome)> {
         .collect()
 }
 
+/// M3: the turn the driver said a delivered message went into.
+fn landed(sink: &Sink, id: &str) -> Option<aeroric_protocol::delivery::DeliveredTurn> {
+    sink.updates.lock().iter().find_map(|u| match &u.kind {
+        SessionUpdateKind::DeliveryReceipt {
+            id: got,
+            outcome: ReceiptOutcome::Delivered,
+            turn,
+            ..
+        } if got == id => turn.clone(),
+        _ => None,
+    })
+}
+
 async fn receipt(sink: &Arc<Sink>, outcome: ReceiptOutcome) {
     let sink = Arc::clone(sink);
     until("receipt", move || {
@@ -566,6 +579,9 @@ async fn claudes_echo_settles_a_delivered_message() {
         before + 1,
         "the echo adds only the receipt"
     );
+    // M3: written while Claude was working: it joined that turn.
+    let turn = landed(&h.sink, "dv-1").expect("a turn");
+    assert!(turn.steered && !turn.turn_id.is_empty(), "{turn:?}");
 }
 
 // 2026-11-07 (A14b): background work and turns Claude starts on its own.

@@ -965,6 +965,7 @@ fn a_refused_result_says_why_and_goes_again_as_the_same_delivery() {
             id: first.id.clone(),
             outcome: ReceiptOutcome::Rejected,
             reason: Some("Agent 拒收".into()),
+            turn: None,
         },
     );
     wait("refused", || {
@@ -983,6 +984,7 @@ fn a_refused_result_says_why_and_goes_again_as_the_same_delivery() {
             id: first.id.clone(),
             outcome: ReceiptOutcome::Delivered,
             reason: None,
+            turn: None,
         },
     );
     wait("delivered", || {
@@ -1037,6 +1039,7 @@ fn a_lost_answer_needs_the_user_and_a_late_receipt_of_the_old_delivery_is_ignore
             id: old.clone(),
             outcome: ReceiptOutcome::Delivered,
             reason: None,
+            turn: None,
         },
     );
     assert_eq!(rig.queue.get(&old).unwrap().state, DeliveryState::Delivered);
@@ -1814,6 +1817,7 @@ fn a_delegation_keeps_its_invariants_from_start_to_a_late_proven_delivery() {
             id: first.clone(),
             outcome: ReceiptOutcome::Delivered,
             reason: None,
+            turn: None,
         },
     );
     wait("delivered", || {

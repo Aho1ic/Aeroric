@@ -1,4 +1,5 @@
 import SwiftUI
+import QuickLook
 import AeroricProtocol
 
 /// Session page for a structured (native) Agent session (ADR-043, N4): the
@@ -217,6 +218,7 @@ public struct LiveSessionView: View {
             draft = ComposerInbox.appending(inbox.take(store.taskID), to: draft)
         }
         .sheet(item: $loginHelp) { LoginHelpSheet(login: $0) }
+        .quickLookPreview($store.previewURL)
         .sheet(item: $rerunRequest) { request in
             RerunSheet(request: request, targets: facts.rerunTargets) { message, brief, choices in
                 await store.startRerun(turnID: request.turnID, message: message, original: request.message,
@@ -533,7 +535,10 @@ public struct LiveSessionView: View {
                            onStop: { Task { await store.stopDelegation(card.delegationId) } },
                            onRedo: { note in Task { await store.redoDelegation(card.delegationId, note: note) } },
                            onAck: { Task { await store.ackDelegationProbes(card.delegationId) } },
-                           onSettle: { id, state in Task { await store.settleDelegationAcceptance(card, id: id, state: state) } })
+                           onSettle: { id, state in Task { await store.settleDelegationAcceptance(card, id: id, state: state) } },
+                           onOpenArtifact: { ref in Task { await store.openDeliverable(card, ref) } },
+                           loadMemoryUses: { await store.memoryUses(card) },
+                           onOpenMemory: { store.openMemory($0) })
         case let .unknown(_, kind):
             LiveNoticeRow(message: "未识别的内容：\(kind)", recoverable: true)
         }

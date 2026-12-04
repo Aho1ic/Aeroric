@@ -75,6 +75,7 @@ fn receipt(queue: &Deliveries, task: &str, id: &str, outcome: ReceiptOutcome) {
             id: id.into(),
             outcome,
             reason: None,
+            turn: None,
         },
     ));
 }
@@ -436,6 +437,7 @@ fn the_state_machine_refuses_what_does_not_apply() {
         source_ref: None,
         created_ms: 0,
         updated_ms: 0,
+        turn: None,
     };
     for event in [
         Event::Send,
@@ -576,6 +578,7 @@ fn the_same_source_on_its_way_is_queued_once() {
             id: first.id.clone(),
             outcome: ReceiptOutcome::Rejected,
             reason: Some("驱动拒收".into()),
+            turn: None,
         },
     ));
     assert_eq!(state(&queue, &first.id), DeliveryState::Failed);
@@ -609,4 +612,87 @@ fn the_watcher_hears_every_change() {
             DeliveryState::Delivered
         ]
     );
+}
+
+/// M3 (2026-12-04): a delivered message keeps the turn its receipt named,
+/// numbered as the 进度 page counts (turns ended + 1); one a turn's start
+/// proved started that turn; a rejected one has none.
+#[test]
+fn a_delivered_message_says_which_turn_it_went_into() {
+    let (queue, host, _) = rig();
+    let ended = Arc::new(Mutex::new(4u64));
+    let count = Arc::clone(&ended);
+    queue.set_turn_count(Arc::new(move |task: &str| {
+        assert_eq!(task, "p");
+        *count.lock()
+    }));
+    host.busy.lock().insert("p".into());
+    let steer = user(&queue, "p", DeliveryMode::Now, "插话");
+    wait("steer sent", || host.sent.lock().len() == 1);
+    queue.update(&update(
+        "p",
+        SessionUpdateKind::DeliveryReceipt {
+            id: steer.id.clone(),
+            outcome: ReceiptOutcome::Delivered,
+            reason: None,
+            turn: Some(DeliveredTurn {
+                turn_id: "u5".into(),
+                steered: true,
+                number: None,
+            }),
+        },
+    ));
+    let landed = queue.get(&steer.id).unwrap();
+    assert_eq!(landed.state, DeliveryState::Delivered);
+    assert_eq!(
+        landed.turn,
+        Some(DeliveredTurn {
+            turn_id: "u5".into(),
+            steered: true,
+            number: Some(5),
+        })
+    );
+
+    // A driver without receipts: the turn that starts is the one.
+    host.busy.lock().clear();
+    *host.no_receipts.lock() = true;
+    *ended.lock() = 5;
+    let next = user(&queue, "p", DeliveryMode::Now, "下一条");
+    wait("accepted", || {
+        state(&queue, &next.id) == DeliveryState::Accepted
+    });
+    queue.update(&update(
+        "p",
+        SessionUpdateKind::TurnStarted {
+            turn_id: "u6".into(),
+        },
+    ));
+    let started = queue.get(&next.id).unwrap();
+    assert_eq!(started.evidence, Some(DeliveryEvidence::TurnStarted));
+    assert_eq!(
+        started.turn,
+        Some(DeliveredTurn {
+            turn_id: "u6".into(),
+            steered: false,
+            number: Some(6),
+        })
+    );
+
+    *host.no_receipts.lock() = false;
+    let refused = user(&queue, "p", DeliveryMode::Now, "被拒");
+    wait("refused sent", || host.sent.lock().len() == 3);
+    queue.update(&update(
+        "p",
+        SessionUpdateKind::DeliveryReceipt {
+            id: refused.id.clone(),
+            outcome: ReceiptOutcome::Rejected,
+            reason: Some("拒收".into()),
+            turn: Some(DeliveredTurn {
+                turn_id: "u6".into(),
+                steered: true,
+                number: None,
+            }),
+        },
+    ));
+    assert_eq!(queue.get(&refused.id).unwrap().turn, None);
 }

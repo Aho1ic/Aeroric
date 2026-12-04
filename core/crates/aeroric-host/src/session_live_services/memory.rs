@@ -109,6 +109,7 @@ pub(super) fn install(set: &mut ServiceSet, live: &Arc<Live>) {
         blocking(live, memory_dream_pending),
     );
     set.register(wire::CHAIN_METHOD, blocking(live, memory_chain));
+    set.register(wire::USES_OF_METHOD, blocking(live, memory_uses_of));
     set.register(
         wire::SEMANTIC_STATUS_METHOD,
         blocking(live, memory_semantic_status),
@@ -795,6 +796,23 @@ fn memory_chain(live: &Live, request: &Request) -> Frame {
         .map(|c| fresh(live, c))
         .collect();
     ok(request, json!({ "changes": changes }))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct UsesOfParams {
+    task_id: String,
+}
+
+/// M2 (2026-12-04): `memory.usesOf {taskId}`: the items the task was handed
+/// at its start, had put in front of a message, or found with
+/// `memory_recall`, in the order first used.
+fn memory_uses_of(live: &Live, request: &Request) -> Frame {
+    let p: UsesOfParams = match params(request) {
+        Ok(p) => p,
+        Err(frame) => return *frame,
+    };
+    answer(request, live.executor.memory().uses_of(&p.task_id), "uses")
 }
 
 #[derive(serde::Deserialize)]

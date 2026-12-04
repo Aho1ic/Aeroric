@@ -22,6 +22,8 @@ public struct LiveDelivery: Equatable, Sendable, Identifiable {
     public var blocked: Bool
     public var createdMs: UInt64
     public var updatedMs: UInt64
+    /// M3 (2026-12-04): the turn it went into, once delivered and known.
+    public var turn: LiveDeliveredTurn?
 
     public init(id: String, taskId: String = "", kind: String = "delegation", mode: String = "afterTurn",
                 label: String = "", text: String = "", state: String, attempts: Int = 0, reason: String? = nil,
@@ -56,5 +58,32 @@ public struct LiveDelivery: Equatable, Sendable, Identifiable {
                             reason: f["reason"]?.stringValue, evidence: f["evidence"]?.stringValue,
                             blocked: f["blocked"]?.boolValue ?? false, createdMs: u64("createdMs"),
                             updatedMs: u64("updatedMs"))
+            .with(turn: LiveDeliveredTurn.decode(f["turn"]))
+    }
+
+    func with(turn: LiveDeliveredTurn?) -> LiveDelivery {
+        var copy = self
+        copy.turn = turn
+        return copy
+    }
+}
+
+/// M3: where a delivered message landed — the turn, whether it joined the
+/// running one, and which of the task's turns (the 进度 page's count).
+public struct LiveDeliveredTurn: Equatable, Sendable {
+    public var turnId: String
+    public var steered: Bool
+    public var number: Int?
+
+    public init(turnId: String, steered: Bool, number: Int? = nil) {
+        self.turnId = turnId
+        self.steered = steered
+        self.number = number
+    }
+
+    public static func decode(_ value: JSONValue?) -> LiveDeliveredTurn? {
+        guard let f = value?.objectValue, let id = f["turnId"]?.stringValue else { return nil }
+        return LiveDeliveredTurn(turnId: id, steered: f["steered"]?.boolValue ?? false,
+                                 number: f["number"]?.numberText.flatMap { Int($0) })
     }
 }

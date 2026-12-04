@@ -182,6 +182,8 @@ pub struct Delegations {
     ledger: Mutex<Option<Arc<super::turn_ledger::TurnLedger>>>,
     /// B6: what each child delivered, named in its result.
     artifacts: Mutex<Option<Arc<super::artifacts::ArtifactRegistry>>>,
+    /// M2: what each child was handed or found from memory, counted on its card.
+    memory: Mutex<Option<Weak<crate::memory::Memory>>>,
     dir: Mutex<Option<PathBuf>>,
     watch_every: Mutex<Duration>,
     /// A1: the queue that carries results to the parent; unset, a result
@@ -217,6 +219,7 @@ impl Delegations {
             checkpoints: Mutex::new(None),
             ledger: Mutex::new(None),
             artifacts: Mutex::new(None),
+            memory: Mutex::new(None),
             dir: Mutex::new(None),
             watch_every: Mutex::new(Duration::from_secs(5)),
             deliveries: Mutex::new(None),
@@ -248,6 +251,18 @@ impl Delegations {
 
     pub fn set_artifacts(&self, artifacts: Arc<super::artifacts::ArtifactRegistry>) {
         *self.artifacts.lock() = Some(artifacts);
+    }
+
+    pub fn set_memory(&self, memory: Weak<crate::memory::Memory>) {
+        *self.memory.lock() = Some(memory);
+    }
+
+    /// M2: how many memory items the child was handed or found so far.
+    fn memory_uses_of(&self, child: &str) -> u32 {
+        let Some(memory) = self.memory.lock().as_ref().and_then(Weak::upgrade) else {
+            return 0;
+        };
+        memory.uses_of(child).map(|u| u.len() as u32).unwrap_or(0)
     }
 
     /// B6: the child's deliverables at the versions that stand now, the
@@ -1364,6 +1379,7 @@ impl Delegations {
         // B3: outside the lock (it may read git).
         let acceptance = self.acceptance_of(&child);
         let artifacts = self.artifacts_of(&child);
+        let memory_uses = self.memory_uses_of(&child);
         let mut state = self.state.lock();
         // The tracker's settle can overtake the turn's end on the sink chain:
         // then the turn's text is still being collected.
@@ -1385,6 +1401,7 @@ impl Delegations {
         }
         entry.card.acceptance = acceptance;
         entry.card.artifacts = artifacts;
+        entry.card.memory_uses = memory_uses;
         let checked = entry
             .card
             .acceptance

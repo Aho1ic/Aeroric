@@ -685,15 +685,22 @@ async fn a_users_message_steers_now_or_waits_for_the_turn() {
         later["deliveryId"].as_str().unwrap().starts_with("dv-"),
         "{later}"
     );
-    host.call(
-        "session.prompt",
-        json!({"taskId": "task-1", "text": "插话"}),
-    )
-    .await
-    .unwrap();
+    let steered = host
+        .call(
+            "session.prompt",
+            json!({"taskId": "task-1", "text": "插话"}),
+        )
+        .await
+        .unwrap();
     let steer = peer.expect("turn/steer").await;
     assert_eq!(steer["params"]["input"][0]["text"], "插话");
     peer.reply(&steer, json!({"turnId": "u1"}));
+    // M3: `delivery.get` says it went into the running turn, the first.
+    let followed = delivered(&host, steered["deliveryId"].as_str().unwrap()).await;
+    assert_eq!(
+        followed["turn"],
+        json!({"turnId": "u1", "steered": true, "number": 1})
+    );
 
     peer.notify(
         "turn/completed",
@@ -701,6 +708,20 @@ async fn a_users_message_steers_now_or_waits_for_the_turn() {
     );
     let next = peer.expect("turn/start").await;
     assert_eq!(next["params"]["input"][0]["text"], "稍后");
+    peer.reply(&next, json!({"turn": {"id": "u2"}}));
+    let opened = delivered(&host, later["deliveryId"].as_str().unwrap()).await;
+    assert_eq!(
+        opened["turn"],
+        json!({"turnId": "u2", "steered": false, "number": 2})
+    );
+    let elsewhere = host
+        .call(
+            "delivery.get",
+            json!({"taskId": "task-other", "id": later["deliveryId"]}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(elsewhere["code"], "NOT_FOUND");
     let queue = host
         .call("delivery.list", json!({"taskId": "task-1"}))
         .await
@@ -712,6 +733,21 @@ async fn a_users_message_steers_now_or_waits_for_the_turn() {
         .map(|d| d["kind"].as_str().unwrap().to_string())
         .collect();
     assert_eq!(kinds, ["user", "user"], "{queue}");
+}
+
+/// M3: read `id` until the queue calls it delivered.
+async fn delivered(host: &Host, id: &str) -> Value {
+    for _ in 0..200 {
+        let read = host
+            .call("delivery.get", json!({"taskId": "task-1", "id": id}))
+            .await
+            .unwrap();
+        if read["delivery"]["state"] == "delivered" {
+            return read["delivery"].clone();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("{id} never delivered");
 }
 
 /// R1-3a: a turn the agent refused for its login marks that login; the
@@ -3010,6 +3046,26 @@ async fn a_memory_without_a_session_has_no_code_chain() {
         .await
         .unwrap_err();
     assert_eq!(unknown["code"], "NOT_FOUND");
+}
+
+/// M2 (2026-12-04): `memory.usesOf` lists what one task used: an item the
+/// user only kept is not a use, and the task id is required.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_that_used_no_memory_lists_none() {
+    let host = Host::start(true).await;
+    host.call(
+        "memory.remember",
+        json!({"draft": {"projectId": "project-1", "kind": "fact", "text": "发布前跑 native:check"}}),
+    )
+    .await
+    .unwrap();
+    let uses = host
+        .call("memory.usesOf", json!({"taskId": "task-none"}))
+        .await
+        .unwrap();
+    assert_eq!(uses["uses"], json!([]));
+    let missing = host.call("memory.usesOf", json!({})).await.unwrap_err();
+    assert_eq!(missing["code"], "INVALID_ARGUMENT");
 }
 
 /// Q4 (2026-11-02): 整理历史会话 plans from the import index alone and

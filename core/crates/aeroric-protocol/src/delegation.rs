@@ -324,6 +324,14 @@ pub struct DelegationCard {
     /// queue's state again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub return_delivery: Option<ReturnDelivery>,
+    /// M2 (2026-12-04): memory items the child was handed or found, as of
+    /// its last settle (`memory.usesOf` lists them).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub memory_uses: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// A1: the delivery a result card follows.

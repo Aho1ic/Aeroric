@@ -1,4 +1,6 @@
 import AeroricProtocol
+import AppKit
+import QuickLook
 import SwiftUI
 
 /// B6 (2026-11-18): what the 交付物 section asks the host.
@@ -8,6 +10,8 @@ public protocol ArtifactActions: Sendable {
     func readArtifact(taskId: String, artifactId: String, version: Int?, offset: UInt64,
                       limit: UInt64?) async throws -> LiveArtifactContent
     func excludeArtifact(taskId: String, artifactId: String, excluded: Bool) async throws
+    /// M1: one version written out whole on this Mac.
+    func exportArtifact(taskId: String, artifactId: String, version: Int?) async throws -> LiveArtifactExport
 }
 
 public enum ArtifactText {
@@ -184,6 +188,8 @@ public final class ArtifactStore {
     public var showsAll = false
     public var showsExcluded = false
     public var viewing: ArtifactViewing?
+    /// M1: the whole version, shown with Quick Look.
+    public var previewURL: URL?
     public var errorText: String?
 
     public init(taskID: String, actions: ArtifactActions) {
@@ -243,15 +249,28 @@ public final class ArtifactStore {
         do {
             let read = try await actions.readArtifact(taskId: taskID, artifactId: artifact.id, version: version,
                                                       offset: 0, limit: ArtifactText.readLimit)
-            guard let text = read.text else {
-                viewing = ArtifactViewing(id: "\(artifact.id)@\(read.version)", title: title,
-                                          body: .note("这是二进制文件（\(ArtifactText.size(read.size))），这里不显示它的内容。"))
+            // M1 (2026-12-04): a binary file, or text longer than one slice,
+            // opens whole with Quick Look instead of stopping at 256 KB.
+            guard let text = read.text, read.nextOffset == nil else {
+                let export = try await actions.exportArtifact(taskId: taskID, artifactId: artifact.id,
+                                                              version: read.version)
+                previewURL = URL(fileURLWithPath: export.path)
                 return
             }
-            viewing = ArtifactViewing(id: "\(artifact.id)@\(read.version)", title: title, body: .text(text),
-                                      footnote: cut(read))
+            viewing = ArtifactViewing(id: "\(artifact.id)@\(read.version)", title: title, body: .text(text))
         } catch {
             viewing = ArtifactViewing(id: "\(artifact.id)@\(version ?? 0)", title: title, body: .note("\(error)"))
+        }
+    }
+
+    /// M1: the version's file on this Mac, for 在 Finder 中显示.
+    public func file(_ artifact: LiveArtifact, version: Int?) async -> URL? {
+        do {
+            let export = try await actions.exportArtifact(taskId: taskID, artifactId: artifact.id, version: version)
+            return URL(fileURLWithPath: export.path)
+        } catch {
+            errorText = "取不出这个版本：\(error)"
+            return nil
         }
     }
 
@@ -336,6 +355,7 @@ struct ArtifactPanelSection: View {
         .sheet(item: $store.viewing) { viewing in
             ArtifactVersionSheet(viewing: viewing) { store.viewing = nil }
         }
+        .quickLookPreview($store.previewURL)
     }
 
     @ViewBuilder private func row(_ artifact: LiveArtifact) -> some View {
@@ -372,6 +392,14 @@ struct ArtifactPanelSection: View {
         .contextMenu {
             Button("打开当前版本") { Task { await store.open(artifact, version: nil) } }
                 .disabled(artifact.current == nil)
+            Button("在 Finder 中显示") {
+                Task {
+                    if let url = await store.file(artifact, version: nil) {
+                        NSWorkspace.shared.activateFileViewerSelecting([url])
+                    }
+                }
+            }
+            .disabled(artifact.current == nil)
             Button(artifact.excluded ? "算作交付物" : "不算交付物") {
                 Task { await store.setExcluded(artifact.id, !artifact.excluded) }
             }

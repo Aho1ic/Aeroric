@@ -33,7 +33,7 @@ use crate::sessions::live::{
     ANSWER_ENDED_WITH_CONNECTION, ANSWER_ENDED_WITH_TURN,
 };
 use crate::tasks::TaskStatus;
-use aeroric_protocol::delivery::ReceiptOutcome;
+use aeroric_protocol::delivery::{DeliveredTurn, ReceiptOutcome};
 
 /// What one agent process is started with (the host builds argv and environment).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -716,6 +716,30 @@ impl Actor {
                 id: id.clone(),
                 outcome,
                 reason,
+                turn: None,
+            });
+        }
+    }
+
+    /// M3: delivered, into the turn running now (`steered`: it joined that
+    /// turn rather than starting it). No turn known, none said.
+    fn delivered(&self, id: &Option<String>, steered: bool) {
+        if let Some(id) = id {
+            let turn = self
+                .state
+                .lock()
+                .active_turn
+                .clone()
+                .map(|turn_id| DeliveredTurn {
+                    turn_id,
+                    steered,
+                    number: None,
+                });
+            self.push(SessionUpdateKind::DeliveryReceipt {
+                id: id.clone(),
+                outcome: ReceiptOutcome::Delivered,
+                reason: None,
+                turn,
             });
         }
     }
@@ -1361,7 +1385,7 @@ impl Actor {
         if self.state.lock().active_turn.is_some() {
             // The agent is working on the message.
             let delivering = self.delivering.take();
-            self.receipt(&delivering, ReceiptOutcome::Delivered, None);
+            self.delivered(&delivering, false);
         }
         if s(&update, "sessionUpdate") == Some("config_option_update") {
             if let Some(options) = update.get("configOptions") {
@@ -1471,7 +1495,7 @@ impl Actor {
             (Err(_), Some(error)) => {
                 self.receipt(&delivering, ReceiptOutcome::Rejected, Some(error.clone()))
             }
-            _ => self.receipt(&delivering, ReceiptOutcome::Delivered, None),
+            _ => self.delivered(&delivering, false),
         }
         // Review 2026-11-22 (1122c A2): the App reads history as soon as it
         // sees the turn end; the first turn's transcript must be on the task
@@ -1516,7 +1540,7 @@ impl Actor {
         self.drop_waiting();
         self.end_process();
         let delivering = self.delivering.take();
-        self.receipt(&delivering, ReceiptOutcome::Delivered, None);
+        self.delivered(&delivering, false);
         self.state.lock().active_turn = None;
         self.state.lock().idle_since = now_ms();
         self.push(SessionUpdateKind::Notice {

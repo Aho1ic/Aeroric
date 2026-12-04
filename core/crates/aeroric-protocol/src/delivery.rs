@@ -18,6 +18,8 @@ pub const DISCARD_METHOD: &str = "delivery.discard";
 pub const RESEND_METHOD: &str = "delivery.resend";
 /// Unknown deliveries whose session record could not be read (需要我处理).
 pub const ATTENTION_METHOD: &str = "delivery.attention";
+/// M3 (2026-12-04): one item as it stands (`{taskId, id}` → `{delivery}`).
+pub const GET_METHOD: &str = "delivery.get";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -104,6 +106,24 @@ pub struct Delivery {
     pub source_ref: Option<String>,
     pub created_ms: u64,
     pub updated_ms: u64,
+    /// M3 (2026-12-04): the turn it went into, once delivered and when the
+    /// agent's answer says (none for one found in the record afterwards).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<DeliveredTurn>,
+}
+
+/// M3: where a delivered message landed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeliveredTurn {
+    pub turn_id: String,
+    /// It went into the turn that was running (a steer, or written while
+    /// Claude was working); otherwise it started this turn.
+    pub steered: bool,
+    /// Which turn of the task, counted as the 进度 page counts them (turns
+    /// ended before it, plus one); the queue fills it in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

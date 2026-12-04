@@ -74,6 +74,25 @@ public enum DeliveryText {
         }
     }
 
+    /// M3: under the user's own message once delivered, when it did not
+    /// simply start a turn of its own: a steer, or one that waited for the
+    /// turn to end. The phone's receipt says the same.
+    public static func landed(_ delivery: LiveDelivery) -> String? {
+        guard delivery.state == "delivered", let turn = delivery.turn,
+              turn.steered || delivery.mode == "afterTurn" else { return nil }
+        return landedLine(turn)
+    }
+
+    /// e.g. `已送达 · 插进了第 3 轮`.
+    public static func landedLine(_ turn: LiveDeliveredTurn) -> String {
+        switch (turn.steered, turn.number) {
+        case let (true, n?): "已送达 · 插进了第 \(n) 轮"
+        case (true, nil): "已送达 · 插进了正在跑的那一轮"
+        case let (false, n?): "已送达 · 开了第 \(n) 轮"
+        case (false, nil): "已送达 · 开了新一轮"
+        }
+    }
+
     static func userSymbol(_ delivery: LiveDelivery) -> String {
         switch delivery.state {
         case "paused": "pause.circle"
@@ -145,6 +164,14 @@ struct UserEchoLabel: View {
             .font(.system(size: AeroricType.caption))
             .fixedSize()
             .accessibilityIdentifier("session.live.echo.\(delivery.state)")
+        } else if let delivery, let landed = DeliveryText.landed(delivery) {
+            Label(landed, systemImage: "checkmark.circle")
+                .font(.system(size: AeroricType.caption))
+                .foregroundStyle(AeroricColor.textTertiary)
+                .lineLimit(1)
+                .fixedSize()
+                .help(DeliveryText.evidence(delivery).map { "依据：\($0)" } ?? "")
+                .accessibilityIdentifier("session.live.echo.landed")
         } else {
             LiveSteerLabel(steer: steer)
         }

@@ -36,6 +36,9 @@ public struct LiveDelegationCard: Equatable, Sendable {
     /// A1 (2026-11-16): the delivery carrying the result to the parent, as
     /// the queue last reported it.
     public var returnDelivery: LiveDelegationReturn?
+    /// M2 (2026-12-04): memory items the child was handed or found, as of
+    /// its last settle (`memory.usesOf` lists them).
+    public var memoryUses: Int = 0
 
     public init(delegationId: String, parentTaskId: String = "", childTaskId: String? = nil, origin: String = "user",
                 roleName: String? = nil, harnessLabel: String = "", agent: String = "", model: String? = nil,
@@ -296,6 +299,7 @@ extension LiveDelegationCard {
             probes: (f["probes"]?.arrayValue ?? []).compactMap(LiveDelegationProbe.decode),
             returnDelivery: LiveDelegationReturn.decode(f["returnDelivery"]))
         card.artifacts = (f["artifacts"]?.arrayValue ?? []).compactMap(LiveArtifactRef.decode)
+        card.memoryUses = int("memoryUses")
         return card
     }
 }

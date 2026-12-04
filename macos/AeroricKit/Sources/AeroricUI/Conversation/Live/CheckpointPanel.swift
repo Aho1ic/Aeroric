@@ -27,6 +27,9 @@ public struct CheckpointPanel: View {
     let stale: [LiveStaleConclusion]
     /// B6: what the task delivered; nil while it is read.
     let artifacts: ArtifactStore?
+    /// M2: the memory the task was handed or found; nil while it is read.
+    let memoryUses: MemoryUsesStore?
+    let onOpenMemory: (LiveMemoryItem) -> Void
     @State private var constraint = ""
 
     public init(checkpoint: LiveCheckpoint?, errorText: String?, isBranch: Bool,
@@ -38,7 +41,10 @@ public struct CheckpointPanel: View {
                 delegation: DelegationPanelModel? = nil,
                 onDelegation: @escaping (DelegationPanelAction) -> Void = { _ in },
                 board: BoardPanelModel? = nil, onBoard: @escaping (BoardPanelAction) -> Void = { _ in },
-                stale: [LiveStaleConclusion] = [], artifacts: ArtifactStore? = nil) {
+                stale: [LiveStaleConclusion] = [], artifacts: ArtifactStore? = nil,
+                memoryUses: MemoryUsesStore? = nil, onOpenMemory: @escaping (LiveMemoryItem) -> Void = { _ in }) {
+        self.memoryUses = memoryUses
+        self.onOpenMemory = onOpenMemory
         self.stale = stale
         self.artifacts = artifacts
         self.board = board
@@ -117,6 +123,9 @@ public struct CheckpointPanel: View {
                 }
                 if let artifacts {
                     ArtifactPanelSection(store: artifacts)
+                }
+                if let memoryUses {
+                    MemoryUsesSection(store: memoryUses, onOpen: onOpenMemory)
                 }
                 if let board, !board.board.entries.isEmpty || delegation?.delegations.isEmpty == false || board.shared {
                     BoardPanelSection(model: board, onAction: onBoard)

@@ -127,6 +127,34 @@ pub(super) fn install(set: &mut ServiceSet, live: &Arc<Live>) {
     set.register(wire::DISCARD_METHOD, blocking(live, delivery_discard));
     set.register(wire::RESEND_METHOD, blocking(live, delivery_resend));
     set.register(wire::ATTENTION_METHOD, blocking(live, delivery_attention));
+    set.register(wire::GET_METHOD, blocking(live, delivery_get));
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GetParams {
+    task_id: String,
+    id: String,
+}
+
+/// M3 (2026-12-04): `delivery.get {taskId, id}`: one item as it stands —
+/// the phone follows the message it sent. An id of another task is not
+/// found.
+fn delivery_get(live: &Live, request: &Request) -> Frame {
+    let p: GetParams = match params(request) {
+        Ok(p) => p,
+        Err(frame) => return *frame,
+    };
+    match live.executor.deliveries().get(&p.id) {
+        Some(delivery) if delivery.task_id == p.task_id => {
+            ok(request, json!({ "delivery": delivery }))
+        }
+        _ => failure(
+            request.id.clone(),
+            ErrorCode::NotFound,
+            &format!("没有这条消息：{}", p.id),
+        ),
+    }
 }
 
 /// `delivery.list {taskId}`: this session's queue, oldest first.

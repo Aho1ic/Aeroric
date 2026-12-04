@@ -29,7 +29,7 @@ use crate::sessions::live::{
     ANSWER_ENDED_WITH_CONNECTION, ANSWER_ENDED_WITH_TURN,
 };
 use crate::tasks::{ProtocolFamily, TaskStatus};
-use aeroric_protocol::delivery::ReceiptOutcome;
+use aeroric_protocol::delivery::{DeliveredTurn, ReceiptOutcome};
 
 /// What a session starts from: a launch (no thread yet) or a resume.
 #[derive(Clone, Debug, Default)]
@@ -445,6 +445,30 @@ impl Actor {
                 id: id.clone(),
                 outcome,
                 reason,
+                turn: None,
+            });
+        }
+    }
+
+    /// M3: delivered, into the turn running now (`steered`: it joined that
+    /// turn rather than starting it). No turn known, none said.
+    fn delivered(&self, id: &Option<String>, steered: bool) {
+        if let Some(id) = id {
+            let turn = self
+                .state
+                .lock()
+                .active_turn
+                .clone()
+                .map(|turn_id| DeliveredTurn {
+                    turn_id,
+                    steered,
+                    number: None,
+                });
+            self.push(SessionUpdateKind::DeliveryReceipt {
+                id: id.clone(),
+                outcome: ReceiptOutcome::Delivered,
+                reason: None,
+                turn,
             });
         }
     }
@@ -680,6 +704,7 @@ impl Actor {
             (state.active_turn.clone(), Value::Object(params))
         };
         // A message during a running turn steers it instead of queueing a new one.
+        let steered = active.is_some();
         let result = match active {
             Some(turn) => {
                 client
@@ -702,7 +727,7 @@ impl Actor {
                 // CU 2026-11-03 (C13): the queue pumps on this receipt, so the
                 // turn must already count as running, or the next message
                 // went straight into this turn.
-                self.receipt(&receipt, ReceiptOutcome::Delivered, None);
+                self.delivered(&receipt, steered);
             }
             // R1-4: the process went away before answering — it may or may
             // not have taken the message, so no receipt; the queue calls it

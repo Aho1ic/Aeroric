@@ -58,6 +58,49 @@ final class CompanionTaskActionTests: XCTestCase {
         XCTAssertTrue(store.taskActions.isEmpty)
     }
 
+    /// M3 (2026-12-04): the receipt follows the Mac's delivery queue —
+    /// queued, then delivered into which turn — and stops reading once the
+    /// message is settled; an unknown one is never sent again.
+    @MainActor
+    func testAMessagesReceiptFollowsItIntoItsTurn() throws {
+        let store = CompanionStore()
+        var reads: [CompanionRead] = []
+        store.onRead = { reads.append($0) }
+        store.handleReconnect(newEpoch: "e1", latestHostSeq: 0, mode: .directLAN, snapshotTasks: [task], snapshotApprovals: [])
+        try store.sendMessage(taskId: "t1", text: "顺便改 README")
+        let message = try XCTUnwrap(store.outbox.last)
+        store.applyCommandReply(commandId: message.commandId,
+                                resultJSON: #"{"sent":true,"accepted":true,"deliveryId":"dv-7"}"#)
+        let follow = CompanionRead.delivery(projectId: "p1", taskId: "t1", id: "dv-7")
+        XCTAssertEqual(reads, [follow])
+        XCTAssertEqual(follow.method, "delivery.get")
+        XCTAssertEqual(follow.params["id"] as? String, "dv-7")
+        XCTAssertEqual(store.taskActions["t1"]?.note, "Mac 收下了这条消息", "until the Mac says more")
+
+        store.applyRead(follow, answer: #"{"delivery":{"id":"dv-7","state":"waiting"}}"#)
+        XCTAssertEqual(store.taskActions["t1"]?.note, "已排队：这一轮结束后发给 Agent")
+        reads = []
+        store.handleReconnect(newEpoch: "e1", latestHostSeq: 0, mode: .directLAN, snapshotTasks: [task], snapshotApprovals: [])
+        XCTAssertEqual(reads, [follow], "the Mac said something moved: read it again")
+
+        store.applyRead(follow, answer: #"{"delivery":{"id":"dv-7","state":"delivered","evidence":"protocol","turn":{"turnId":"u3","steered":true,"number":3}}}"#)
+        XCTAssertEqual(store.taskActions["t1"]?.note, "已送达 · 插进了第 3 轮")
+        reads = []
+        store.handleReconnect(newEpoch: "e1", latestHostSeq: 0, mode: .directLAN, snapshotTasks: [task], snapshotApprovals: [])
+        XCTAssertEqual(reads, [], "settled: nothing more to read")
+
+        XCTAssertEqual(CompanionDelivery(state: "delivered", steered: false, turnNumber: 4).note, "已送达 · 开了第 4 轮")
+        XCTAssertEqual(CompanionDelivery(state: "delivered").note, "已送达")
+        XCTAssertEqual(CompanionDelivery(state: "unknown").note, "状态不明，去 Mac 上看")
+        XCTAssertTrue(CompanionDelivery(state: "unknown").settled, "never sent again on its own")
+        XCTAssertEqual(CompanionDelivery(state: "failed", reason: "会话打不开").note, "没送达：会话打不开")
+
+        // An answer for an older message does not overwrite the newer one.
+        try store.sendMessage(taskId: "t1", text: "再一条")
+        store.applyRead(follow, answer: #"{"delivery":{"id":"dv-7","state":"failed"}}"#)
+        XCTAssertEqual(store.taskActions["t1"]?.note, "正在发给 Mac…")
+    }
+
     @MainActor
     func testTheMacTakesTheMessageAndSaysWhyItCouldNotStop() async throws {
         let store = CompanionStore()

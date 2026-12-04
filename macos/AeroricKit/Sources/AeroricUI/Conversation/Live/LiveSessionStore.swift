@@ -63,6 +63,12 @@ public protocol LiveSessionActions {
     func ackDelegationProbes(taskID: String, delegationID: String) async throws
     /// B4′: settle one of the task's criteria by hand (`passed` / `failed`).
     func setObligation(taskID: String, id: String, state: String) async throws
+    /// M1: one version of a task's deliverable written out whole on this Mac.
+    func exportArtifact(taskID: String, artifactID: String, version: Int?) async throws -> LiveArtifactExport
+    /// M2 (2026-12-04): what a task was handed or found from memory, and
+    /// showing one item on the memory page.
+    func memoryUses(taskID: String) async throws -> [LiveMemoryUse]
+    func openMemory(_ item: LiveMemoryItem)
     /// CU F2: this task's delegations, to put back cards still waiting on the user.
     func delegationCards(taskID: String) async throws -> [LiveDelegationCard]
     /// R1-2: this session's delivery queue, and acting on one item
@@ -100,6 +106,14 @@ public protocol LiveSessionActions {
 }
 
 extension LiveSessionActions {
+    public func memoryUses(taskID: String) async throws -> [LiveMemoryUse] {
+        throw LiveSessionError.unsupported("这个宿主不支持记忆")
+    }
+    public func openMemory(_ item: LiveMemoryItem) {}
+    public func exportArtifact(taskID: String, artifactID: String, version: Int?) async throws
+        -> LiveArtifactExport {
+        throw LiveSessionError.unsupported("这个宿主不支持打开交付物")
+    }
     public func startRerun(taskID: String, turnID: String, message: String, original: String?, brief: Bool,
                            choices: [LiveRerunChoice]) async throws -> LiveRerunStarted {
         throw LiveSessionError.unsupported("这个宿主不支持换模型重跑")
@@ -277,6 +291,8 @@ public final class LiveSessionStore {
     public private(set) var connectionProblem: String?
     @ObservationIgnored private var pollFailures = 0
     public var errorText: String?
+    /// M1: a deliverable shown with Quick Look.
+    public var previewURL: URL?
     /// B4-1: why the history could not be read; shown with 重试 instead of
     /// an empty page. Cleared by the next successful read.
     public private(set) var historyError: String?
@@ -837,6 +853,34 @@ public final class LiveSessionStore {
     /// delegations again has the host recompute the card (and drop the
     /// "还没有自动核对" probe once all pass), and the fresh card replaces
     /// the shown one at once.
+    /// M1 (2026-12-04): a deliverable named on a delegation card, opened
+    /// whole with Quick Look (`previewURL`).
+    /// M2: what the card's child was handed or found from memory.
+    public func memoryUses(_ card: LiveDelegationCard) async -> [LiveMemoryUse] {
+        guard let child = card.childTaskId else { return [] }
+        do {
+            return try await actions.memoryUses(taskID: child)
+        } catch {
+            errorText = "读取用到的记忆失败：\(error)"
+            return []
+        }
+    }
+
+    public func openMemory(_ item: LiveMemoryItem) {
+        actions.openMemory(item)
+    }
+
+    public func openDeliverable(_ card: LiveDelegationCard, _ ref: LiveArtifactRef) async {
+        guard let child = card.childTaskId else { return }
+        do {
+            let export = try await actions.exportArtifact(taskID: child, artifactID: ref.artifactId,
+                                                          version: ref.version)
+            previewURL = URL(fileURLWithPath: export.path)
+        } catch {
+            errorText = "打不开 \(ref.name)：\(error)"
+        }
+    }
+
     public func settleDelegationAcceptance(_ card: LiveDelegationCard, id: String, state: String) async {
         guard let child = card.childTaskId else { return }
         do {

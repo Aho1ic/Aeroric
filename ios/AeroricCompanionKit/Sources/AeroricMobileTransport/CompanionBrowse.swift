@@ -13,6 +13,8 @@ public enum CompanionRead: Equatable, Sendable {
     case diff(projectId: String, path: String, staged: Bool, taskId: String? = nil)
     /// `project.readFile`.
     case file(projectId: String, path: String)
+    /// M3 (2026-12-04): `delivery.get` — where a message the task page sent is now.
+    case delivery(projectId: String, taskId: String, id: String)
 
     public var method: String {
         switch self {
@@ -20,6 +22,7 @@ public enum CompanionRead: Equatable, Sendable {
         case .changes: "git.changes"
         case .diff: "git.diff"
         case .file: "project.readFile"
+        case .delivery: "delivery.get"
         }
     }
 
@@ -39,6 +42,8 @@ public enum CompanionRead: Equatable, Sendable {
             return params
         case let .file(projectId, path):
             return ["projectId": projectId, "path": path]
+        case let .delivery(_, taskId, id):
+            return ["taskId": taskId, "id": id]
         }
     }
 }

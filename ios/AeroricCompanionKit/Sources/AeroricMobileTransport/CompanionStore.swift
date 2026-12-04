@@ -65,16 +65,78 @@ public struct CompanionTaskAction: Equatable, Sendable {
     public var commandId: String
     public var kind: Kind
     public var state: State
+    /// M3 (2026-12-04): the Mac's delivery id for a message, and where that
+    /// message is now (`delivery.get`, read again when the Mac says it moved).
+    public var deliveryId: String?
+    public var delivery: CompanionDelivery?
 
     public var note: String {
         switch (kind, state) {
         case (.message, .sending): "正在发给 Mac…"
-        case (.message, .done): "Mac 收下了这条消息"
+        case (.message, .done): delivery?.note ?? "Mac 收下了这条消息"
         case (.stop, .sending): "正在请 Mac 停止…"
         // 1124e: the Mac answers once the stop is sent, before the turn ends.
         case (.stop, .done): "Mac 收到了停止；状态变成“已中断”才算停下"
         case let (.message, .failed(why)): "消息没送出：\(why)"
         case let (.stop, .failed(why)): "没能停止：\(why)"
+        }
+    }
+}
+
+/// M3 (2026-12-04): a message the phone sent, as the Mac's delivery queue
+/// has it. The words match the Mac's own (`DeliveryText.landedLine`).
+public struct CompanionDelivery: Equatable, Sendable {
+    /// `waiting` `sending` `accepted` `delivered` `failed` `unknown` `paused` `withdrawn`.
+    public var state: String
+    public var reason: String?
+    /// The turn it went into, once delivered and known.
+    public var turnId: String?
+    public var steered: Bool?
+    public var turnNumber: Int?
+
+    public init(state: String, reason: String? = nil, turnId: String? = nil, steered: Bool? = nil,
+                turnNumber: Int? = nil) {
+        self.state = state
+        self.reason = reason
+        self.turnId = turnId
+        self.steered = steered
+        self.turnNumber = turnNumber
+    }
+
+    /// From `delivery.get`'s answer (`{delivery: {...}}`).
+    public static func decode(_ json: String) -> CompanionDelivery? {
+        guard let object = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
+              let delivery = object["delivery"] as? [String: Any],
+              let state = delivery["state"] as? String else { return nil }
+        let turn = delivery["turn"] as? [String: Any]
+        return CompanionDelivery(state: state, reason: delivery["reason"] as? String,
+                                 turnId: turn?["turnId"] as? String, steered: turn?["steered"] as? Bool,
+                                 turnNumber: (turn?["number"] as? NSNumber)?.intValue)
+    }
+
+    /// Nothing more will happen to it on its own (Q-S4: an unknown one is
+    /// never sent again by itself).
+    public var settled: Bool {
+        ["delivered", "failed", "unknown", "withdrawn"].contains(state)
+    }
+
+    public var note: String {
+        switch state {
+        case "waiting": "已排队：这一轮结束后发给 Agent"
+        case "sending", "accepted": "已发给 Agent，等它确认收到"
+        case "delivered":
+            switch (steered, turnNumber) {
+            case let (true?, n?): "已送达 · 插进了第 \(n) 轮"
+            case (true?, nil): "已送达 · 插进了正在跑的那一轮"
+            case let (false?, n?): "已送达 · 开了第 \(n) 轮"
+            case (false?, nil): "已送达 · 开了新一轮"
+            case (nil, _): "已送达"
+            }
+        case "failed": "没送达：\(reason ?? "Agent 没有收下")"
+        case "unknown": "状态不明，去 Mac 上看"
+        case "paused": "没发出（\(reason ?? "停止了")），去 Mac 上继续或撤回"
+        case "withdrawn": "已撤回"
+        default: "Mac 收下了这条消息"
         }
     }
 }
@@ -594,6 +656,18 @@ public final class CompanionStore {
         lastPushKind = nil
         refreshTranscriptAfterSnapshot()
         refreshBrowse()
+        refreshDeliveries()
+    }
+
+    /// M3: the Mac said something moved: read again each message still on
+    /// its way (one read per message; a settled one is left as it is).
+    private func refreshDeliveries() {
+        for action in taskActions.values {
+            guard action.kind == .message, action.state == .done, let id = action.deliveryId,
+                  action.delivery?.settled != true else { continue }
+            let projectId = tasks.first(where: { $0.id == action.taskId })?.projectId ?? ""
+            onRead?(.delivery(projectId: projectId, taskId: action.taskId, id: id))
+        }
     }
 
     // MARK: - The open task's session (D4, 2026-11-23)
@@ -819,10 +893,18 @@ public final class CompanionStore {
 
     /// The Mac answered `commandId`. A refusal for being based on an earlier
     /// host start means our view is old: resync before deciding again.
-    public func applyCommandReply(commandId: String, failure: String? = nil) {
+    public func applyCommandReply(commandId: String, failure: String? = nil, resultJSON: String? = nil) {
         guard let index = outbox.firstIndex(where: { $0.commandId == commandId }) else { return }
-        outbox.remove(at: index)
+        let command = outbox.remove(at: index)
         settleTaskAction(commandId, failure.map { .failed($0) } ?? .done)
+        // M3: a message the Mac queued: follow it.
+        if failure == nil, command.method == "task.input", let resultJSON,
+           let object = (try? JSONSerialization.jsonObject(with: Data(resultJSON.utf8))) as? [String: Any],
+           let deliveryId = object["deliveryId"] as? String,
+           let taskId = command.params["taskId"], taskActions[taskId]?.commandId == commandId {
+            taskActions[taskId]?.deliveryId = deliveryId
+            onRead?(.delivery(projectId: command.params["projectId"] ?? "", taskId: taskId, id: deliveryId))
+        }
         if let failure, failure.hasPrefix(staleHostEpochPrefix) || failure.hasPrefix(staleTaskGenerationPrefix) {
             resyncNeeded = true
         }
@@ -1069,6 +1151,12 @@ public final class CompanionStore {
     /// What the Mac answered for `read`; ignored unless the page still shows
     /// what it was read for.
     public func applyRead(_ read: CompanionRead, answer: String) {
+        if case let .delivery(_, taskId, id) = read {
+            if taskActions[taskId]?.deliveryId == id, let delivery = CompanionDelivery.decode(answer) {
+                taskActions[taskId]?.delivery = delivery
+            }
+            return
+        }
         if applyTaskRead(read, answer: answer) { return }
         guard var current = browse else { return }
         switch read {
@@ -1143,7 +1231,8 @@ public final class CompanionStore {
 
     private func projectOf(_ read: CompanionRead) -> String {
         switch read {
-        case let .files(projectId, _), let .changes(projectId, _), let .diff(projectId, _, _, _), let .file(projectId, _):
+        case let .files(projectId, _), let .changes(projectId, _), let .diff(projectId, _, _, _), let .file(projectId, _),
+             let .delivery(projectId, _, _):
             projectId
         }
     }

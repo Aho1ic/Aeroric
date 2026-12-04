@@ -26,7 +26,7 @@ use crate::sessions::live::{
     ANSWER_ENDED_WITH_CONNECTION, ANSWER_ENDED_WITH_TURN,
 };
 use crate::tasks::{ProtocolFamily, TaskStatus};
-use aeroric_protocol::delivery::ReceiptOutcome;
+use aeroric_protocol::delivery::{DeliveredTurn, ReceiptOutcome};
 
 /// What one `claude` process is started with.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -421,7 +421,8 @@ struct Actor {
     outstanding: u32,
     /// R1-2: queued messages written, waiting for Claude's echo
     /// (`--replay-user-messages`): `(delivery id, text)`.
-    echoes: VecDeque<(String, String)>,
+    /// Sent and not yet echoed: id, text, whether a turn was running (M3).
+    echoes: VecDeque<(String, String, bool)>,
     turns: u64,
     interrupted: bool,
     /// The login was refused mid-turn; the turn is being stopped and ends as this failure.
@@ -466,6 +467,30 @@ impl Actor {
                 id: id.clone(),
                 outcome,
                 reason,
+                turn: None,
+            });
+        }
+    }
+
+    /// M3: delivered, into the turn running now (`steered`: it joined that
+    /// turn rather than starting it). No turn known, none said.
+    fn delivered(&self, id: &Option<String>, steered: bool) {
+        if let Some(id) = id {
+            let turn = self
+                .state
+                .lock()
+                .active_turn
+                .clone()
+                .map(|turn_id| DeliveredTurn {
+                    turn_id,
+                    steered,
+                    number: None,
+                });
+            self.push(SessionUpdateKind::DeliveryReceipt {
+                id: id.clone(),
+                outcome: ReceiptOutcome::Delivered,
+                reason: None,
+                turn,
             });
         }
     }
@@ -663,7 +688,8 @@ impl Actor {
                 return self.fail(message);
             }
         };
-        if self.state.lock().active_turn.is_none() {
+        let steered = self.state.lock().active_turn.is_some();
+        if !steered {
             self.begin_turn();
         }
         // 1124e: a message after the stop is a new request. Claude may run it
@@ -676,7 +702,7 @@ impl Actor {
                 // Written is not read: Claude's echo is the proof.
                 self.receipt(&receipt, ReceiptOutcome::Accepted, None);
                 if let Some(id) = receipt {
-                    self.echoes.push_back((id, text));
+                    self.echoes.push_back((id, text, steered));
                 }
             }
             Err(error) => {
@@ -699,9 +725,9 @@ impl Actor {
                 .join("\n"),
             _ => return,
         };
-        if let Some(index) = self.echoes.iter().position(|(_, sent)| *sent == text) {
-            if let Some((id, _)) = self.echoes.remove(index) {
-                self.receipt(&Some(id), ReceiptOutcome::Delivered, None);
+        if let Some(index) = self.echoes.iter().position(|(_, sent, _)| *sent == text) {
+            if let Some((id, _, steered)) = self.echoes.remove(index) {
+                self.delivered(&Some(id), steered);
             }
         }
     }

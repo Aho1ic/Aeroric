@@ -29,7 +29,7 @@ use crate::sessions::live::{
     ANSWER_ENDED_WITH_CONNECTION, ANSWER_ENDED_WITH_TURN,
 };
 use crate::tasks::{ProtocolFamily, TaskStatus};
-use aeroric_protocol::delivery::ReceiptOutcome;
+use aeroric_protocol::delivery::{DeliveredTurn, ReceiptOutcome};
 
 /// What one omp process is started with (the host builds argv and environment).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -529,6 +529,30 @@ impl Actor {
                 id: id.clone(),
                 outcome,
                 reason,
+                turn: None,
+            });
+        }
+    }
+
+    /// M3: delivered, into the turn running now (`steered`: it joined that
+    /// turn rather than starting it). No turn known, none said.
+    fn delivered(&self, id: &Option<String>, steered: bool) {
+        if let Some(id) = id {
+            let turn = self
+                .state
+                .lock()
+                .active_turn
+                .clone()
+                .map(|turn_id| DeliveredTurn {
+                    turn_id,
+                    steered,
+                    number: None,
+                });
+            self.push(SessionUpdateKind::DeliveryReceipt {
+                id: id.clone(),
+                outcome: ReceiptOutcome::Delivered,
+                reason: None,
+                turn,
             });
         }
     }
@@ -838,7 +862,7 @@ impl Actor {
         if self.state.lock().active_turn.is_some() {
             // Q8: a message during a turn steers it (delivered after the running tool).
             match client.command("steer", json!({"message": text})).await {
-                Ok(_) => self.receipt(&receipt, ReceiptOutcome::Delivered, None),
+                Ok(_) => self.delivered(&receipt, true),
                 Err(error) => {
                     let message = format!("插话没有送达：{error}");
                     self.receipt(&receipt, ReceiptOutcome::Rejected, Some(message.clone()));
@@ -855,7 +879,7 @@ impl Actor {
             .await
         {
             Ok(data) => {
-                self.receipt(&receipt, ReceiptOutcome::Delivered, None);
+                self.delivered(&receipt, false);
                 // A prompt omp handled without the model (e.g. an omp slash
                 // command) has no `prompt_result`.
                 if data.get("agentInvoked").and_then(Value::as_bool) == Some(false) {

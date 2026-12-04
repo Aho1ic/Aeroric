@@ -592,6 +592,23 @@ public final class MemoryStore {
         self.scope = scope
         self.tab = tab
     }
+
+    /// M2 (2026-12-04): the item 这次用到的记忆 points at; the page opens,
+    /// marks and scrolls to it once it is loaded.
+    public var focusID: String?
+
+    /// M2: open the page where `item` is listed, with no search in the way.
+    public func show(item: LiveMemoryItem) {
+        let next = MemoryTab.allCases.first { $0.kind == item.kind } ?? (item.projectId == nil ? .about : .context)
+        // The page reloads on a new scope or tab; on the same one, here (the
+        // search may have hidden the item).
+        let same = scope == item.projectId && tab == next
+        scope = item.projectId
+        tab = next
+        query = ""
+        focusID = item.id
+        if same { Task { await reload() } }
+    }
 }
 
 /// B5-1: the words and helpers shared by the memory page and `/记住`.

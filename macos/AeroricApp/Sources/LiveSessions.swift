@@ -6,6 +6,7 @@ import AeroricUI
 extension SessionsClient: ChangesActions {}
 /// B6: so does the 交付物 section.
 extension SessionsClient: ArtifactActions {}
+extension SessionsClient: MemoryUseActions {}
 import AppKit
 import Foundation
 import UserNotifications
@@ -223,6 +224,10 @@ struct HostLiveSessionActions: LiveSessionActions {
         try await client().setObligation(taskId: taskID, id: id, state: state)
     }
 
+    func exportArtifact(taskID: String, artifactID: String, version: Int?) async throws -> LiveArtifactExport {
+        try await client().exportArtifact(taskId: taskID, artifactId: artifactID, version: version)
+    }
+
     func delegationCards(taskID: String) async throws -> [LiveDelegationCard] {
         try await client().delegations(taskId: taskID).cards
     }
@@ -245,6 +250,14 @@ struct HostLiveSessionActions: LiveSessionActions {
 
     func openTask(_ taskID: String) {
         services.requestedSelection = SessionNavigation.task(taskID)
+    }
+
+    func memoryUses(taskID: String) async throws -> [LiveMemoryUse] {
+        try await client().memoryUses(taskId: taskID)
+    }
+
+    func openMemory(_ item: LiveMemoryItem) {
+        services.openMemory(item: item)
     }
 }
 

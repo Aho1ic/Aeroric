@@ -28,6 +28,8 @@ public struct MemoryPage: View {
     @State private var sourceOf: MemoryEvidenceRef?
     /// C3: the run whose 每条去向 is open.
     @State private var outcomesOf: String?
+    /// M2: the item opened from 这次用到的记忆, marked until the page moves on.
+    @State private var focused: String?
     /// B5-2: a session clue opens its session.
     let onOpenTask: (String) -> Void
 
@@ -42,6 +44,7 @@ public struct MemoryPage: View {
         VStack(alignment: .leading, spacing: AeroricSpace.l) {
             header
             tabs
+            ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: AeroricSpace.s) {
                     if let later = store.tab.later {
@@ -61,6 +64,8 @@ public struct MemoryPage: View {
             }
             .scrollIndicators(.never)
             .glassSurface(.floatingCard, in: AeroricRadius.shape(26))
+            .task(id: "\(store.focusID ?? "")|\(store.items.count)") { reveal(proxy) }
+            }
         }
         .padding(.horizontal, AeroricSpace.xl)
         .padding(.top, AeroricSpace.l)
@@ -68,6 +73,7 @@ public struct MemoryPage: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AeroricColor.canvas)
         .task(id: "\(store.scope ?? "")|\(store.tab.rawValue)") { await store.reload() }
+        .onChange(of: store.tab) { _, _ in if store.focusID == nil { focused = nil } }
         .sheet(item: $editing) { item in editSheet(item) }
         .sheet(item: $editingSkill) { proposal in
             SkillEditSheet(proposal: proposal, onSave: { edit in
@@ -943,7 +949,23 @@ public struct MemoryPage: View {
         .frame(minHeight: 34)
         .background(RoundedRectangle(cornerRadius: 17, style: .continuous)
             .fill(pending ? AeroricColor.warning.opacity(0.1) : AeroricColor.layer2))
+        .overlay(RoundedRectangle(cornerRadius: 17, style: .continuous)
+            .strokeBorder(AeroricColor.accent, lineWidth: focused == item.id ? 1.5 : 0))
+        .id(item.id)
         .accessibilityIdentifier("memory.row.\(item.id)")
+    }
+
+    /// M2: once the asked-for item is loaded, open it, show the history if
+    /// it is archived or replaced, and scroll to it.
+    private func reveal(_ proxy: ScrollViewProxy) {
+        guard let id = store.focusID, let item = store.items.first(where: { $0.id == id }) else { return }
+        store.focusID = nil
+        focused = id
+        if item.state == "archived" || item.state == "superseded" { showHistory = true }
+        if MemoryText.isLong(item.text) { expanded.insert(id) }
+        Task { @MainActor in
+            withAnimation { proxy.scrollTo(id, anchor: .center) }
+        }
     }
 
     private func toggle(_ item: LiveMemoryItem) {

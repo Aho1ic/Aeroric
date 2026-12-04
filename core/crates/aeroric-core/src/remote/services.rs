@@ -55,6 +55,11 @@ pub trait RemoteHostHandle: Send + Sync {
     async fn task_interrupt(&self, _project_id: &str, _task_id: &str) -> Result<Value, String> {
         Err("this host cannot interrupt a task".to_string())
     }
+    /// `delivery.get` (M3, 2026-12-04): one message a phone sent with
+    /// `task.input`, as the delivery queue has it now (`{delivery}`).
+    async fn delivery_get(&self, _task_id: &str, _id: &str) -> Result<Value, String> {
+        Err("this host cannot follow a message".to_string())
+    }
     /// `task.complete`（按会话族复用桌面完成内核）。
     async fn task_complete(&self, project_id: &str, task_id: &str) -> Result<Value, String>;
     /// `task.create`/`task.resume` 的原生执行器（刀二：直连 core TaskService

@@ -14,6 +14,8 @@ pub const LIST_METHOD: &str = "artifacts.list";
 pub const VERSIONS_METHOD: &str = "artifacts.versions";
 pub const READ_METHOD: &str = "artifacts.read";
 pub const EXCLUDE_METHOD: &str = "artifacts.exclude";
+/// M1 (2026-12-04): write one version out whole and return its path.
+pub const EXPORT_METHOD: &str = "artifacts.export";
 /// B6 step 2: the context MCP's `artifact_list` / `artifact_read`.
 pub const CONTEXT_LIST_METHOD: &str = "context.artifactList";
 pub const CONTEXT_READ_METHOD: &str = "context.artifactRead";
@@ -105,6 +107,17 @@ pub fn parse_ref(text: &str) -> (String, Option<u32>) {
         },
         None => (text.to_string(), None),
     }
+}
+
+/// M1 (2026-12-04): `artifacts.export`'s answer: one version, whole, as a
+/// file on this Mac.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactExport {
+    pub artifact_id: String,
+    pub version: u32,
+    pub path: String,
+    pub size: u64,
 }
 
 /// One check that saw this version.

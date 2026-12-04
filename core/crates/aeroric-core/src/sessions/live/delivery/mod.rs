@@ -20,7 +20,7 @@ use std::path::Path;
 use std::sync::{Arc, Weak};
 
 use aeroric_protocol::delivery::{
-    Delivery, DeliveryKind, DeliveryMode, DeliveryState, ReceiptOutcome,
+    DeliveredTurn, Delivery, DeliveryKind, DeliveryMode, DeliveryState, ReceiptOutcome,
 };
 use aeroric_protocol::session_live::{SessionUpdate, SessionUpdateKind};
 use parking_lot::Mutex;
@@ -78,8 +78,13 @@ pub struct Deliveries {
     send_timeout: Mutex<std::time::Duration>,
     /// A1: who follows the items (the delegation result cards).
     watcher: Mutex<Option<Watcher>>,
+    /// M3: how many turns of a task have ended (the 进度 page's count).
+    turns_ended: Mutex<Option<TurnCount>>,
     me: Mutex<Weak<Self>>,
 }
+
+/// M3: a task's ended turns, as the checkpoint counts them.
+pub type TurnCount = Arc<dyn Fn(&str) -> u64 + Send + Sync>;
 
 /// Default for [`Deliveries::set_send_timeout`].
 pub const SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
@@ -96,6 +101,7 @@ impl Deliveries {
             died_in_hand: Mutex::default(),
             send_timeout: Mutex::new(SEND_TIMEOUT),
             watcher: Mutex::new(None),
+            turns_ended: Mutex::new(None),
             me: Mutex::new(Weak::new()),
         });
         *this.me.lock() = Arc::downgrade(&this);
@@ -108,6 +114,11 @@ impl Deliveries {
 
     pub fn set_registry(&self, registry: Arc<DriverRegistry>) {
         *self.registry.lock() = Some(registry);
+    }
+
+    /// M3: number a delivered message's turn with `count` (turns ended + 1).
+    pub fn set_turn_count(&self, count: TurnCount) {
+        *self.turns_ended.lock() = Some(count);
     }
 
     /// A1: call `watcher` with every change to an item, outside the
@@ -233,6 +244,7 @@ impl Deliveries {
             source_ref: source_ref.map(str::to_string),
             created_ms: now,
             updated_ms: now,
+            turn: None,
         };
         let mut changed = Vec::new();
         {
@@ -342,12 +354,35 @@ impl Deliveries {
 
     /// Apply `event` to `id` and publish; `None` when it does not apply.
     fn change(&self, id: &str, event: Event<'_>) -> Option<Delivery> {
+        self.change_into(id, event, None)
+    }
+
+    /// [`Self::change`]; M3: when it is delivered with the turn it went
+    /// into, that turn is kept on it, numbered.
+    fn change_into(
+        &self,
+        id: &str,
+        event: Event<'_>,
+        turn: Option<DeliveredTurn>,
+    ) -> Option<Delivery> {
+        // Outside the store's lock: the count reads the checkpoint.
+        let turn = turn.map(|mut turn| {
+            let task = self.store.lock().items.get(id).map(|d| d.task_id.clone());
+            let count = self.turns_ended.lock().clone();
+            if let (Some(task), Some(count)) = (task, count) {
+                turn.number = Some(count(&task) + 1);
+            }
+            turn
+        });
         let (item, withdrawn) = {
             let mut store = self.store.lock();
             let mut item = store.items.get(id).cloned()?;
             let now = now_ms();
             if !step(&mut item, event, now) {
                 return None;
+            }
+            if item.state == DeliveryState::Delivered && item.turn.is_none() {
+                item.turn = turn;
             }
             store.save(&item);
             // E5-4: the same content just proved delivered (an answer that
@@ -510,13 +545,18 @@ impl Deliveries {
                 id,
                 outcome,
                 reason,
+                turn,
             } => {
-                self.change(id, Event::Receipt(*outcome, reason.as_deref()));
+                self.change_into(
+                    id,
+                    Event::Receipt(*outcome, reason.as_deref()),
+                    turn.clone(),
+                );
                 if *outcome != ReceiptOutcome::Accepted {
                     self.pump(task);
                 }
             }
-            SessionUpdateKind::TurnStarted { .. } => {
+            SessionUpdateKind::TurnStarted { turn_id } => {
                 let waiting: Vec<String> = {
                     let no_receipt = self.no_receipt.lock();
                     self.store
@@ -530,7 +570,13 @@ impl Deliveries {
                         .collect()
                 };
                 for id in waiting {
-                    self.change(&id, Event::TurnStarted);
+                    // M3: it started this turn.
+                    let turn = DeliveredTurn {
+                        turn_id: turn_id.clone(),
+                        steered: false,
+                        number: None,
+                    };
+                    self.change_into(&id, Event::TurnStarted, Some(turn));
                     self.no_receipt.lock().remove(&id);
                 }
             }

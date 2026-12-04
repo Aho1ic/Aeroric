@@ -143,13 +143,20 @@ impl LiveStatusSink for TaskServiceSink {
             SessionUpdateKind::PermissionSendFailed { .. } => Some("permissionSendFailed"),
             SessionUpdateKind::TurnStarted { .. } => Some("turnStarted"),
             SessionUpdateKind::TurnEnded { .. } => Some("turnEnded"),
+            // M3: the user's own message moved on (a phone follows it).
+            SessionUpdateKind::Delivery { delivery }
+                if delivery.kind == aeroric_protocol::delivery::DeliveryKind::User =>
+            {
+                Some("delivery")
+            }
             _ => None,
         };
         if let Some(change) = change {
-            self.log.append(
-                "task-changed",
-                serde_json::json!({ "taskId": update.task_id, "change": change }),
-            );
+            let mut data = serde_json::json!({ "taskId": update.task_id, "change": change });
+            if let SessionUpdateKind::Delivery { delivery } = &update.kind {
+                data["deliveryId"] = serde_json::json!(delivery.id);
+            }
+            self.log.append("task-changed", data);
         }
         let SessionUpdateKind::TurnEnded {
             raw_status: Some(status),

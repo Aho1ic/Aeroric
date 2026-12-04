@@ -463,6 +463,18 @@ extension SessionsClient {
         return content
     }
 
+    /// M1: one version written out whole on this Mac (nil: the current one).
+    public func exportArtifact(taskId: String, artifactId: String, version: Int?) async throws
+        -> LiveArtifactExport {
+        var params: [String: JSONValue] = ["taskId": .string(taskId), "artifactId": .string(artifactId)]
+        if let version { params["version"] = .number(String(version)) }
+        let frame = try await connection.request("artifacts.export", params: .object(params))
+        guard let export = LiveArtifactExport.decode(frame.result) else {
+            throw SessionsClient.ArtifactReadError.unreadable
+        }
+        return export
+    }
+
     /// B6: the host answered without content.
     public enum ArtifactReadError: Error, CustomStringConvertible {
         case unreadable
@@ -788,6 +800,12 @@ extension SessionsClient {
     /// A memory method's reply. `timeout` for a call that runs a model on
     /// the host (目检 2026-11-15: 现在整理 said "宿主没有及时回应" at 30 s
     /// while the dream went on and finished).
+    /// M2 (2026-12-04): what one task was handed or found from memory.
+    public func memoryUses(taskId: String) async throws -> [LiveMemoryUse] {
+        let reply = try await memoryCall("memory.usesOf", ["taskId": .string(taskId)])
+        return (reply["uses"]?.arrayValue ?? []).compactMap(LiveMemoryUse.decode)
+    }
+
     public func memoryCall(_ method: String, _ params: [String: JSONValue],
                            timeout: Duration = .seconds(30)) async throws -> JSONValue {
         try await connection.request(method, params: .object(params), timeout: timeout).result

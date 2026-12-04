@@ -1491,6 +1491,12 @@ extension AppServices: WorkspaceStateProviding {
         requestedSelection = WorkspaceSection.memory.sidebarID
     }
 
+    /// M2 (2026-12-04): show the memory page at one item (这次用到的记忆).
+    func openMemory(item: LiveMemoryItem) {
+        memoryStore.show(item: item)
+        requestedSelection = WorkspaceSection.memory.sidebarID
+    }
+
     /// B5.5-1: show the Wiki on a project (项目 Wiki…).
     func openWiki(projectID: String) {
         wikiStore.show(scope: projectID)

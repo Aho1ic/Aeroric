@@ -415,3 +415,62 @@ fn a_folder_outside_git_says_versions_cannot_be_kept() {
     assert_eq!(unavailable(&dir), Some(NOT_GIT.to_string()));
     assert_eq!(unavailable(&repo()), None);
 }
+
+/// M1 (2026-12-04): a version written out whole, past what one read slice
+/// holds, binary bytes intact, under its own name; opening it again does
+/// not write it again, and another version gets its own file.
+#[test]
+fn a_version_is_exported_whole_once_under_its_own_name() {
+    let mut f = Fixture::new();
+    let big: Vec<u8> = (0..(READ_MAX as usize + 4096))
+        .map(|i| (i % 251) as u8)
+        .collect();
+    let first = big.clone();
+    f.turn("t1", move |dir: &Path| {
+        std::fs::write(dir.join("src/model.bin"), &first).unwrap()
+    });
+    f.turn("t2", write("src/model.bin", "small\n"));
+    let artifact = f.only();
+    let cache = data_dir().join("artifact-cache");
+
+    let one = f
+        .registry
+        .export("task-1", &artifact.id, Some(1), &cache)
+        .unwrap();
+    assert_eq!(one.version, 1);
+    assert_eq!(one.size, big.len() as u64);
+    assert!(one.path.ends_with("/model.bin"), "{}", one.path);
+    assert_eq!(std::fs::read(&one.path).unwrap(), big);
+
+    // Asked again: the same file, not written again.
+    let written = std::fs::metadata(&one.path).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let again = f
+        .registry
+        .export("task-1", &artifact.id, Some(1), &cache)
+        .unwrap();
+    assert_eq!(again.path, one.path);
+    assert_eq!(
+        std::fs::metadata(&again.path).unwrap().modified().unwrap(),
+        written
+    );
+
+    // The current version is the second, in a file of its own.
+    let now = f
+        .registry
+        .export("task-1", &artifact.id, None, &cache)
+        .unwrap();
+    assert_eq!(now.version, 2);
+    assert_ne!(now.path, one.path);
+    assert_eq!(std::fs::read_to_string(&now.path).unwrap(), "small\n");
+
+    // No such artifact or version: said, nothing written.
+    assert!(f
+        .registry
+        .export("task-1", "art-none", None, &cache)
+        .is_err());
+    assert!(f
+        .registry
+        .export("task-1", &artifact.id, Some(9), &cache)
+        .is_err());
+}

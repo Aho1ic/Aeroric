@@ -67,6 +67,25 @@ public struct LiveMemoryItem: Equatable, Sendable, Identifiable {
     public var proposer: String? { evidence.first?.harness.flatMap { $0 == "user" ? nil : $0 } }
 }
 
+/// M2 (2026-12-04): one item a task used (`memory.usesOf`), and every way
+/// it came: `injected` (开场带入), `attached` (附在消息前), `retrieved`
+/// (自己查到).
+public struct LiveMemoryUse: Equatable, Sendable, Identifiable {
+    public var item: LiveMemoryItem
+    public var kinds: [String]
+    public var id: String { item.id }
+
+    public init(item: LiveMemoryItem, kinds: [String]) {
+        self.item = item
+        self.kinds = kinds
+    }
+
+    public static func decode(_ value: JSONValue) -> LiveMemoryUse? {
+        guard let f = value.objectValue, let item = LiveMemoryItem.decode(f["item"]) else { return nil }
+        return LiveMemoryUse(item: item, kinds: (f["kinds"]?.arrayValue ?? []).compactMap(\.stringValue))
+    }
+}
+
 /// B5-3a: what an experience says beyond its title.
 public struct LiveExperienceDetail: Equatable, Sendable {
     public var problem: String

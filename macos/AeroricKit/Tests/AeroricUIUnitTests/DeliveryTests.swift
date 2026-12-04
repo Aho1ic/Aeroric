@@ -266,3 +266,30 @@ final class DeliveryTests: XCTestCase {
         XCTAssertEqual(SidebarPreferences.showImportedKey, "sidebar.showImported")
     }
 }
+
+/// M3 (2026-12-04): a delivered message says which turn it went into when it
+/// did not simply start its own — the same words as the phone's receipt.
+final class DeliveredTurnTests: XCTestCase {
+    func testASteerOrAQueuedMessageSaysWhichTurnItWentInto() {
+        let read = LiveDelivery.decode(.object([
+            "id": .string("dv-1"), "taskId": .string("t"), "kind": .string("user"), "mode": .string("now"),
+            "state": .string("delivered"), "evidence": .string("protocol"),
+            "turn": .object(["turnId": .string("u3"), "steered": .bool(true), "number": .number("3")]),
+        ]))
+        XCTAssertEqual(read?.turn, LiveDeliveredTurn(turnId: "u3", steered: true, number: 3))
+        XCTAssertEqual(read.flatMap(DeliveryText.landed), "已送达 · 插进了第 3 轮")
+        XCTAssertNil(LiveDelivery.decode(.object(["id": .string("dv-2"), "state": .string("waiting")]))?.turn)
+
+        var queued = LiveDelivery(id: "dv-3", kind: "user", mode: "afterTurn", state: "delivered")
+        XCTAssertNil(DeliveryText.landed(queued), "no turn known, nothing said")
+        queued.turn = LiveDeliveredTurn(turnId: "u4", steered: false, number: 4)
+        XCTAssertEqual(DeliveryText.landed(queued), "已送达 · 开了第 4 轮")
+        var plain = queued
+        plain.mode = "now"
+        XCTAssertNil(DeliveryText.landed(plain), "sent while idle: it started its own turn")
+        queued.state = "accepted"
+        XCTAssertNil(DeliveryText.landed(queued))
+        XCTAssertEqual(DeliveryText.landedLine(LiveDeliveredTurn(turnId: "x", steered: true)),
+                       "已送达 · 插进了正在跑的那一轮")
+    }
+}

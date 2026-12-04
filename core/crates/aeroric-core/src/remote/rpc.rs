@@ -41,6 +41,9 @@ pub const RPC_CAPABILITIES: &[&str] = &[
     // D4 (2026-11-23): `task.interrupt` stops a task's current turn, and
     // `task.input` reaches a structured session the way the app's does.
     "tasks.interrupt",
+    // M3 (2026-12-04): `delivery.get` follows a message `task.input` sent:
+    // queued, delivered, into which turn.
+    "delivery.follow",
 ];
 
 /// Every capability this host's code has, whatever this Mac turned on.
@@ -167,6 +170,11 @@ pub async fn dispatch(
                 .trim_end_matches(['\r', '\n'])
                 .to_string();
             handle.task_input(&task_id, &text).await
+        }
+        "delivery.get" => {
+            let task_id = str_param(&params, "taskId")?;
+            let id = str_param(&params, "id")?;
+            handle.delivery_get(&task_id, &id).await
         }
         "task.respond" => {
             let task_id = str_param(&params, "taskId")?;

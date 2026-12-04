@@ -182,6 +182,32 @@ public struct LiveArtifactContent: Equatable, Sendable {
     }
 }
 
+/// M1 (2026-12-04): one version written out whole on this Mac
+/// (`artifacts.export`), for Quick Look.
+public struct LiveArtifactExport: Equatable, Sendable {
+    public var artifactId: String
+    public var version: Int
+    public var path: String
+    public var size: UInt64
+
+    public init(artifactId: String, version: Int, path: String, size: UInt64) {
+        self.artifactId = artifactId
+        self.version = version
+        self.path = path
+        self.size = size
+    }
+
+    public static func decode(_ value: JSONValue) -> LiveArtifactExport? {
+        let f = value.fields
+        guard let path = f["path"]?.stringValue, !path.isEmpty else { return nil }
+        return LiveArtifactExport(
+            artifactId: f["artifactId"]?.stringValue ?? "",
+            version: f["version"]?.numberText.flatMap { Int($0) } ?? 0,
+            path: path,
+            size: f["size"]?.numberText.flatMap { UInt64($0) } ?? 0)
+    }
+}
+
 /// B6 step 2: one version of one deliverable, as a delegation result names it.
 public struct LiveArtifactRef: Equatable, Sendable {
     public var artifactId: String

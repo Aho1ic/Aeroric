@@ -686,6 +686,68 @@ fn uses_are_counted_once_per_task() {
     assert_eq!(stats(&again.id).retrieved, 1);
 }
 
+/// M2 (2026-12-04): 这次用到的记忆 — each item once, in the order first
+/// used, with every way it came; votes are not uses, another task's uses
+/// are not listed, and H4's attaching changes no counter.
+#[test]
+fn a_task_lists_the_memories_it_used() {
+    use aeroric_protocol::memory::MemoryUseKind as K;
+    let (memory, _) = rig();
+    memory.set_project_enabled("p1", true).unwrap();
+    let profile = memory
+        .remember(draft(None, MemoryKind::Profile, "回复用中文"), said("a"), 1)
+        .unwrap();
+    let fact = memory
+        .remember(
+            draft(Some("p1"), MemoryKind::Fact, "发布前先跑 lint"),
+            said("b"),
+            2,
+        )
+        .unwrap();
+    assert!(memory.uses_of("t1").unwrap().is_empty());
+    memory.profile_for_session(Some("p1"), Some("t1"));
+    memory.note_attached(std::slice::from_ref(&fact.id), "t1");
+    memory.note_attached(std::slice::from_ref(&fact.id), "t1");
+    memory
+        .recall_in_task("p1", "lint", None, Some("t1"))
+        .unwrap();
+    memory.feedback_in_task(&fact.id, true, "t1", 3).unwrap();
+    memory
+        .recall_in_task("p1", "lint", None, Some("t2"))
+        .unwrap();
+    let uses = memory.uses_of("t1").unwrap();
+    let listed: Vec<(&str, &[K])> = uses
+        .iter()
+        .map(|u| (u.item.id.as_str(), u.kinds.as_slice()))
+        .collect();
+    // The opening carried both (the fact is the project's); then H4 and recall.
+    assert_eq!(
+        listed,
+        vec![
+            (profile.id.as_str(), &[K::Injected][..]),
+            (
+                fact.id.as_str(),
+                &[K::Injected, K::Attached, K::Retrieved][..]
+            ),
+        ]
+    );
+    assert_eq!(memory.uses_of("t2").unwrap().len(), 1);
+    let stats = memory.item(&fact.id).unwrap().unwrap().stats;
+    assert_eq!(
+        (stats.injected, stats.retrieved),
+        (1, 2),
+        "attaching counts nothing"
+    );
+    memory.forget(&fact.id, 4).unwrap();
+    let left: Vec<String> = memory
+        .uses_of("t1")
+        .unwrap()
+        .into_iter()
+        .map(|u| u.item.id)
+        .collect();
+    assert_eq!(left, vec![profile.id]);
+}
+
 /// C3: an agent's 有用 / 不对 is one vote per item per task — ten votes in
 /// one session do not make an experience trusted.
 #[test]

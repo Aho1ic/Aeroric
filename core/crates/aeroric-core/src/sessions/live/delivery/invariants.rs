@@ -68,6 +68,7 @@ fn fresh() -> Delivery {
         source_ref: Some("delegation:p/dg-1".into()),
         created_ms: 1,
         updated_ms: 1,
+        turn: None,
     }
 }
 
@@ -381,6 +382,7 @@ fn content_proven_delivered_late_is_not_sent_again_from_the_queue() {
             id: first.id.clone(),
             outcome: ReceiptOutcome::Delivered,
             reason: None,
+            turn: None,
         },
     ));
     assert_eq!(
@@ -429,6 +431,7 @@ fn a_copy_already_handed_over_is_left_alone() {
             id: first.id.clone(),
             outcome: ReceiptOutcome::Delivered,
             reason: None,
+            turn: None,
         },
     ));
     assert_eq!(

@@ -53,6 +53,7 @@ final class LiveSessionContractTests: XCTestCase {
         XCTAssertEqual(delegation?.contract.budgetMinutes, 30)
         XCTAssertEqual(delegation?.acceptance, [LiveDelegationAcceptance(id: "a1", text: "给出可运行的示例", state: "open")])
         XCTAssertEqual(delegation?.tokens, 1200)
+        XCTAssertEqual(delegation?.memoryUses, 2)
         XCTAssertEqual(delegation?.sent, true)
         XCTAssertEqual(delegation?.returnDelivery,
                        LiveDelegationReturn(id: "dv-1", state: "delivered", evidence: "protocol"))

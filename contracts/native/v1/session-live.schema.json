@@ -1188,6 +1188,9 @@
                     "harnessLabel": {
                       "type": "string"
                     },
+                    "memoryUses": {
+                      "type": "integer"
+                    },
                     "model": {
                       "type": "string"
                     },
@@ -1373,6 +1376,24 @@
                     "text": {
                       "type": "string"
                     },
+                    "turn": {
+                      "properties": {
+                        "number": {
+                          "type": "integer"
+                        },
+                        "steered": {
+                          "type": "boolean"
+                        },
+                        "turnId": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "turnId",
+                        "steered"
+                      ],
+                      "type": "object"
+                    },
                     "updatedMs": {
                       "type": "integer"
                     }
@@ -1414,6 +1435,24 @@
                 },
                 "reason": {
                   "type": "string"
+                },
+                "turn": {
+                  "properties": {
+                    "number": {
+                      "type": "integer"
+                    },
+                    "steered": {
+                      "type": "boolean"
+                    },
+                    "turnId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "turnId",
+                    "steered"
+                  ],
+                  "type": "object"
                 },
                 "type": {
                   "const": "deliveryReceipt"

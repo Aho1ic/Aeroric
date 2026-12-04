@@ -32,8 +32,8 @@ mod withdraw_tests;
 use std::path::PathBuf;
 
 use aeroric_protocol::memory::{
-    Assertion, Evidence, MemoryDraft, MemoryItem, MemoryState, Withdrawal, MAX_EXCERPT_CHARS,
-    MAX_TEXT_CHARS, RECALL_LIMIT,
+    Assertion, Evidence, MemoryDraft, MemoryItem, MemoryState, MemoryUse, MemoryUseKind,
+    Withdrawal, MAX_EXCERPT_CHARS, MAX_TEXT_CHARS, RECALL_LIMIT,
 };
 use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
@@ -562,6 +562,39 @@ impl Memory {
         let (text, ids) = self.render_profile(project_id)?;
         let _ = self.with(|store| store.bump(&ids, "injected", task_id));
         Some(text)
+    }
+
+    /// M2 (2026-12-04): H4 put these items' text in front of a message in
+    /// `task_id`. Recorded as `attached`, once per task; the counters stay
+    /// as they are (the agent did not ask, and the opening's `injected`
+    /// means the profile).
+    pub fn note_attached(&self, ids: &[String], task_id: &str) {
+        let _ = self.with(|store| {
+            for id in ids {
+                store.first_use(id, task_id, MemoryUseKind::Attached.as_str())?;
+            }
+            Ok(())
+        });
+    }
+
+    /// M2: what `task_id` was handed or found, in the order first used.
+    /// Items since forgotten are gone; archived ones are listed as they are.
+    pub fn uses_of(&self, task_id: &str) -> Result<Vec<MemoryUse>, MemoryError> {
+        self.with(|store| {
+            let mut out = Vec::new();
+            for (id, words) in store.uses_of(task_id)? {
+                let Some(item) = store.get(&id)? else {
+                    continue;
+                };
+                let mut kinds: Vec<MemoryUseKind> = words
+                    .iter()
+                    .filter_map(|w| MemoryUseKind::parse(w))
+                    .collect();
+                kinds.sort();
+                out.push(MemoryUse { item, kinds });
+            }
+            Ok(out)
+        })
     }
 
     /// E8 (2026-11-22): what a session started now would be handed, and
