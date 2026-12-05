@@ -1,3 +1,5 @@
+import AeroricProtocol
+import Foundation
 import XCTest
 
 @testable import AeroricUI
@@ -20,4 +22,48 @@ final class BrowserPanelTests: XCTestCase {
         XCTAssertEqual(BrowserText.commitClass("pay"), "付款")
         XCTAssertEqual(BrowserText.action("takeOver"), "你接管")
     }
+
+    /// 目检 1205a：浏览器没开时面板也要每秒刷新，Agent 一打开浏览器面板就跟上，不用切标签。
+    @MainActor
+    func testIdlePanelPicksUpTheBrowserWithinSeconds() async throws {
+        let fake = FakeBrowser(runningFromCall: 3)
+        let store = BrowserPanelStore(taskID: "t1", projectID: "p1", actions: fake)
+        store.start()
+        defer { store.stop() }
+        let deadline = Date().addingTimeInterval(5)
+        while store.workspace?.running != true, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertEqual(store.workspace?.running, true, "第 3 次读工作区时浏览器已开，5 秒内面板应该看到")
+        XCTAssertEqual(store.settings?.enabled, true)
+    }
+}
+
+/// 第 `runningFromCall` 次读工作区起报告浏览器在运行。
+private final class FakeBrowser: BrowserActions, @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls = 0
+    private let runningFromCall: Int
+
+    init(runningFromCall: Int) {
+        self.runningFromCall = runningFromCall
+    }
+
+    func browserView(taskId: String) async throws -> LiveBrowserView {
+        let n = lock.withLock { calls += 1; return calls }
+        return LiveBrowserView(workspace: LiveBrowserWorkspace(taskId: taskId, running: n >= runningFromCall))
+    }
+
+    func browserFrame(taskId: String, afterSeq: UInt64) async throws -> LiveBrowserFrame? { nil }
+    func browserTakeOver(taskId: String) async throws {}
+    func browserHandBack(taskId: String) async throws {}
+    func browserStop(taskId: String) async throws {}
+    func browserInput(taskId: String, generation: UInt64, event: LiveBrowserInput) async throws {}
+    func browserReceiptFrame(taskId: String, receiptId: String, after: Bool) async throws -> Data? { nil }
+    func browserDeleteFrames(taskId: String) async throws {}
+    func browserSettings(projectId: String) async throws -> LiveProjectBrowser { LiveProjectBrowser(enabled: true) }
+    func browserSetSettings(projectId: String, enabled: Bool?, blockedHosts: [String]?) async throws -> LiveProjectBrowser {
+        LiveProjectBrowser(enabled: enabled ?? true)
+    }
+    func browserRevokeGrant(projectId: String, host: String, kind: String) async throws {}
 }

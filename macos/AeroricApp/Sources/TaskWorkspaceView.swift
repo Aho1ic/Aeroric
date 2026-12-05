@@ -200,8 +200,6 @@ struct TaskWorkspaceView: View {
     @State private var artifactStore: ArtifactStore?
     /// M2: 这次用到的记忆 of the selected task.
     @State private var memoryUsesStore: MemoryUsesStore?
-    /// 浏览器操作 v1：所选任务的浏览器面板。
-    @State private var browserStore: BrowserPanelStore?
     /// R2-3b: a delegated child to show on 改动 · 相对原目录 once selected.
     @State private var originFor: String?
     @AppStorage(NewSessionLayout.defaultHarnessKey) private var defaultHarness = "codex"
@@ -700,11 +698,8 @@ struct TaskWorkspaceView: View {
     /// 浏览器操作 v1：所选任务的浏览器（画面、接管、回执、项目设置）。
     @ViewBuilder private var auxiliaryBrowser: some View {
         if let task = selectedTask, let client = services.sessionsClient {
-            let store = browserStore?.taskID == task.id ? browserStore! : BrowserPanelStore(
-                taskID: task.id, projectID: task.projectID, actions: client)
-            BrowserPanel(store: store)
+            BrowserPanelHost(taskID: task.id, projectID: task.projectID, actions: client)
                 .id(task.id)
-                .onAppear { if browserStore?.taskID != task.id { browserStore = store } }
         } else {
             Text("选择一个会话查看它的浏览器。")
                 .font(.system(size: AeroricType.secondary))

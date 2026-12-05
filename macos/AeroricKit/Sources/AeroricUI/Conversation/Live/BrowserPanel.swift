@@ -109,17 +109,25 @@ public final class BrowserPanelStore {
         }
     }
 
-    /// 面板可见时拉画面（宿主那边没有新帧时最多等 1 秒），每隔几帧刷新一次工作区。
+    /// 刷新工作区（标题、地址、控制者、回执）的间隔。
+    static let refreshEvery: Duration = .seconds(1)
+
+    /// 面板可见时拉画面（宿主那边没有新帧时最多等 1 秒），每秒刷新一次工作区。
+    /// 目检 1205a：原来按“每 8 轮”刷新，浏览器没开时一轮就睡 1 秒，Agent 打开浏览器后面板要等最多 8 秒；
+    /// 画面静止时标题和地址也跟着滞后。改成按时间算。
     public func start() {
         guard pump == nil else { return }
         pump = Task { [weak self] in
-            var rounds = 0
+            let clock = ContinuousClock()
+            var lastLoad: ContinuousClock.Instant?
             while !Task.isCancelled {
                 guard let self else { return }
-                if rounds % 8 == 0 { await self.load() }
-                rounds += 1
+                if lastLoad.map({ clock.now - $0 >= Self.refreshEvery }) ?? true {
+                    await self.load()
+                    lastLoad = clock.now
+                }
                 guard self.workspace?.running == true else {
-                    try? await Task.sleep(for: .seconds(1))
+                    try? await Task.sleep(for: Self.refreshEvery)
                     continue
                 }
                 if let frame = try? await self.actions.browserFrame(taskId: self.taskID, afterSeq: self.seq) {
@@ -194,6 +202,23 @@ public final class BrowserPanelStore {
         } catch {
             errorText = error.localizedDescription
         }
+    }
+}
+
+/// 一个任务的浏览器面板，自己持有 store。调用方用 `.id(taskID)` 区分任务。
+///
+/// 目检 1205a：原来在父视图的 `body` 里现建 store，父视图每次重算都可能换一个新对象，
+/// 结果 `.task` 里开始轮询的和屏幕上显示的不是同一个，面板一直停在“还没有打开浏览器”，
+/// 切一次标签才好。`@State` 只在视图第一次出现时取初值，之后都是同一个对象。
+public struct BrowserPanelHost: View {
+    @State private var store: BrowserPanelStore
+
+    public init(taskID: String, projectID: String, actions: BrowserActions) {
+        _store = State(initialValue: BrowserPanelStore(taskID: taskID, projectID: projectID, actions: actions))
+    }
+
+    public var body: some View {
+        BrowserPanel(store: store)
     }
 }
 
