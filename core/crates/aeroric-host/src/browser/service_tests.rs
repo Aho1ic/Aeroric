@@ -45,6 +45,8 @@ struct FakeEngine {
     acted: Mutex<Vec<(Option<i64>, ActKind)>>,
     node_ok: AtomicBool,
     changes: AtomicBool,
+    /// 页面实际所在（不经 navigate 变的，比如用户接管时自己点开的页面）。
+    live: Mutex<Option<(String, String)>>,
 }
 
 impl FakeEngine {
@@ -87,6 +89,7 @@ impl FakeEngine {
             acted: Mutex::default(),
             node_ok: AtomicBool::new(true),
             changes: AtomicBool::new(true),
+            live: Mutex::default(),
         })
     }
 }
@@ -166,6 +169,17 @@ impl Engine for FakeEngine {
     }
     fn page_info(&self) -> (String, String) {
         (self.url.lock().clone(), "测试页".into())
+    }
+    fn refresh_page_info(&self) -> BoxFuture<'_, EngineResult<(String, String)>> {
+        Box::pin(async move {
+            Ok(match self.live.lock().clone() {
+                Some(info) => {
+                    *self.url.lock() = info.0.clone();
+                    info
+                }
+                None => self.page_info(),
+            })
+        })
     }
     fn alive(&self) -> bool {
         true
@@ -647,6 +661,22 @@ async fn payments_cannot_be_approved_on_the_phone() {
     f.b.respond("t", &card.id, &Decision::AllowOnce, "mac")
         .unwrap();
     assert!(act.await.unwrap().get("refused").is_none());
+}
+
+/// 目检 1205b：页面不经 Agent 打开就变了（用户接管时点开的页面），面板拉画面时标题和网址也要跟上。
+#[tokio::test]
+async fn the_panel_follows_pages_the_agent_did_not_open() {
+    let f = fixture();
+    opened(&f).await;
+    assert_eq!(
+        f.b.view("t").workspace.unwrap().url,
+        "https://example.com/form"
+    );
+    *f.engine.live.lock() = Some(("https://example.com/next".into(), "下一页".into()));
+    f.b.frame("t", 0).await.unwrap();
+    let w = f.b.view("t").workspace.unwrap();
+    assert_eq!(w.url, "https://example.com/next");
+    assert_eq!(w.title, "下一页");
 }
 
 #[tokio::test]

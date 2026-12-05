@@ -21,6 +21,8 @@ use super::chromium::Chromium;
 
 /// 导航的时限（spike：有一次导航 2 分钟没返回）。
 pub const NAVIGATE_TIMEOUT: Duration = Duration::from_secs(30);
+/// 读当前页标题和网址最多等多久（页面正在跳转时读不到，下次再读）。
+pub const PAGE_INFO_TIMEOUT: Duration = Duration::from_millis(800);
 /// 动作之后等页面稳定的上限。
 pub const SETTLE_LIMIT: Duration = Duration::from_secs(3);
 /// 一份快照最多列这么多元素。
@@ -133,7 +135,14 @@ pub trait Engine: Send + Sync {
     fn allow_downloads<'a>(&'a self, allow: bool) -> BoxFuture<'a, EngineResult<()>>;
     /// 页面最近有没有被拒的下载（取完清掉）。
     fn take_denied_download(&self) -> Option<String>;
+    /// 上次记下的当前页（网址、标题）。
     fn page_info(&self) -> (String, String);
+    /// 现读当前页的网址和标题并记下。
+    ///
+    /// 目检 1205b：原来只有快照会更新 `page_info`，打开新页后没看快照，面板上方就停在上一页（或者是空的）。
+    fn refresh_page_info(&self) -> BoxFuture<'_, EngineResult<(String, String)>> {
+        Box::pin(async move { Ok(self.page_info()) })
+    }
     fn alive(&self) -> bool;
 }
 
@@ -623,6 +632,7 @@ impl Engine for CdpEngine {
                 return Err(EngineError::Failed(format!("打不开这个网址：{error}")));
             }
             self.wait_load(NAVIGATE_TIMEOUT).await?;
+            let _ = self.refresh_page_info().await;
             Ok(())
         })
     }
@@ -1042,6 +1052,30 @@ impl Engine for CdpEngine {
     fn page_info(&self) -> (String, String) {
         let page = self.page.lock();
         (page.url.clone(), page.title.clone())
+    }
+
+    fn refresh_page_info(&self) -> BoxFuture<'_, EngineResult<(String, String)>> {
+        Box::pin(async move {
+            let s = self.session();
+            let r = self
+                .cdp
+                .call_within(
+                    "Runtime.evaluate",
+                    json!({"expression": "({u: location.href, t: document.title})", "returnByValue": true}),
+                    Some(&s),
+                    PAGE_INFO_TIMEOUT,
+                )
+                .await?;
+            let v = &r["result"]["value"];
+            let url = v["u"].as_str().unwrap_or_default().to_string();
+            let title = v["t"].as_str().unwrap_or_default().to_string();
+            if !url.is_empty() {
+                let mut current = self.page.lock();
+                current.url = url.clone();
+                current.title = title.clone();
+            }
+            Ok((url, title))
+        })
     }
 
     fn alive(&self) -> bool {

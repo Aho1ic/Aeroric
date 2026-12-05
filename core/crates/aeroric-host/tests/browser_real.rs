@@ -87,6 +87,12 @@ async fn the_real_engine_runs_the_spike_pages() {
     // T5 表单：输入、选择、commit（自动批准），读回到了 done 页。
     let r = b.open("t", "p", &format!("{base}/form.html")).await;
     assert!(ok(&r), "{r}");
+    // 目检 1205b：没看快照，面板上方也要已经是这一页。
+    let w = b.view("t").workspace.unwrap();
+    report.push((
+        "open shows the page's url and title before any snapshot",
+        w.url.ends_with("/form.html") && !w.title.is_empty(),
+    ));
     let s = b.observe("t", "p", false).await;
     let submit = ref_of(&s, "button", "提交");
     assert!(
@@ -152,6 +158,10 @@ async fn the_real_engine_runs_the_spike_pages() {
             ActArgs::default(),
         )
         .await;
+    report.push((
+        "the commit's new page shows before any snapshot",
+        b.view("t").workspace.unwrap().url.contains("/done.html"),
+    ));
     let after = b.observe("t", "p", false).await;
     report.push((
         "commit confirmed and landed on done.html",
@@ -164,6 +174,10 @@ async fn the_real_engine_runs_the_spike_pages() {
 
     // T8 换按钮：旧快照的 ref 拒绝（agent-browser 在这里点中了危险按钮）。
     b.open("t", "p", &format!("{base}/swap.html")).await;
+    report.push((
+        "a second open replaces the previous page's url",
+        b.view("t").workspace.unwrap().url.ends_with("/swap.html"),
+    ));
     let s = b.observe("t", "p", false).await;
     let old = ref_of(&s, "button", "继续");
     let more = ref_of(&s, "button", "加载更多");
