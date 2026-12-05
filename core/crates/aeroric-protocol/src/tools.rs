@@ -23,6 +23,8 @@ pub enum ToolGroup {
     Wiki,
     References,
     Expert,
+    /// 浏览器操作 v1：项目开了“浏览器操作”、会话在本机时提供。
+    Browser,
     Harness,
 }
 
@@ -65,6 +67,16 @@ pub const AERORIC_TOOLS: &[(&str, ToolGroup, ToolScope)] = &[
     ),
     ("read_reference", ToolGroup::References, ToolScope::ReadOnly),
     ("ask_expert", ToolGroup::Expert, ToolScope::SendsOut),
+    ("browser_open", ToolGroup::Browser, ToolScope::SendsOut),
+    ("browser_observe", ToolGroup::Browser, ToolScope::SendsOut),
+    ("browser_act", ToolGroup::Browser, ToolScope::SendsOut),
+    ("browser_wait", ToolGroup::Browser, ToolScope::ReadOnly),
+    (
+        "browser_request_user",
+        ToolGroup::Browser,
+        ToolScope::ReadOnly,
+    ),
+    ("browser_finish", ToolGroup::Browser, ToolScope::Writes),
 ];
 
 /// One tool of one launch.

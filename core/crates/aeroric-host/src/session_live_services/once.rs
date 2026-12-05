@@ -23,11 +23,12 @@ use super::Live;
 use crate::dispatcher::{Handler, ServiceSet};
 
 /// The methods behind the keyed tools.
-pub(super) const METHODS: [&str; 4] = [
+pub(super) const METHODS: [&str; 5] = [
     super::delegation::CONTEXT_DELEGATE_METHOD,
     super::board::CONTEXT_BOARD_WRITE_METHOD,
     super::board::CONTEXT_BOARD_DECIDE_METHOD,
     super::memory::CONTEXT_MEMORY_PROPOSE_METHOD,
+    aeroric_protocol::browser::CONTEXT_ACT_METHOD,
 ];
 /// How long a key is remembered.
 const KEPT_MS: u64 = 24 * 60 * 60 * 1000;

@@ -200,11 +200,13 @@ struct TaskWorkspaceView: View {
     @State private var artifactStore: ArtifactStore?
     /// M2: 这次用到的记忆 of the selected task.
     @State private var memoryUsesStore: MemoryUsesStore?
+    /// 浏览器操作 v1：所选任务的浏览器面板。
+    @State private var browserStore: BrowserPanelStore?
     /// R2-3b: a delegated child to show on 改动 · 相对原目录 once selected.
     @State private var originFor: String?
     @AppStorage(NewSessionLayout.defaultHarnessKey) private var defaultHarness = "codex"
     /// 2026-10-30: 改动 and Git 日志 became one Git tab (the Git page moved here).
-    enum AuxiliaryTab: Hashable { case details, progress, changes, files, git }
+    enum AuxiliaryTab: Hashable { case details, progress, changes, files, git, browser }
     /// B4′: the selected task's checkpoint (进度), re-read while that tab shows.
     @State private var checkpoint: LiveCheckpoint?
     @State private var checkpointBranchOf: String?
@@ -557,6 +559,7 @@ struct TaskWorkspaceView: View {
             .init(value: .progress, title: "进度", systemImage: "checklist"),
             .init(value: .changes, title: "改动", systemImage: "plusminus"),
             .init(value: .files, title: "文件", systemImage: "folder"),
+            .init(value: .browser, title: "浏览器", systemImage: "globe"),
             .init(value: .git, title: GitPageText.tabTitle("Git", count: gitStore.changes.count),
                   systemImage: "arrow.triangle.branch"),
         ])
@@ -584,6 +587,10 @@ struct TaskWorkspaceView: View {
                     .opacity(auxiliaryTab == .git ? 1 : 0)
                     .allowsHitTesting(auxiliaryTab == .git)
                     .accessibilityHidden(auxiliaryTab != .git)
+                // 浏览器面板只在显示时才拉画面（离开就停）。
+                if auxiliaryTab == .browser {
+                    auxiliaryBrowser
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -684,6 +691,22 @@ struct TaskWorkspaceView: View {
             ChangesPanel(store: store)
         } else {
             Text("选择一个会话查看它的改动。")
+                .font(.system(size: AeroricType.secondary))
+                .foregroundStyle(AeroricColor.textSecondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    /// 浏览器操作 v1：所选任务的浏览器（画面、接管、回执、项目设置）。
+    @ViewBuilder private var auxiliaryBrowser: some View {
+        if let task = selectedTask, let client = services.sessionsClient {
+            let store = browserStore?.taskID == task.id ? browserStore! : BrowserPanelStore(
+                taskID: task.id, projectID: task.projectID, actions: client)
+            BrowserPanel(store: store)
+                .id(task.id)
+                .onAppear { if browserStore?.taskID != task.id { browserStore = store } }
+        } else {
+            Text("选择一个会话查看它的浏览器。")
                 .font(.system(size: AeroricType.secondary))
                 .foregroundStyle(AeroricColor.textSecondary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

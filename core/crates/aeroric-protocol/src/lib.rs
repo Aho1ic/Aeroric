@@ -10,6 +10,7 @@
 pub mod artifacts;
 pub mod attention;
 pub mod board;
+pub mod browser;
 pub mod budget;
 pub mod capability;
 pub mod change_review;

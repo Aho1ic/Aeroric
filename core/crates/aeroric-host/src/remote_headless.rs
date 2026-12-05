@@ -338,9 +338,16 @@ impl RemoteHostHandle for CliRemoteHandle {
         // show and answer them (the answer goes to its driver, A2).
         if let Some(live) = &self.live {
             attach_live_pending(&mut records, |task_id| {
-                live.registry()
-                    .get(task_id)
-                    .map(|driver| driver.snapshot().pending)
+                // 浏览器操作 v1：宿主自己发起的审批卡一起给手机。
+                let host = live.host_approvals().of(task_id);
+                match live.registry().get(task_id) {
+                    Some(driver) => {
+                        let mut pending = driver.snapshot().pending;
+                        pending.extend(host);
+                        Some(pending)
+                    }
+                    None => (!host.is_empty()).then_some(host),
+                }
             });
         }
         Ok(records)
@@ -403,6 +410,24 @@ impl RemoteHostHandle for CliRemoteHandle {
             .unwrap_or("approve");
         if !matches!(action, "approve" | "deny") {
             return Err("Remote approval action must be approve or deny".to_string());
+        }
+        // 浏览器操作 v1：宿主自己发起的审批卡交给宿主服务（付款类会被拒：只能在 Mac 上批）。
+        if let Some(live) = &self.live {
+            let decision = if action == "approve" {
+                aeroric_core::sessions::live::Decision::AllowOnce
+            } else {
+                aeroric_core::sessions::live::Decision::Deny { reason: None }
+            };
+            if let Some(result) = live.respond_host(task_id, &request_id, &decision, "phone") {
+                return Ok(match result {
+                    Ok(()) => json!({"accepted": true, "outcome": "delivered", "reason": null,
+                                     "taskId": task_id, "eventId": request_id}),
+                    Err(reason) => {
+                        json!({"accepted": false, "outcome": "rejected", "reason": reason,
+                                          "taskId": task_id, "eventId": request_id})
+                    }
+                });
+            }
         }
         // D4: a structured session's request goes to its driver (A2 receipts).
         if let Some(live) = &self.live {
@@ -1509,6 +1534,13 @@ pub fn attach_live_pending(
                 let mut entry = json!({ "requestId": p.id, "kind": p.kind, "summary": p.summary });
                 if let Some(subagent) = &p.subagent {
                     entry["subagent"] = json!(subagent);
+                }
+                // 浏览器操作 v1（Q-N5n）：付款类只能在 Mac 上批，手机只显示。
+                if p.options
+                    .iter()
+                    .any(|o| o == aeroric_protocol::browser::OPTION_MAC_ONLY)
+                {
+                    entry["macOnly"] = json!(true);
                 }
                 entry
             })

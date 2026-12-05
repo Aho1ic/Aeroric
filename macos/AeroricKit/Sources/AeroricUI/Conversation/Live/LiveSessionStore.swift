@@ -103,9 +103,17 @@ public protocol LiveSessionActions {
     /// R5-2: read the task's project configurations again (the rerun sheet
     /// opens with what can start now, not what could when the App started).
     func refreshConfigurations(taskID: String) async
+    /// 浏览器操作 v1：浏览器审批卡在 Mac 上的四个选项（`once` `task` `always` `deny`）。
+    func browserDecide(taskID: String, requestID: String, scope: String) async throws
+    /// 浏览器操作 v1：对外动作审批卡上“动作前”的截图。
+    func browserApprovalFrame(taskID: String, requestID: String) async -> Data?
 }
 
 extension LiveSessionActions {
+    public func browserDecide(taskID: String, requestID: String, scope: String) async throws {
+        throw LiveSessionError.unsupported("这个宿主不支持浏览器操作")
+    }
+    public func browserApprovalFrame(taskID: String, requestID: String) async -> Data? { nil }
     public func memoryUses(taskID: String) async throws -> [LiveMemoryUse] {
         throw LiveSessionError.unsupported("这个宿主不支持记忆")
     }
@@ -975,6 +983,21 @@ public final class LiveSessionStore {
     public func beginDeny(_ id: String) { approvals.beginDeny(id) }
     public func editReason(_ id: String, _ text: String) { approvals.editReason(id, text) }
     public func cancelDeny(_ id: String) { approvals.cancelDeny(id) }
+
+    /// 浏览器审批卡：“总是允许这个站点”走 `browser.decide`，作为“本任务允许”提交，
+    /// 卡片状态和普通回答一样跟着宿主走。
+    public func browserAlways(_ id: String) async {
+        guard approvals.submit(id, .allowForSession) != nil else { return }
+        do {
+            try await actions.browserDecide(taskID: taskID, requestID: id, scope: "always")
+        } catch {
+            approvals.submitFailed(id, .classify(error))
+        }
+    }
+
+    public func browserApprovalFrame(_ id: String) async -> Data? {
+        await actions.browserApprovalFrame(taskID: taskID, requestID: id)
+    }
 
     public func respond(_ id: String, _ decision: LiveDecision) async {
         guard let submission = approvals.submit(id, decision) else { return }

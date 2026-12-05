@@ -52,7 +52,8 @@ Status: proposed
    - 工具作为 Browser、Computer 两个条件组加进 `aeroric_context`，四族同一套。
 3. 浏览器 v1 用 Aeroric 自管 profile 的无头 Chromium，画面经 CDP 推到中栏面板。用户点“我来操作”才接管，控制代次加一。v1 不接用户日常的 Chrome。
 4. 桌面 v1 的授权给一个稳定签名的 helper App。语义动作优先；引擎做不到后台就拒绝，并出一张“要置前”的卡片，由用户点。
-5. 不抢前台写成宿主守卫和验收监测：禁止 LaunchServices 启动、`bringToFront`、HID 层事件；每个动作前后比对前台 App、焦点、光标、桌面空间。
+5. 不抢前台写成宿主守卫和验收监测：禁止 LaunchServices 启动和 HID 层事件；禁止有窗口的浏览器 `bringToFront`；每个动作前后比对前台 App、焦点、光标、桌面空间。
+   - 2026-12-04 P0 spike 实测：无头实例里的标签必须激活才有画面和滚轮，激活不影响 macOS 前台，所以对无头实例放开。见任务 `12-03-bcu-browser-spike` 的 `research/p0-browser-spike.md`。
 6. Aeroric 自己发起审批：对外动作挂起调用、发审批卡，不依赖 Harness 的权限模式。判定用“界面规则 + 专用确认动作”，审查模型以后再说。
 
 ## Alternatives considered
@@ -77,6 +78,8 @@ Status: proposed
 ## Acceptance criteria
 
 - owner 逐条回答报告 §7 的 Q1–Q14，结论回写路线文档 §9、§10，这份笔记按结论改为 implemented 或改写方案。
+  - 2026-12-03：owner 采纳了 Q1–Q14 的全部推荐，已写回路线 §9、§10（Q-N5a–Q-N5n）。Q12 的原则改动另见 [原生端在用户授权下执行](2026-12-03-native-executes-authorized-actions.md)。实施分在 Trellis 父任务 `12-03-browser-computer-use` 下。
+  - 这份笔记保持 proposed；浏览器 v1 落地后，改为 implemented，或写明浏览器已落地、桌面待做。
 - 定了之后，先在 Mac mini 上跑 P0 spike，得到这些数据：每个 App 后台成功、拒绝、假成功的比例，有没有一次抢前台，CPU 和内存。再开浏览器 v1 的 Trellis 任务。UI 自动化目前暂停，spike 要 owner 先放行。
 
 ## Risks
@@ -84,5 +87,7 @@ Status: proposed
 - **后台机制没有官方说明。** 第三方逆向的两种说法有出入；SkyLight 私有接口可能随系统大版本失效。
 - **签名影响授权。** 默认 ad-hoc 签名每次构建都变，辅助功能和屏幕录制授权会失效。不先解决稳定签名，桌面操作没法日常用。
 - **执行原则要改。** `external_protocols.rs` 写的是“原生端不代上游执行”，做 Computer Use 后不再成立，要单独记笔记。
-- **两项能力在 Aeroric 驱动方式下能不能用，是按文档推断的。** 指 `codex app-server` 和 Claude stream-json 模式，没有实测。
+- **两项能力在 Aeroric 驱动方式下能不能用，是按文档推断的。** 指 `codex app-server` 和 Claude stream-json 模式。2026-12-04 spike 只读核实的结果：
+  - app-server 0.169.1 的协议 schema 里，这两项只作为管理员策略字段出现，没有方法和事件，推断基本成立；
+  - Claude 2.1.312 的 `--help` 没说 `--chrome` 和 stream-json 互斥，原推断“用不上”改为“未验证”。
 - **参考证据的分量。** OpenCUA、mac-cua 星数很少，借的是设计，不是可靠性证据。

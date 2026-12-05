@@ -19,6 +19,7 @@ pub mod delivery;
 pub mod discussion;
 pub mod envelope;
 pub mod executor;
+pub mod host_approvals;
 pub mod isolated_copy;
 pub mod login;
 pub mod mcp_startup;

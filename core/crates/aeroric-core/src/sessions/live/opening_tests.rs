@@ -5,6 +5,7 @@ const ALL: Offered = Offered {
     wiki: true,
     references: true,
     expert: true,
+    browser: true,
 };
 
 #[test]

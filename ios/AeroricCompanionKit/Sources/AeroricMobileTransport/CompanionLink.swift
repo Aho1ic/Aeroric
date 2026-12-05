@@ -313,7 +313,8 @@ public final class CompanionLink {
                         ?? (request["kind"] as? String) ?? "待审批"
                     if let subagent = request["subagent"] as? String { summary = "\(subagent) · \(summary)" }
                     approvals.append(CompanionApproval(requestId: requestId, taskId: taskId,
-                                                       summary: summary, hostEpoch: epoch))
+                                                       summary: summary, hostEpoch: epoch,
+                                                       macOnly: request["macOnly"] as? Bool ?? false))
                 }
             }
         }

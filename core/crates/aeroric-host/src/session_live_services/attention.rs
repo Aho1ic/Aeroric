@@ -30,7 +30,12 @@ pub(super) fn items(live: &Live) -> Vec<AttentionItem> {
     drivers.sort_by(|a, b| a.0.cmp(&b.0));
     for (task_id, driver) in drivers {
         let state = driver.snapshot();
-        for pending in state.pending {
+        // 浏览器操作 v1：宿主自己发起的审批卡一起列出。
+        let pending = state
+            .pending
+            .into_iter()
+            .chain(live.executor.host_approvals().of(&task_id));
+        for pending in pending {
             out.push(AttentionItem {
                 id: format!("approval:{task_id}:{}", pending.id),
                 kind: AttentionKind::Approval,

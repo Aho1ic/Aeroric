@@ -41,6 +41,7 @@ pub use wire::CAPABILITY;
 mod artifacts;
 mod attention;
 mod board;
+mod browser;
 mod budget;
 mod capability;
 mod changes;
@@ -232,6 +233,8 @@ pub fn register_session_live_services(
     git_settings::install(set, &live);
     // C8: the context tools with a side effect answer a repeated
     // idempotency key with the first result (after they are registered).
+    // 浏览器操作 v1（在 once 之前注册：browser_act 带幂等键）。
+    browser::install(set, &live);
     once::install(set, &live);
 }
 
@@ -1608,6 +1611,17 @@ fn respond(live: &Live, request: &Request) -> Frame {
     with_driver(live, request, &p.task_id, |d| {
         d.respond(&p.request_id, decision)
     })
+    // 浏览器操作 v1：宿主自己发起的审批卡，交给宿主服务，不交给 driver。
+    match live
+        .executor
+        .respond_host(&p.task_id, &p.request_id, &decision, "mac")
+    {
+        Some(Ok(())) => return ok(request, json!({})),
+        Some(Err(message)) => {
+            return failure(request.id.clone(), ErrorCode::RevisionConflict, &message)
+        }
+        None => {}
+    }
 }
 
 fn answer(live: &Live, request: &Request) -> Frame {
@@ -1806,6 +1820,10 @@ fn state(live: &Live, request: &Request) -> Frame {
     if let Some(log) = live.executor.registry().log(&p.task_id) {
         snapshot.notices = log.recent_notices(RECENT_NOTICES);
     }
+    // 浏览器操作 v1：宿主自己发起的审批卡也算这个会话的待回答。
+    snapshot
+        .pending
+        .extend(live.executor.host_approvals().of(&p.task_id));
     match serde_json::to_value(snapshot) {
         Ok(value) => ok(request, value),
         Err(error) => failure(request.id.clone(), ErrorCode::IoError, &error.to_string()),

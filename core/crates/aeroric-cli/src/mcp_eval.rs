@@ -53,7 +53,7 @@ pub fn answer(log: &Path, method: &str, params: &Value) -> Result<Value, Value> 
                 "protocolVersion": params.get("protocolVersion").and_then(Value::as_str).unwrap_or("2025-06-18"),
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "aeroric-context", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": crate::mcp_context::instructions(true, true, true, true)
+                "instructions": crate::mcp_context::instructions(true, true, true, true, true)
             }))
         }
         "ping" => Ok(json!({})),
@@ -150,7 +150,7 @@ mod tests {
         let init = answer(&log, "initialize", &json!({"protocolVersion": "x"})).unwrap();
         assert_eq!(
             init["instructions"],
-            crate::mcp_context::instructions(true, true, true, true)
+            crate::mcp_context::instructions(true, true, true, true, true)
         );
         std::fs::remove_dir_all(log.parent().unwrap()).ok();
     }

@@ -8,6 +8,7 @@ fn offered() -> Offered {
         wiki: false,
         references: false,
         expert: true,
+        browser: false,
     }
 }
 
@@ -83,11 +84,15 @@ fn a_launch_without_the_server_says_why() {
             assert_eq!(tool.basis, why);
         }
     }
+    // Q-N5j（2026-12-04）：OMP 自带的 puppeteer 浏览器如实列出，标“自带”。
     let omp = catalog("omp", Injection::Unsupported, offered(), 1);
-    assert!(
-        omp.tools.iter().all(|t| t.owner == ToolOwner::Aeroric),
-        "no known own list"
-    );
+    let own: Vec<&str> = omp
+        .tools
+        .iter()
+        .filter(|t| t.owner == ToolOwner::Harness)
+        .map(|t| t.name.as_str())
+        .collect();
+    assert_eq!(own, ["browser"]);
 }
 
 /// Each launch is kept; the latest is read back; without a folder nothing

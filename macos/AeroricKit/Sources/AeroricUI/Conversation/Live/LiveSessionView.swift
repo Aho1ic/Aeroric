@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import QuickLook
 import AeroricProtocol
@@ -12,6 +13,8 @@ public struct LiveSessionView: View {
     /// Scroll to this approval card when it changes (a clicked notification).
     let focusApproval: String?
     @State private var draft = ""
+    /// 浏览器操作 v1：对外动作审批卡的“动作前”截图，按卡片 id。
+    @State private var browserPreviews: [String: NSImage] = [:]
     /// E12: tasks picked with "@" for the next message.
     @State private var references: [TaskMention.Option] = []
     @Environment(AgentUpgradeBook.self) private var upgrades: AgentUpgradeBook?
@@ -557,11 +560,20 @@ public struct LiveSessionView: View {
 
     // MARK: - Footer
 
+            onAlways: request.kind == LiveBrowserApproval.siteKind
+                ? { Task { await store.browserAlways(request.id) } } : nil,
+            preview: browserPreviews[request.id],
     private var suggestions: [SlashCommand.Suggestion] {
         SlashCommand.suggestions(for: draft, family: store.family, capabilities: store.capabilities)
     }
 
     private var footer: some View {
+        .task(id: request.id) {
+            guard request.kind == LiveBrowserApproval.commitKind, browserPreviews[request.id] == nil,
+                  let data = await store.browserApprovalFrame(request.id), let image = NSImage(data: data)
+            else { return }
+            browserPreviews[request.id] = image
+        }
         VStack(alignment: .leading, spacing: AeroricSpace.s) {
             if let notice = store.rerunNotice {
                 Label(notice, systemImage: "arrow.triangle.branch")

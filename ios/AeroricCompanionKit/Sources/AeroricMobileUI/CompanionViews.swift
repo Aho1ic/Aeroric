@@ -315,10 +315,17 @@ struct CompanionApprovalRow: View {
             HStack {
                 Text(approval.summary)
                 Spacer()
-                Button("批准") {
-                    attempt { try store.submitApproval(requestId: approval.requestId, approve: true) }
+                if approval.macOnly {
+                    Text("请在 Mac 上批准")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("companion.approval.mac-only")
+                } else {
+                    Button("批准") {
+                        attempt { try store.submitApproval(requestId: approval.requestId, approve: true) }
+                    }
+                    .disabled(!answerable)
                 }
-                .disabled(!answerable)
                 Button("拒绝") {
                     attempt { try store.submitApproval(requestId: approval.requestId, approve: false) }
                 }

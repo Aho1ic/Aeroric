@@ -6,7 +6,9 @@
 //! - ACP 不支持音频 → 拒绝带音频的附件,而不是静默丢掉音轨;
 //! - 沙箱已启用但后端未就绪 → 不执行工具(fail closed);
 //! - OAuth token 过期 → 状态显示过期,**token 本身不出现在任何返回值里**;
-//! - browser/media → 原生端只显示请求/权限/进度,不代上游执行;
+//! - browser/media(上游 Harness 自己的工具)→ 原生端只显示请求/权限/进度,不代上游执行;
+//!   Aeroric 自己的 Browser 工具组(浏览器操作 v1)例外:在用户授权下由宿主执行,
+//!   见笔记 `2026-12-03-native-executes-authorized-actions`(路线 Q-N5l)。
 //! - voice → 麦克风被拒/取消/零音频/网络失败,一律**不发空 prompt**。
 
 use std::collections::BTreeSet;
@@ -357,7 +359,8 @@ pub struct ToolActivityNotice {
     /// 哪个外部工具在请求什么(展示给用户)。
     pub tool: String,
     pub summary: String,
-    /// 执行者永远是外部 Agent,原生端不是执行者。
+    /// 执行者永远是外部 Agent,原生端不是执行者(这里说的是上游 Harness 自己的工具;
+    /// Aeroric 自己的浏览器工具由宿主执行,见笔记 `2026-12-03-native-executes-authorized-actions`)。
     pub executor: String,
     pub permissions: Vec<(ToolPermissionKind, ToolPermissionGrant)>,
 }

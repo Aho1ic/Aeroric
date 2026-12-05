@@ -43,6 +43,9 @@ pub fn tool_uses(offered: Offered) -> String {
     if offered.expert {
         parts.push("遇到难点时请教一个更强的专家模型（ask_expert）");
     }
+    if offered.browser {
+        parts.push("用 Aeroric 的浏览器查网页、填表（提交、发送、登录等用 commit，要用户批准）");
+    }
     format!("Aeroric 上下文工具：{}。", parts.join("、"))
 }
 

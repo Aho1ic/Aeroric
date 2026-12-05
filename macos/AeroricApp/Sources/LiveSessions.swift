@@ -7,6 +7,8 @@ extension SessionsClient: ChangesActions {}
 /// B6: so does the 交付物 section.
 extension SessionsClient: ArtifactActions {}
 extension SessionsClient: MemoryUseActions {}
+/// 浏览器操作 v1：浏览器面板。
+extension SessionsClient: BrowserActions {}
 import AppKit
 import Foundation
 import UserNotifications
@@ -250,6 +252,15 @@ struct HostLiveSessionActions: LiveSessionActions {
 
     func openTask(_ taskID: String) {
         services.requestedSelection = SessionNavigation.task(taskID)
+    }
+
+    func browserDecide(taskID: String, requestID: String, scope: String) async throws {
+        try await client().browserDecide(taskId: taskID, requestId: requestID, scope: scope)
+    }
+
+    func browserApprovalFrame(taskID: String, requestID: String) async -> Data? {
+        try? await client().browserReceiptFrame(taskId: taskID, receiptId: LiveBrowserApproval.receiptID(requestID),
+                                                after: false)
     }
 
     func memoryUses(taskID: String) async throws -> [LiveMemoryUse] {

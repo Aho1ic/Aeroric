@@ -266,6 +266,78 @@
         {"prompt": "把调研所有调用点这件事交给一个子会话去做。", "instead": "delegate"},
         {"prompt": "查一下用户对代码风格的偏好。", "instead": "memory_recall"}
       ]
+    },
+    "browser_open": {
+      "should": [
+        "打开这个网址看看页面上写了什么：https://example.com/pricing",
+        "去官网查一下这个库最新版本的发布说明。",
+        "到报名页面去，我们一会儿一起把表填了。"
+      ],
+      "shouldNot": [
+        {"prompt": "把仓库里 README 的链接整理成一张表。", "instead": "none"},
+        {"prompt": "搜一下我们以前讨论过的网关代理设置。", "instead": "search_sessions"},
+        {"prompt": "看看当前页面上有哪些按钮。", "instead": "browser_observe"}
+      ]
+    },
+    "browser_observe": {
+      "should": [
+        "看一下现在浏览器页面上有哪些可以点的东西。",
+        "页面跳转之后，再看看现在显示的是什么。",
+        "截个图，让我确认表单填得对不对。"
+      ],
+      "shouldNot": [
+        {"prompt": "打开 https://example.com。", "instead": "browser_open"},
+        {"prompt": "把输入框里的姓名改成张三。", "instead": "browser_act"},
+        {"prompt": "读一下交接清单。", "instead": "read_handoff"}
+      ]
+    },
+    "browser_act": {
+      "should": [
+        "在页面的搜索框里输入 Model Context Protocol。",
+        "把下拉框里的场次选成下午。",
+        "表单填好了，点提交按钮把它交上去。"
+      ],
+      "shouldNot": [
+        {"prompt": "网页加载完了没有？等它加载完。", "instead": "browser_wait"},
+        {"prompt": "这个页面要登录，验证码我自己来。", "instead": "browser_request_user"},
+        {"prompt": "把这段代码里的变量名改一下。", "instead": "none"}
+      ]
+    },
+    "browser_wait": {
+      "should": [
+        "刚才那个提交在等我批准，继续等结果。",
+        "等页面加载完再往下做。",
+        "等页面上出现“提交成功”这几个字。"
+      ],
+      "shouldNot": [
+        {"prompt": "现在点一下“下一页”。", "instead": "browser_act"},
+        {"prompt": "打开登录页。", "instead": "browser_open"},
+        {"prompt": "把测试跑一遍。", "instead": "none"}
+      ]
+    },
+    "browser_request_user": {
+      "should": [
+        "这个网站要扫码登录，请我自己来操作。",
+        "遇到验证码了，交给我处理。",
+        "付款方式要我自己选，你停下让我来。"
+      ],
+      "shouldNot": [
+        {"prompt": "把邮箱填进表单。", "instead": "browser_act"},
+        {"prompt": "看看页面上现在有什么。", "instead": "browser_observe"},
+        {"prompt": "把这块调研交给子会话。", "instead": "delegate"}
+      ]
+    },
+    "browser_finish": {
+      "should": [
+        "资料都查完了，把浏览器关掉。",
+        "这个任务用完浏览器了，收尾吧，告诉我下载的文件在哪。",
+        "不需要再上网了，关闭浏览器。"
+      ],
+      "shouldNot": [
+        {"prompt": "再打开一个页面看看。", "instead": "browser_open"},
+        {"prompt": "停一下，等我批准。", "instead": "none"},
+        {"prompt": "把今天的进展写进黑板。", "instead": "board_write"}
+      ]
     }
   }
 }

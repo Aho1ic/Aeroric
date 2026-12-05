@@ -278,14 +278,17 @@ public struct CompanionApproval: Identifiable, Equatable, Sendable {
     public var summary: String
     public var hostEpoch: String
     public var state: CompanionApprovalState
+    /// 浏览器操作 v1（2026-12-04）：付款类只能在 Mac 上批准，手机上只显示。
+    public var macOnly: Bool
 
     public init(requestId: String, taskId: String, summary: String, hostEpoch: String,
-                state: CompanionApprovalState = .open) {
+                state: CompanionApprovalState = .open, macOnly: Bool = false) {
         self.requestId = requestId
         self.taskId = taskId
         self.summary = summary
         self.hostEpoch = hostEpoch
         self.state = state
+        self.macOnly = macOnly
     }
 }
 

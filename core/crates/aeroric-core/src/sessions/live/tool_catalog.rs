@@ -50,6 +50,8 @@ pub struct Offered {
     pub wiki: bool,
     pub references: bool,
     pub expert: bool,
+    /// 浏览器操作 v1：项目开了“浏览器操作”。
+    pub browser: bool,
 }
 
 fn harness_name(harness: &str) -> &str {
@@ -85,6 +87,8 @@ pub fn harness_tools(harness: &str) -> &'static [(&'static str, ToolScope)] {
             ("view_image", ToolScope::ReadOnly),
             ("web_search", ToolScope::SendsOut),
         ],
+        // Q-N5j：OMP 自带的 puppeteer 浏览器，审批和留痕都是它自己的。
+        "omp" => &[("browser", ToolScope::SendsOut)],
         _ => &[],
     }
 }
@@ -100,6 +104,8 @@ fn group_basis(group: ToolGroup, offered: Offered) -> (bool, &'static str) {
         ToolGroup::References => (false, "还没有登记参考代码库"),
         ToolGroup::Expert if offered.expert => (true, "设置了专家模型"),
         ToolGroup::Expert => (false, "还没有设置专家模型"),
+        ToolGroup::Browser if offered.browser => (true, "这个项目开启了浏览器操作"),
+        ToolGroup::Browser => (false, "这个项目没有开启浏览器操作（项目设置里打开）"),
         ToolGroup::Harness => (true, ""),
     }
 }

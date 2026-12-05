@@ -14,7 +14,7 @@ use super::claude::driver::{ClaudeLauncher, ClaudeSession, ClaudeSessionSpec};
 use super::codex::driver::{CodexSession, CodexSessionSpec};
 use super::codex::server::{CodexServer, Launcher};
 use super::omp::driver::{OmpLauncher, OmpSession, OmpSessionSpec};
-use super::{now_ms, DriverRegistry, LiveStatusSink, SessionDriver, SharedLog};
+use super::{now_ms, Decision, DriverRegistry, LiveStatusSink, SessionDriver, SharedLog};
 use crate::tasks::executor::{
     CancelTarget, Execution, ExecutorFailure, LaunchRequest, ResetOutcome, ResumeRequest,
     TaskExecutor,
@@ -196,6 +196,9 @@ pub trait Routing: Send + Sync {
 /// B4′: a resumed session gets a brief only after this long without a turn.
 const RESUME_BRIEF_AFTER_MS: u64 = 60 * 60 * 1000;
 
+/// 浏览器操作 v1：按项目回答“开了浏览器操作吗”。
+pub type BrowserEnabled = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 pub struct StructuredExecutor {
     inner: Arc<dyn TaskExecutor>,
     routing: Arc<dyn Routing>,
@@ -246,6 +249,10 @@ pub struct StructuredExecutor {
     claude_launchers: Mutex<HashMap<ClaudeKey, ClaudeLauncher>>,
     /// Unset releases idle sessions (tests, and hosts without the setting).
     idle_release: Mutex<Option<Arc<dyn IdleReleasePolicy>>>,
+    /// 浏览器操作 v1：项目开没开“浏览器操作”，由宿主给出（数据在 `<data>/browser`）。
+    browser_enabled: Mutex<Option<BrowserEnabled>>,
+    /// 浏览器操作 v1：宿主自己发起的审批（不归 driver 管）。
+    host_approvals: Arc<super::host_approvals::HostApprovals>,
 }
 
 impl StructuredExecutor {
@@ -396,6 +403,8 @@ impl StructuredExecutor {
             servers: Mutex::default(),
             claude_launchers: Mutex::default(),
             idle_release: Mutex::default(),
+            browser_enabled: Mutex::default(),
+            host_approvals: Arc::default(),
         });
         let weak: Weak<Self> = Arc::downgrade(&executor);
         runtime.spawn(async move {
@@ -415,6 +424,86 @@ impl StructuredExecutor {
     /// A05: which projects run their tests / diagnostics after a turn.
     pub fn set_auto_check_policy(&self, policy: Arc<dyn super::auto_check::AutoCheckPolicy>) {
         self.turn_changes.checks.set_policy(policy);
+    }
+
+    /// 浏览器操作 v1：宿主审批的登记处。
+    pub fn host_approvals(&self) -> &Arc<super::host_approvals::HostApprovals> {
+        &self.host_approvals
+    }
+
+    /// 宿主发起一张审批卡：进会话的更新流（Mac、手机、“有事要你决定”都看得到）。
+    /// 会话没有更新流（已经关了）时返回 `false`，调用方按拒绝处理。
+    pub fn raise_host_permission(
+        &self,
+        task_id: &str,
+        pending: aeroric_protocol::session_live::PendingPermission,
+    ) -> bool {
+        let Some(log) = self.registry.log(task_id) else {
+            return false;
+        };
+        let update = log.push(super::host_approvals::request_kind(&pending), now_ms());
+        self.host_approvals.add(task_id, pending);
+        self.sink.update(&update);
+        true
+    }
+
+    /// 撤回或结清一张宿主审批卡：`decision` 是 `allowOnce` / `allowForSession` /
+    /// `deny` / `cancelled`。卡片已经不在时什么也不做，返回 `false`。
+    pub fn settle_host_permission(&self, task_id: &str, request_id: &str, decision: &str) -> bool {
+        if self.host_approvals.take(task_id, request_id).is_none() {
+            return false;
+        }
+        if let Some(log) = self.registry.log(task_id) {
+            let update = log.push(
+                aeroric_protocol::session_live::SessionUpdateKind::PermissionResolved {
+                    id: request_id.to_string(),
+                    decision: decision.to_string(),
+                },
+                now_ms(),
+            );
+            self.sink.update(&update);
+        }
+        true
+    }
+
+    /// 用户回答一张宿主审批卡。`None`：这不是宿主的卡，交给 driver。
+    pub fn respond_host(
+        &self,
+        task_id: &str,
+        request_id: &str,
+        decision: &Decision,
+        by: &str,
+    ) -> Option<Result<(), String>> {
+        let responder = self.host_approvals.responder(request_id)?;
+        if !self.host_approvals.has(task_id, request_id) {
+            return Some(Err("这张审批卡已经处理过了".into()));
+        }
+        Some(
+            responder
+                .respond(task_id, request_id, decision, by)
+                .map(|()| {
+                    self.settle_host_permission(task_id, request_id, decision.wire());
+                }),
+        )
+    }
+
+    /// 一个会话等着用户回答的全部审批：driver 的加上宿主的。
+    pub fn pending_of(
+        &self,
+        task_id: &str,
+    ) -> Vec<aeroric_protocol::session_live::PendingPermission> {
+        let mut list = self
+            .registry
+            .get(task_id)
+            .map(|driver| driver.snapshot().pending)
+            .unwrap_or_default();
+        list.extend(self.host_approvals.of(task_id));
+        list
+    }
+
+    /// 浏览器操作 v1：项目是否提供 Browser 工具组。
+    pub fn set_browser_policy(&self, policy: BrowserEnabled) {
+        *self.browser_enabled.lock() = Some(policy);
     }
 
     /// Whether the sweep releases idle sessions.
@@ -838,13 +927,20 @@ impl StructuredExecutor {
                 wiki: true,
                 references: true,
                 expert: true,
+                browser: true,
             };
         }
+        let browser = self
+            .browser_enabled
+            .lock()
+            .clone()
+            .is_some_and(|enabled| enabled(project_id));
         super::tool_catalog::Offered {
             memory: self.memory.project_enabled(project_id),
             wiki: self.wikis.has_pages(project_id) && self.wikis.agent_access(project_id),
             references: !self.references.list().is_empty(),
             expert: self.delegations.expert().is_some(),
+            browser,
         }
     }
 

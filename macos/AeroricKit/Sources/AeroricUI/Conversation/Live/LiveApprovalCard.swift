@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import AeroricProtocol
 
@@ -9,6 +10,10 @@ struct LiveApprovalCard: View {
     let enabled: Bool
     /// e.g. "omp · bash", shown at the top right.
     var agentLabel: String? = nil
+    /// 浏览器站点授权卡的第四个选项“总是允许这个站点”。
+    var onAlways: (() -> Void)? = nil
+    /// 浏览器对外动作卡：动作前的截图，批之前看得见要点的是什么。
+    var preview: NSImage? = nil
     let onDecide: (LiveDecision) -> Void
     let onBeginDeny: () -> Void
     let onReason: (String) -> Void
@@ -21,6 +26,8 @@ struct LiveApprovalCard: View {
         case "permissions": "需要你批准额外权限"
         case "Bash", "bash", "eval": "需要你批准运行命令"
         case "Edit", "MultiEdit", "Write", "NotebookEdit", "edit", "write", "ast_edit", "apply_patch": "需要你批准修改文件"
+        case LiveBrowserApproval.siteKind: "浏览器要访问一个站点"
+        case LiveBrowserApproval.commitKind: "浏览器要做一个对外动作"
         default: "需要你批准：\(request.kind)"
         }
     }
@@ -73,6 +80,19 @@ struct LiveApprovalCard: View {
                     .foregroundStyle(AeroricColor.textSecondary)
                     .textSelection(.enabled)
                     .accessibilityIdentifier("session.live.approval.summary")
+                if let preview {
+                    Image(nsImage: preview).resizable().aspectRatio(contentMode: .fit)
+                        .frame(maxHeight: 220)
+                        .clipShape(AeroricRadius.shape(AeroricRadius.m))
+                        .accessibilityIdentifier("session.live.approval.preview")
+                }
+                if request.kind == LiveBrowserApproval.commitKind {
+                    Text(request.options.contains(LiveBrowserApproval.macOnly)
+                         ? "付款类：只能在 Mac 上批准。这一步不看会话的权限模式，每次都要你确认。"
+                         : "对外动作每次都要你确认，不看会话的权限模式。")
+                        .font(.system(size: AeroricType.caption))
+                        .foregroundStyle(AeroricColor.textTertiary)
+                }
                 if case let .denying(reason) = phase {
                     TextField("拒绝理由（可空，会告诉 Agent）", text: Binding(get: { reason }, set: onReason))
                         .textFieldStyle(.capsule)
@@ -114,8 +134,14 @@ struct LiveApprovalCard: View {
                 Button("拒绝") { onBeginDeny() }
                     .buttonStyle(AeroricCapsuleButtonStyle(.ghost))
                     .accessibilityIdentifier("session.live.approval.deny")
+                if let onAlways {
+                    Button("总是允许这个站点") { onAlways() }
+                        .buttonStyle(AeroricCapsuleButtonStyle(.ghost))
+                        .help("记进项目设置，以后的会话访问这个站点不再问；可以在浏览器面板里撤销")
+                        .accessibilityIdentifier("session.live.approval.allow-always")
+                }
                 if request.options.contains(LiveDecision.allowForSession.rawValue) {
-                    Button("本会话总是允许") { onDecide(.allowForSession) }
+                    Button(LiveBrowserApproval.isBrowser(request.kind) ? "本任务允许" : "本会话总是允许") { onDecide(.allowForSession) }
                         .buttonStyle(AeroricCapsuleButtonStyle(.ghost))
                         .accessibilityIdentifier("session.live.approval.allow-session")
                 }
