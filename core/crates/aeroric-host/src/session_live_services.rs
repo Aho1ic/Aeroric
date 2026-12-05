@@ -1608,9 +1608,6 @@ fn respond(live: &Live, request: &Request) -> Frame {
             reason: p.reason.filter(|r| !r.trim().is_empty()),
         },
     };
-    with_driver(live, request, &p.task_id, |d| {
-        d.respond(&p.request_id, decision)
-    })
     // 浏览器操作 v1：宿主自己发起的审批卡，交给宿主服务，不交给 driver。
     match live
         .executor
@@ -1622,6 +1619,9 @@ fn respond(live: &Live, request: &Request) -> Frame {
         }
         None => {}
     }
+    with_driver(live, request, &p.task_id, |d| {
+        d.respond(&p.request_id, decision)
+    })
 }
 
 fn answer(live: &Live, request: &Request) -> Frame {
@@ -1817,13 +1817,13 @@ fn state(live: &Live, request: &Request) -> Frame {
         }
     };
     let mut snapshot = snapshot;
-    if let Some(log) = live.executor.registry().log(&p.task_id) {
-        snapshot.notices = log.recent_notices(RECENT_NOTICES);
-    }
     // 浏览器操作 v1：宿主自己发起的审批卡也算这个会话的待回答。
     snapshot
         .pending
         .extend(live.executor.host_approvals().of(&p.task_id));
+    if let Some(log) = live.executor.registry().log(&p.task_id) {
+        snapshot.notices = log.recent_notices(RECENT_NOTICES);
+    }
     match serde_json::to_value(snapshot) {
         Ok(value) => ok(request, value),
         Err(error) => failure(request.id.clone(), ErrorCode::IoError, &error.to_string()),

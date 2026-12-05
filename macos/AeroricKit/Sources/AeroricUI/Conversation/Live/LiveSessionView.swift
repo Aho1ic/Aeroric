@@ -551,29 +551,29 @@ public struct LiveSessionView: View {
         LiveApprovalCard(
             request: request, phase: store.approvals.phase(request.id), enabled: true,
             agentLabel: store.family == "omp" ? "omp · \(request.kind)" : nil,
+            onAlways: request.kind == LiveBrowserApproval.siteKind
+                ? { Task { await store.browserAlways(request.id) } } : nil,
+            preview: browserPreviews[request.id],
             onDecide: { decision in Task { await store.respond(request.id, decision) } },
             onBeginDeny: { store.beginDeny(request.id) },
             onReason: { store.editReason(request.id, $0) },
             onCancelDeny: { store.cancelDeny(request.id) }
         )
-    }
-
-    // MARK: - Footer
-
-            onAlways: request.kind == LiveBrowserApproval.siteKind
-                ? { Task { await store.browserAlways(request.id) } } : nil,
-            preview: browserPreviews[request.id],
-    private var suggestions: [SlashCommand.Suggestion] {
-        SlashCommand.suggestions(for: draft, family: store.family, capabilities: store.capabilities)
-    }
-
-    private var footer: some View {
         .task(id: request.id) {
             guard request.kind == LiveBrowserApproval.commitKind, browserPreviews[request.id] == nil,
                   let data = await store.browserApprovalFrame(request.id), let image = NSImage(data: data)
             else { return }
             browserPreviews[request.id] = image
         }
+    }
+
+    // MARK: - Footer
+
+    private var suggestions: [SlashCommand.Suggestion] {
+        SlashCommand.suggestions(for: draft, family: store.family, capabilities: store.capabilities)
+    }
+
+    private var footer: some View {
         VStack(alignment: .leading, spacing: AeroricSpace.s) {
             if let notice = store.rerunNotice {
                 Label(notice, systemImage: "arrow.triangle.branch")
