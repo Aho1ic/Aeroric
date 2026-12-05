@@ -1,10 +1,10 @@
 # Agent Note: 浏览器操作和桌面操作的参考调研：浏览器先做，合同自建、引擎借开源、经 aeroric_context 给四族
 
-Status: proposed
+Status: implemented
 
 ## Problem
 
-2026-12-04 owner 定了 Q-N5（[1122 落地方向](2026-12-04-new-addition-1122-direction.md) §4）：浏览器操作和桌面操作都要做，最好对齐 Codex 桌面端。硬要求三条：
+2026-12-04 owner 定了 Q-N5（[1122 落地方向](../../proposed/architecture/2026-12-04-new-addition-1122-direction.md) §4）：浏览器操作和桌面操作都要做，最好对齐 Codex 桌面端。硬要求三条：
 
 - 不抢鼠标和前台；
 - 接管由用户发起；
@@ -22,9 +22,28 @@ Status: proposed
 
 调研只读：没改代码，没跑 GUI 自动化，没装软件。
 
-## Proposal
+## Decision
 
-**已核实的事实**（细节和出处见报告）：
+2026-12-03 owner 采纳了报告 §7 Q1–Q14 的全部推荐，结论在路线 §9、§10（Q-N5a–Q-N5n）。实施分在 Trellis 父任务 `12-03-browser-computer-use` 下。浏览器部分已落地，见 [浏览器操作 v1](../feature/2026-12-04-browser-use-v1.md)；桌面部分待做。
+
+定下的做法：
+
+1. 先做浏览器，后做桌面。
+2. 合同自建，引擎借开源：
+   - core 持有工作区、控制代次、站点和 App 授权、回执；
+   - 宿主端口后面挂引擎：浏览器先 spike `agent-browser`（Apache-2.0），桌面先 spike 嵌入模式的 Cua Driver（MIT；它的 AGPL 部分不碰）；
+   - 工具作为 Browser、Computer 两个条件组加进 `aeroric_context`，四族同一套。
+3. 浏览器 v1 用 Aeroric 自管 profile 的无头 Chromium，画面经 CDP 推到中栏面板（实现时放在会话右侧辅助面板的“浏览器”标签）。用户点“我来操作”才接管，控制代次加一。v1 不接用户日常的 Chrome。
+4. 桌面 v1 的授权给一个稳定签名的 helper App。语义动作优先；引擎做不到后台就拒绝，并出一张“要置前”的卡片，由用户点。
+5. 不抢前台写成宿主守卫和验收监测：禁止 LaunchServices 启动和 HID 层事件；禁止有窗口的浏览器 `bringToFront`；每个动作前后比对前台 App、焦点、光标、桌面空间。
+   - 2026-12-04 P0 spike 实测：无头实例里的标签必须激活才有画面和滚轮，激活不影响 macOS 前台，所以对无头实例放开。见任务 `12-03-bcu-browser-spike` 的 `research/p0-browser-spike.md`。
+6. Aeroric 自己发起审批：对外动作挂起调用、发审批卡，不依赖 Harness 的权限模式。判定用“界面规则 + 专用确认动作”，审查模型以后再说。
+
+Q12 的原则改动另见 [原生端在用户授权下执行](2026-12-03-native-executes-authorized-actions.md)。
+
+## 调研核实的事实
+
+细节和出处见报告。
 
 - **Codex 的两项能力都是 MCP 服务器。** `openai/codex` 开源部分把 `node_repl`、`cua_repl` 和 `connector_openai_browser` 认作浏览器和桌面的连接器。每次调用经 `_meta` 下发模型自带的确认策略；另有审查模型（Guardian）按风险规则逐个审动作。授权表按站点（访问、下载、上传、完整 CDP）和 bundle id 配置。
 - **授权对象是独立身份。** Codex 的系统授权给 “Codex Computer Use”。macOS 后台不置前的机制只有第三方逆向，有两种说法：
@@ -42,19 +61,6 @@ Status: proposed
   - `PermissionRequest` 审批卡和手机审批；
   - H6 能力包；
   - `external_protocols.rs` 里的系统权限模型（含 `UnstableSignature`）。
-
-**推荐**（待 owner 确认）：
-
-1. 先做浏览器，后做桌面。
-2. 合同自建，引擎借开源：
-   - core 持有工作区、控制代次、站点和 App 授权、回执；
-   - 宿主端口后面挂引擎：浏览器先 spike `agent-browser`（Apache-2.0），桌面先 spike 嵌入模式的 Cua Driver（MIT；它的 AGPL 部分不碰）；
-   - 工具作为 Browser、Computer 两个条件组加进 `aeroric_context`，四族同一套。
-3. 浏览器 v1 用 Aeroric 自管 profile 的无头 Chromium，画面经 CDP 推到中栏面板。用户点“我来操作”才接管，控制代次加一。v1 不接用户日常的 Chrome。
-4. 桌面 v1 的授权给一个稳定签名的 helper App。语义动作优先；引擎做不到后台就拒绝，并出一张“要置前”的卡片，由用户点。
-5. 不抢前台写成宿主守卫和验收监测：禁止 LaunchServices 启动和 HID 层事件；禁止有窗口的浏览器 `bringToFront`；每个动作前后比对前台 App、焦点、光标、桌面空间。
-   - 2026-12-04 P0 spike 实测：无头实例里的标签必须激活才有画面和滚轮，激活不影响 macOS 前台，所以对无头实例放开。见任务 `12-03-bcu-browser-spike` 的 `research/p0-browser-spike.md`。
-6. Aeroric 自己发起审批：对外动作挂起调用、发审批卡，不依赖 Harness 的权限模式。判定用“界面规则 + 专用确认动作”，审查模型以后再说。
 
 ## Alternatives considered
 
@@ -75,14 +81,12 @@ Status: proposed
 
 **只用公开 AX API 自建桌面驱动。** 最强的理由是没有私有接口随系统升级失效的风险。暂不选：Electron 和网页里的点击大多做不到后台，用户会频繁被要求放行置前。作为 owner 不接受私有接口时的退路（报告 Q4）。
 
-## Acceptance criteria
+## Consequences
 
-- owner 逐条回答报告 §7 的 Q1–Q14，结论回写路线文档 §9、§10，这份笔记按结论改为 implemented 或改写方案。
-  - 2026-12-03：owner 采纳了 Q1–Q14 的全部推荐，已写回路线 §9、§10（Q-N5a–Q-N5n）。Q12 的原则改动另见 [原生端在用户授权下执行](2026-12-03-native-executes-authorized-actions.md)。实施分在 Trellis 父任务 `12-03-browser-computer-use` 下。
-  - 这份笔记保持 proposed；浏览器 v1 落地后，改为 implemented，或写明浏览器已落地、桌面待做。
-- 定了之后，先在 Mac mini 上跑 P0 spike，得到这些数据：每个 App 后台成功、拒绝、假成功的比例，有没有一次抢前台，CPU 和内存。再开浏览器 v1 的 Trellis 任务。UI 自动化目前暂停，spike 要 owner 先放行。
+- **浏览器**：P0 spike（任务 `12-03-bcu-browser-spike`）和浏览器 v1 都已完成。v1 没有用 agent-browser 做引擎，改成自写 CDP：spike 发现它会按角色和名字重新解析旧 ref。取舍见 [浏览器操作 v1](../feature/2026-12-04-browser-use-v1.md)。
+- **桌面**：还没开始，下面的风险里关于后台机制、签名和私有接口的几条，留给桌面任务处理。
 
-## Risks
+风险：
 
 - **后台机制没有官方说明。** 第三方逆向的两种说法有出入；SkyLight 私有接口可能随系统大版本失效。
 - **签名影响授权。** 默认 ad-hoc 签名每次构建都变，辅助功能和屏幕录制授权会失效。不先解决稳定签名，桌面操作没法日常用。

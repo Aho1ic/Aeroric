@@ -892,7 +892,7 @@ R1 状态真实性决定（2026-11-02，全部按推荐确认）：
 | Q-N2 | 项目首页（目标、最近成果、待你决定） | 主线之后再做 |
 | Q-N3 | Crew（保存的角色组合，不设 lead） | 主线之后，按实际是否反复配同一套组合再定完整版还是轻量版 |
 | Q-N4 | 算法工程场景（远端训练、GPU、执行机器显示） | 不做 |
-| Q-N5 | 浏览器操作、桌面操作 | 要做，推翻 backlog §6 的 C21；最好对齐 Codex 的 Browser Use 和 Computer Use；先单独调研开源参考项目，写明后台不置前怎么做和权限边界，再定实施方案。2026-12-03 已按调研（笔记 `2026-12-04-browser-computer-use-research`）的推荐定案，见 Q-N5a–Q-N5n |
+| Q-N5 | 浏览器操作、桌面操作 | 要做，推翻 backlog §6 的 C21；最好对齐 Codex 的 Browser Use 和 Computer Use；先单独调研开源参考项目，写明后台不置前怎么做和权限边界，再定实施方案。2026-12-03 已按调研（笔记 `2026-12-04-browser-computer-use-research`）的推荐定案，见 Q-N5a–Q-N5n。2026-12-05 浏览器 v1 已落地（笔记 `2026-12-04-browser-use-v1`；目检 1205a、复检 1205b），桌面待做 |
 | Q-N5a | 先做浏览器还是桌面 | 先浏览器，后桌面 |
 | Q-N5b | 内置浏览器的形态 | 无头 Chromium，画面实时推到 Aeroric 中栏面板；不开 Chrome 窗口，不用 WKWebView |
 | Q-N5c | 用户日常已登录的 Chrome | P3 再做；v1 只用 Aeroric 自己的 profile，登录也在那里做 |
