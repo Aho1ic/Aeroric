@@ -4833,6 +4833,11 @@ fn session_history(
                 &mut stats.turns,
                 &aeroric_core::sessions::turn_outcome::unknown_ends(&record),
             );
+            // 1205e: a turn the host saw fail, whatever the transcript says.
+            aeroric_core::sessions::turn_outcome::mark_failed_ends(
+                &mut stats.turns,
+                &aeroric_core::sessions::turn_outcome::failed_ends(&record),
+            );
             // 2026-11-14: the turn a host restart cut did not run.
             aeroric_core::sessions::turn_outcome::mark_restarts(
                 &mut stats.turns,

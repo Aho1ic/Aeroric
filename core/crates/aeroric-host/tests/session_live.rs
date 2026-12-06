@@ -895,6 +895,97 @@ async fn an_unknown_end_state_fails_the_turn_and_its_history_says_not_run() {
     assert_eq!(turn["failed"], true);
 }
 
+/// 1205e: a turn that failed stays failed in the history after the next
+/// turn completes, though its transcript says nothing of the failure (OMP
+/// and DSH write none): the task's failed status covered only the latest
+/// turn, so the failed one read 已完成 once another turn ran.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_turn_stays_failed_in_history_after_the_next_turn() {
+    let mut host = Host::start(true).await;
+    let rollout = host._root.join("th-1.jsonl");
+    let now = || chrono::Utc::now().timestamp_millis();
+    let at = |ms: i64| {
+        chrono::DateTime::from_timestamp_millis(ms)
+            .unwrap()
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    };
+    let turn_lines = |start: i64| {
+        [
+            json!({"timestamp": at(start), "type": "event_msg",
+                "payload": {"type": "task_started"}}),
+            json!({"timestamp": at(start + 50), "type": "event_msg",
+                "payload": {"type": "token_count", "info": {
+                    "total_token_usage": {"input_tokens": 10, "output_tokens": 2},
+                    "last_token_usage": {"input_tokens": 10, "total_tokens": 12},
+                    "model_context_window": 1000}}}),
+            json!({"timestamp": at(start + 100), "type": "event_msg",
+                "payload": {"type": "task_complete"}}),
+        ]
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+    };
+    let first = turn_lines(now() - 1_000);
+    std::fs::write(&rollout, first.join("\n")).unwrap();
+    host.start_task("hi");
+    let mut peer = tokio::time::timeout(WAIT, host.peers.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let init = peer.expect("initialize").await;
+    peer.reply(&init, json!({}));
+    peer.expect("initialized").await;
+    let start = peer.expect("thread/start").await;
+    peer.reply(
+        &start,
+        json!({"thread": {"id": "th-1", "path": rollout.to_string_lossy()}}),
+    );
+    let turn = peer.expect("turn/start").await;
+    peer.reply(&turn, json!({"turn": {"id": "u1"}}));
+    peer.notify(
+        "turn/completed",
+        json!({"threadId": "th-1", "turn": {"id": "u1", "status": "failed",
+            "error": {"message": "boom"}}}),
+    );
+    host.until("failed and kept", |h| {
+        h.record()["status"] == "failed" && h.record()["failedTurnEnds"].is_array()
+    })
+    .await;
+
+    let second = now() + 1;
+    host.call(
+        "session.prompt",
+        json!({"taskId": "task-1", "text": "again"}),
+    )
+    .await
+    .unwrap();
+    let again = peer.expect("turn/start").await;
+    peer.reply(&again, json!({"turn": {"id": "u2"}}));
+    peer.notify(
+        "turn/completed",
+        json!({"threadId": "th-1", "turn": {"id": "u2", "status": "completed"}}),
+    );
+    host.until("done", |h| h.record()["status"] == "done").await;
+    let both = [first, turn_lines(second)].concat();
+    std::fs::write(&rollout, both.join("\n")).unwrap();
+
+    let record = host.record();
+    assert_eq!(
+        record["failedTurnEnds"].as_array().map(Vec::len),
+        Some(1),
+        "{record}"
+    );
+    let history = host
+        .call("session.history", json!({"taskId": "task-1"}))
+        .await
+        .unwrap();
+    let turns = &history["stats"]["turns"];
+    assert_eq!(turns.as_array().map(Vec::len), Some(2), "{history}");
+    assert_eq!(turns[0]["failed"], true, "{history}");
+    assert!(turns[0].get("notRun").is_none(), "{history}");
+    assert!(turns[1].get("failed").is_none(), "{history}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_task_without_a_session_answers_not_found() {
     let host = Host::start(true).await;

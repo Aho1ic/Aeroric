@@ -2204,6 +2204,21 @@ impl TaskService {
         })
     }
 
+    /// 1205e: one of this task's turns ended failed at `at`
+    /// ([`reducer::note_failed_turn_end`]).
+    pub fn note_failed_turn_end(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        at: u64,
+    ) -> Result<Applied, TaskError> {
+        self.serial(|| {
+            self.metadata_one(project_id, task_id, Persist::Commit, |records| {
+                reducer::note_failed_turn_end(records, task_id, at)
+            })
+        })
+    }
+
     /// 交接换来源：清掉任务记下的会话，下一条消息起新会话（[`reducer::detach_session`]）。
     pub fn detach_session(&self, project_id: &str, task_id: &str) -> Result<Applied, TaskError> {
         self.serial(|| {

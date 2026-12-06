@@ -36,7 +36,7 @@ use aeroric_core::sessions::live::omp::driver::{
     version_supported as omp_version_supported, OmpLauncher, OmpStart,
 };
 use aeroric_core::sessions::live::remote;
-use aeroric_core::sessions::live::update::{SessionUpdate, SessionUpdateKind};
+use aeroric_core::sessions::live::update::{SessionUpdate, SessionUpdateKind, TurnEndReason};
 use aeroric_core::sessions::live::LiveStatusSink;
 use aeroric_core::sessions::turn_outcome::UnknownEnd;
 use aeroric_core::settings::get_login_shell_env;
@@ -159,7 +159,8 @@ impl LiveStatusSink for TaskServiceSink {
     }
 
     /// A3: a turn the agent ended on a state Aeroric does not know is kept on
-    /// the task's record, so its history grades it as not run.
+    /// the task's record, so its history grades it as not run; 1205e: any
+    /// other failed end too, so its history grades it as failed.
     fn update(&self, update: &SessionUpdate) {
         // D4 step 8: what a phone shows changed (an approval asked for or
         // settled, a turn started or ended); the phone event bridge pushes it.
@@ -185,8 +186,11 @@ impl LiveStatusSink for TaskServiceSink {
             }
             self.log.append("task-changed", data);
         }
+        // 1205e: every failed end is kept too, so the turn still reads
+        // failed after later turns (OMP and DSH transcripts say nothing).
         let SessionUpdateKind::TurnEnded {
-            raw_status: Some(status),
+            reason: TurnEndReason::Failed,
+            raw_status,
             error,
             ..
         } = &update.kind
@@ -201,10 +205,16 @@ impl LiveStatusSink for TaskServiceSink {
             Ok(Some(project_id)) => project_id,
             other => {
                 eprintln!(
-                    "[aeroric-host] unknown turn end of {task_id} not kept: no project ({other:?})"
+                    "[aeroric-host] failed turn end of {task_id} not kept: no project ({other:?})"
                 );
                 return;
             }
+        };
+        let Some(status) = raw_status else {
+            if let Err(error) = service.note_failed_turn_end(&project_id, task_id, update.at_ms) {
+                eprintln!("[aeroric-host] failed turn end of {task_id} not kept: {error}");
+            }
+            return;
         };
         let end = UnknownEnd {
             at: update.at_ms,

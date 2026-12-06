@@ -661,6 +661,32 @@ pub fn note_unknown_turn_end(
     (next, true)
 }
 
+/// 1205e: when each failed turn ended (ms, the last few), so `session.history`
+/// grades it as failed after later turns. OMP and DSH transcripts say nothing
+/// of a turn that failed, and the task's `failed` status only covers the
+/// latest one: once the next turn started, the failed one read 已完成.
+pub const FAILED_TURN_ENDS_FIELD: &str = "failedTurnEnds";
+const FAILED_TURN_ENDS_KEPT: usize = 50;
+
+pub fn note_failed_turn_end(records: &[Record], task_id: &str, at: u64) -> (Vec<Record>, bool) {
+    let mut next = records.to_vec();
+    let Some(updated) = next.iter_mut().find(|r| r.id() == Some(task_id)) else {
+        return (records.to_vec(), false);
+    };
+    let mut ends: Vec<Value> = updated
+        .get(FAILED_TURN_ENDS_FIELD)
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    ends.push(Value::from(at));
+    let extra = ends.len().saturating_sub(FAILED_TURN_ENDS_KEPT);
+    ends.drain(..extra);
+    updated
+        .0
+        .insert(FAILED_TURN_ENDS_FIELD.to_string(), Value::Array(ends));
+    (next, true)
+}
+
 /// #11（`useAppStartup.ts:67` + `appProjectState.ts:171-210`）：启动修复，规则全部在这里，
 /// 宿主交出来的只有事实（`live_task_ids`＝还挂着活子进程的 id、`is_dsh`＝宿主家族表对
 /// `agent` 的回答）。四条判据与旧客户端一字不差：活孩子还在 ⇒ 非 `detached` 的行改
@@ -1441,5 +1467,33 @@ mod tests {
         let ends = records[0].0[UNKNOWN_TURN_ENDS_FIELD].as_array().unwrap();
         assert_eq!(ends.len(), UNKNOWN_TURN_ENDS_KEPT);
         assert_eq!(ends.last().unwrap()["at"], json!(24));
+    }
+
+    /// 1205e: a failed turn's end is kept on the record, the last few only,
+    /// and survives the statuses that follow (the next turn runs, then ends).
+    #[test]
+    fn failed_turn_ends_are_kept_on_the_record() {
+        let (next, changed) = note_failed_turn_end(&[task(json!({}))], "t1", 7);
+        assert!(changed);
+        assert_eq!(next[0].0[FAILED_TURN_ENDS_FIELD], json!([7]));
+        let mut records = next;
+        for status in [TaskStatus::Failed, TaskStatus::Running, TaskStatus::Done] {
+            records = apply_status_transition(&records, "t1", status, None, None, 9).records;
+        }
+        assert_eq!(
+            crate::sessions::turn_outcome::failed_ends(&records[0]),
+            vec![7]
+        );
+
+        let (_, changed) = note_failed_turn_end(&[task(json!({}))], "nope", 7);
+        assert!(!changed, "no such task");
+
+        let mut records = vec![task(json!({}))];
+        for at in 0..60 {
+            records = note_failed_turn_end(&records, "t1", at).0;
+        }
+        let ends = records[0].0[FAILED_TURN_ENDS_FIELD].as_array().unwrap();
+        assert_eq!(ends.len(), FAILED_TURN_ENDS_KEPT);
+        assert_eq!(ends.last().unwrap(), &json!(59));
     }
 }

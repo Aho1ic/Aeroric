@@ -103,3 +103,4 @@ Status: implemented
   - 2026-11-17 在 Mac 上：`cargo test --workspace --no-fail-fast` 3730 个通过、1 个失败（`aeroric-cli --test agent_config_roots` 的 `serve ready timeout`，5 秒内宿主没就绪；单独重跑 3 次过 2 次，与本改动无关）；`cargo fmt --check`、`cargo clippy --workspace --all-targets -D warnings` 通过；`swift test --package-path macos/AeroricKit` 1099 个用例 0 失败（1 个跳过）；`pnpm verify-notes` 通过。`export-schema` 只改了 `session-live.schema.json`（加 `rawStatus`）和它的夹具；顺带出现的 `session-submission.schema.json` 既有漂移已还原。
   - 界面没有目检，记在路线文档 §8 待目检清单。
 - **2026-11-18 补强**：Claude 缺 `subtype`、omp 不带 `id` 的 `prompt_result`、未知结束落错回合、重启没清 `product_failure` 四处补上（B1-7），见 [全量审查 Batch 1](./2026-11-18-review-batch-1-core-gaps.md)。
+- **2026-12-06 扩展**：普通的失败结束（不带 `rawStatus`）也记到任务记录的 `failedTurnEnds` 上，历史把那一轮标成失败，见 [失败的回合在下一轮开始后仍显示失败](./2026-12-06-failed-turn-stays-failed.md)。

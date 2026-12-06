@@ -263,6 +263,34 @@ pub fn unknown_ends(record: &crate::storage::Record) -> Vec<UnknownEnd> {
         .unwrap_or_default()
 }
 
+/// The times this task's turns ended failed (`failedTurnEnds` on its record).
+pub fn failed_ends(record: &crate::storage::Record) -> Vec<u64> {
+    record
+        .get(crate::tasks::reducer::FAILED_TURN_ENDS_FIELD)
+        .and_then(Value::as_array)
+        .map(|ends| ends.iter().filter_map(Value::as_u64).collect())
+        .unwrap_or_default()
+}
+
+/// 1205e: the turn running when the host saw a turn end failed — the last one
+/// started by then — failed, whatever its transcript says. OMP and DSH write
+/// nothing of a failure, so without this a failed turn read 已完成 as soon as
+/// a later turn ran (the page's own mark covers only the latest turn). A turn
+/// already graded keeps its more specific reason.
+pub fn mark_failed_ends(turns: &mut [TurnStat], ends: &[u64]) {
+    for at in ends {
+        let Some(turn) = turns.iter_mut().rev().find(|t| t.started_at <= *at) else {
+            continue;
+        };
+        if turn.failed || turn.not_run.is_some() {
+            continue;
+        }
+        turn.failed = true;
+        turn.interrupted = false;
+        turn.unfinished = false;
+    }
+}
+
 /// Mark the turns the user undid or whose checks failed, matched to the
 /// ledger by start time as the change cost is.
 pub fn grade(turns: &mut [TurnStat], records: &[TurnRecord]) {
@@ -659,6 +687,79 @@ mod tests {
             serde_json::to_value(NotRunReason::UnknownEnd).unwrap(),
             json!("unknownEnd")
         );
+    }
+
+    /// 1205e: an OMP or DSH turn that failed (0.1 s, no answer) stays failed
+    /// once the next turn has run; the transcript alone reads it as done.
+    #[test]
+    fn a_failed_turn_stays_failed_after_the_next_turn() {
+        use crate::sessions::transcript_stats::{dsh, omp};
+        let user =
+            |s: &str| json!({"type": "message", "timestamp": t(s), "message": {"role": "user"}});
+        let omp_lines = lines(&[
+            user("00.000"),
+            user("05.000"),
+            json!({"type": "message", "timestamp": t("06.000"), "message": {
+                "role": "assistant", "content": [{"type": "text", "text": "好"}],
+                "usage": {"input": 10, "output": 2}}}),
+        ]);
+        let dsh_lines = lines(&[
+            json!({"time": 1_000, "type": "turn/start", "data": {}}),
+            json!({"time": 1_100, "type": "turn/end", "data": {}}),
+            json!({"time": 5_000, "type": "turn/start", "data": {}}),
+            json!({"time": 5_500, "type": "assistant/message", "data": {
+                "usage": {"inputTokens": 10, "outputTokens": 2}}}),
+            json!({"time": 6_000, "type": "turn/end", "data": {}}),
+        ]);
+        let omp_turns = omp(&omp_lines).unwrap().turns;
+        let omp_failed_at = omp_turns[0].started_at + 100;
+        for (mut turns, failed_at) in [
+            (omp_turns, omp_failed_at),
+            (dsh(&dsh_lines).unwrap().turns, 1_100),
+        ] {
+            assert_eq!(turns.len(), 2);
+            assert!(
+                !turns[0].failed,
+                "the transcript says nothing of the failure"
+            );
+            mark_failed_ends(&mut turns, &[failed_at]);
+            assert!(turns[0].failed && !turns[0].interrupted);
+            assert!(turns[0].not_run.is_none());
+            assert!(!turns[1].failed, "the next turn completed");
+        }
+
+        // A turn already graded keeps its reason; an end before any turn
+        // marks nothing; a stopped turn the host saw fail reads failed.
+        let mut turns = vec![
+            TurnStat {
+                started_at: 100,
+                not_run: Some(codex_not_run(&json!({
+                    "message": "429", "codex_error_info": "usage_limit_exceeded"
+                }))),
+                failed: true,
+                ..TurnStat::default()
+            },
+            TurnStat {
+                started_at: 200,
+                interrupted: true,
+                unfinished: true,
+                ..TurnStat::default()
+            },
+        ];
+        mark_failed_ends(&mut turns, &[50, 150, 250]);
+        assert_eq!(
+            turns[0].not_run.as_ref().map(|n| n.reason),
+            Some(NotRunReason::Quota)
+        );
+        assert!(turns[1].failed && !turns[1].interrupted && !turns[1].unfinished);
+
+        let record = crate::storage::Record(
+            json!({ "id": "t", "failedTurnEnds": [5, "bad", 9] })
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        assert_eq!(failed_ends(&record), vec![5, 9]);
     }
 
     /// B1-7: a turn graded "not run" at a restart carries no product
