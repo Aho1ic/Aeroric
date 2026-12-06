@@ -25,6 +25,8 @@ pub enum ToolGroup {
     Expert,
     /// 浏览器操作 v1：项目开了“浏览器操作”、会话在本机时提供。
     Browser,
+    /// 桌面操作 v1：项目开了“桌面操作”、会话在本机时提供。
+    Computer,
     Harness,
 }
 
@@ -77,6 +79,16 @@ pub const AERORIC_TOOLS: &[(&str, ToolGroup, ToolScope)] = &[
         ToolScope::ReadOnly,
     ),
     ("browser_finish", ToolGroup::Browser, ToolScope::Writes),
+    ("computer_open", ToolGroup::Computer, ToolScope::Writes),
+    ("computer_observe", ToolGroup::Computer, ToolScope::SendsOut),
+    ("computer_act", ToolGroup::Computer, ToolScope::Writes),
+    ("computer_wait", ToolGroup::Computer, ToolScope::ReadOnly),
+    (
+        "computer_request_user",
+        ToolGroup::Computer,
+        ToolScope::ReadOnly,
+    ),
+    ("computer_finish", ToolGroup::Computer, ToolScope::Writes),
 ];
 
 /// One tool of one launch.

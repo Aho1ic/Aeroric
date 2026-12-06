@@ -92,6 +92,34 @@ const helper = path.join(APP, "Contents/MacOS/aeroric-cli");
 copyFileSync(CLI_BINARY, `${helper}.new`);
 renameSync(`${helper}.new`, helper);
 
+// 桌面操作 v1：helper App 拷进 Contents/Helpers/，缓存的 cua-driver 拷进 helper 的 Contents/MacOS/。
+// cua-driver 按 scripts/cua-driver-ref.txt 钉死的 commit 在构建机上编好缓存（第一次约 5–20 分钟，之后只拷贝）；
+// 编不出来不让构建失败：helper 照样进包，面板会说“包里没有 cua-driver，桌面操作不可用”。
+const HELPER_SRC = path.join(path.dirname(APP), "Aeroric Computer Use.app");
+if (existsSync(HELPER_SRC)) {
+  console.log("native:build: [4b/6] copying Aeroric Computer Use.app into Contents/Helpers");
+  const helpersDir = path.join(APP, "Contents/Helpers");
+  mkdirSync(helpersDir, { recursive: true });
+  const helperApp = path.join(helpersDir, "Aeroric Computer Use.app");
+  run("helper-clean", "rm", ["-rf", helperApp]);
+  run("helper-copy", "ditto", [HELPER_SRC, helperApp]);
+  if (process.env.AERORIC_SKIP_CUA_DRIVER === "1") {
+    console.warn("native:build: AERORIC_SKIP_CUA_DRIVER=1 — helper has no cua-driver; desktop operation is unavailable");
+  } else {
+    const built = spawnSync("bash", [path.join(repoRoot, "scripts/native/build-cua-driver.sh")], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    const driver = built.status === 0 ? built.stdout.trim().split("\n").pop() : "";
+    if (driver && existsSync(driver)) {
+      copyFileSync(driver, path.join(helperApp, "Contents/MacOS/cua-driver"));
+    } else {
+      console.warn("native:build: cua-driver not built — helper has no cua-driver; desktop operation is unavailable");
+    }
+  }
+}
+
 console.log("native:build: [5/6] inside-out ad-hoc signing");
 run("sign", "bash", [path.join(repoRoot, "scripts/native/sign-local.sh"), APP]);
 

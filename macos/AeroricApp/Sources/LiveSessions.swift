@@ -9,6 +9,8 @@ extension SessionsClient: ArtifactActions {}
 extension SessionsClient: MemoryUseActions {}
 /// 浏览器操作 v1：浏览器面板。
 extension SessionsClient: BrowserActions {}
+/// 桌面操作 v1：“电脑”面板。
+extension SessionsClient: ComputerActions {}
 import AppKit
 import Foundation
 import UserNotifications
@@ -261,6 +263,15 @@ struct HostLiveSessionActions: LiveSessionActions {
     func browserApprovalFrame(taskID: String, requestID: String) async -> Data? {
         try? await client().browserReceiptFrame(taskId: taskID, receiptId: LiveBrowserApproval.receiptID(requestID),
                                                 after: false)
+    }
+
+    func computerDecide(taskID: String, requestID: String, scope: String) async throws {
+        try await client().computerDecide(taskId: taskID, requestId: requestID, scope: scope)
+    }
+
+    func computerApprovalFrame(taskID: String, requestID: String) async -> Data? {
+        try? await client().computerReceiptFrame(taskId: taskID, receiptId: LiveComputerApproval.receiptID(requestID),
+                                                 after: false)
     }
 
     func memoryUses(taskID: String) async throws -> [LiveMemoryUse] {

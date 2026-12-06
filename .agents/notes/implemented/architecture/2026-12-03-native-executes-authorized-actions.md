@@ -35,9 +35,9 @@ Status: implemented
 
 ## Consequences
 
-- 审批分流只认前缀：`aeroric-browser:` 开头的 `PermissionRequest` 由宿主的浏览器服务处理（`HostApprovals`），其余照旧交给 driver。没有替上游 Harness 批准它自己工具调用的代码路径。
+- 审批分流只认前缀：`aeroric-browser:` 开头的 `PermissionRequest` 由宿主的浏览器服务处理，`aeroric-computer:` 开头的由桌面服务处理（都登记在 `HostApprovals`），其余照旧交给 driver。没有替上游 Harness 批准它自己工具调用的代码路径。
 - “Aeroric 自己执行”扩大了原生端的攻击面：页面内容可能夹带对 Agent 的指令。缓解：
   - 页面内容进上下文前加边界标记；
   - 对外动作要用户批准；
   - 站点要授权。
-- 以后加 Computer 组时，同一原则要覆盖 helper App 的执行。到时候在桌面任务的笔记里引用本笔记，不另立原则。
+- Computer 组（2026-12-06 落地）沿用同一原则，覆盖 helper App 的执行，见 [桌面操作 v1](../feature/2026-12-05-desktop-use-v1.md)，没有另立原则。

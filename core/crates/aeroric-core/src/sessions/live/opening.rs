@@ -46,6 +46,9 @@ pub fn tool_uses(offered: Offered) -> String {
     if offered.browser {
         parts.push("用 Aeroric 的浏览器查网页、填表（提交、发送、登录等用 commit，要用户批准）");
     }
+    if offered.computer {
+        parts.push("在后台操作用户授权的 Mac App（computer_*）");
+    }
     format!("Aeroric 上下文工具：{}。", parts.join("、"))
 }
 

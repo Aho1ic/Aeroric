@@ -24,7 +24,7 @@ Status: implemented
 
 ## Decision
 
-2026-12-03 owner 采纳了报告 §7 Q1–Q14 的全部推荐，结论在路线 §9、§10（Q-N5a–Q-N5n）。实施分在 Trellis 父任务 `12-03-browser-computer-use` 下。浏览器部分已落地，见 [浏览器操作 v1](../feature/2026-12-04-browser-use-v1.md)；桌面部分待做。
+2026-12-03 owner 采纳了报告 §7 Q1–Q14 的全部推荐，结论在路线 §9、§10（Q-N5a–Q-N5n）。实施分在 Trellis 父任务 `12-03-browser-computer-use` 下。浏览器部分已落地，见 [浏览器操作 v1](../feature/2026-12-04-browser-use-v1.md)；桌面部分也已落地，见 [桌面操作 v1](../feature/2026-12-05-desktop-use-v1.md)。
 
 定下的做法：
 
@@ -84,7 +84,10 @@ Q12 的原则改动另见 [原生端在用户授权下执行](2026-12-03-native-
 ## Consequences
 
 - **浏览器**：P0 spike（任务 `12-03-bcu-browser-spike`）和浏览器 v1 都已完成。v1 没有用 agent-browser 做引擎，改成自写 CDP：spike 发现它会按角色和名字重新解析旧 ref。取舍见 [浏览器操作 v1](../feature/2026-12-04-browser-use-v1.md)。
-- **桌面**：还没开始，下面的风险里关于后台机制、签名和私有接口的几条，留给桌面任务处理。
+- **桌面**：P0 spike（任务 `12-05-bcu-desktop-spike`）和桌面 v1 都已完成，引擎用了嵌入模式的 Cua Driver，授权给稳定签名的 helper App。下面三条风险的落地情况：
+  - 后台机制：spike 实测原生 App 后台 72 步全部成功，Electron 和只有画布的 App 由 driver 结构化拒绝；私有接口的风险仍在，系统大版本升级后先跑 spike 套件再放行。
+  - 签名：helper 用构建机上的长期自签证书签名，授权按 bundle id + 证书认，重建不丢。另外发现嵌在 Aeroric.app 里启动时屏幕录制读不到授权，改为装一份副本到数据目录再启动。
+  - 执行原则：随浏览器 v1 已改（见 [原生端在用户授权下执行](2026-12-03-native-executes-authorized-actions.md)）。
 
 风险：
 

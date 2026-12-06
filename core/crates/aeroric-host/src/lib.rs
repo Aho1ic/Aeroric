@@ -10,6 +10,7 @@ pub mod browser;
 pub mod builtin_skills_services;
 pub mod canvas_services;
 pub mod codec;
+pub mod computer;
 pub mod connection_services;
 pub mod database_services;
 pub mod diagnostic_report_services;

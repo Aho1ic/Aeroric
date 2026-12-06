@@ -107,6 +107,10 @@ public protocol LiveSessionActions {
     func browserDecide(taskID: String, requestID: String, scope: String) async throws
     /// 浏览器操作 v1：对外动作审批卡上“动作前”的截图。
     func browserApprovalFrame(taskID: String, requestID: String) async -> Data?
+    /// 桌面操作 v1：桌面审批卡在 Mac 上的选项（`once` `task` `always` `deny`）。
+    func computerDecide(taskID: String, requestID: String, scope: String) async throws
+    /// 桌面操作 v1：对外动作审批卡上“动作前”的窗口截图。
+    func computerApprovalFrame(taskID: String, requestID: String) async -> Data?
 }
 
 extension LiveSessionActions {
@@ -114,6 +118,10 @@ extension LiveSessionActions {
         throw LiveSessionError.unsupported("这个宿主不支持浏览器操作")
     }
     public func browserApprovalFrame(taskID: String, requestID: String) async -> Data? { nil }
+    public func computerDecide(taskID: String, requestID: String, scope: String) async throws {
+        throw LiveSessionError.unsupported("这个宿主不支持桌面操作")
+    }
+    public func computerApprovalFrame(taskID: String, requestID: String) async -> Data? { nil }
     public func memoryUses(taskID: String) async throws -> [LiveMemoryUse] {
         throw LiveSessionError.unsupported("这个宿主不支持记忆")
     }
@@ -997,6 +1005,20 @@ public final class LiveSessionStore {
 
     public func browserApprovalFrame(_ id: String) async -> Data? {
         await actions.browserApprovalFrame(taskID: taskID, requestID: id)
+    }
+
+    /// 桌面操作 v1：App 卡的“总是允许这个 App”走 `computer.decide`，作为“本任务允许”提交。
+    public func computerAlways(_ id: String) async {
+        guard approvals.submit(id, .allowForSession) != nil else { return }
+        do {
+            try await actions.computerDecide(taskID: taskID, requestID: id, scope: "always")
+        } catch {
+            approvals.submitFailed(id, .classify(error))
+        }
+    }
+
+    public func computerApprovalFrame(_ id: String) async -> Data? {
+        await actions.computerApprovalFrame(taskID: taskID, requestID: id)
     }
 
     public func respond(_ id: String, _ decision: LiveDecision) async {

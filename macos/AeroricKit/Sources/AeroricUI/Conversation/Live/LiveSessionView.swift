@@ -552,7 +552,9 @@ public struct LiveSessionView: View {
             request: request, phase: store.approvals.phase(request.id), enabled: true,
             agentLabel: store.family == "omp" ? "omp · \(request.kind)" : nil,
             onAlways: request.kind == LiveBrowserApproval.siteKind
-                ? { Task { await store.browserAlways(request.id) } } : nil,
+                ? { Task { await store.browserAlways(request.id) } }
+                : request.kind == LiveComputerApproval.appKind
+                ? { Task { await store.computerAlways(request.id) } } : nil,
             preview: browserPreviews[request.id],
             onDecide: { decision in Task { await store.respond(request.id, decision) } },
             onBeginDeny: { store.beginDeny(request.id) },
@@ -560,9 +562,14 @@ public struct LiveSessionView: View {
             onCancelDeny: { store.cancelDeny(request.id) }
         )
         .task(id: request.id) {
-            guard request.kind == LiveBrowserApproval.commitKind, browserPreviews[request.id] == nil,
-                  let data = await store.browserApprovalFrame(request.id), let image = NSImage(data: data)
-            else { return }
+            guard browserPreviews[request.id] == nil else { return }
+            // 浏览器 / 桌面的对外动作卡：附上动作前的截图。
+            let data: Data? = switch request.kind {
+            case LiveBrowserApproval.commitKind: await store.browserApprovalFrame(request.id)
+            case LiveComputerApproval.commitKind: await store.computerApprovalFrame(request.id)
+            default: nil
+            }
+            guard let data, let image = NSImage(data: data) else { return }
             browserPreviews[request.id] = image
         }
     }

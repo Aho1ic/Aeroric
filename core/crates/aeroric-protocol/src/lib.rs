@@ -7,6 +7,7 @@
 //! here is generated into `contracts/native/v1/` by `bin/export-schema.rs`; the
 //! Swift and TypeScript decoders read the same fixtures.
 
+pub mod actions;
 pub mod artifacts;
 pub mod attention;
 pub mod board;
@@ -15,6 +16,7 @@ pub mod budget;
 pub mod capability;
 pub mod change_review;
 pub mod checkpoint;
+pub mod computer;
 pub mod delegation;
 pub mod delivery;
 pub mod envelope;

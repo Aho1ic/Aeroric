@@ -6,6 +6,7 @@ const ALL: Offered = Offered {
     references: true,
     expert: true,
     browser: true,
+    computer: true,
 };
 
 #[test]

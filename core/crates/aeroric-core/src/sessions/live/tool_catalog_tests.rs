@@ -9,6 +9,7 @@ fn offered() -> Offered {
         references: false,
         expert: true,
         browser: false,
+        computer: false,
     }
 }
 

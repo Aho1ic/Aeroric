@@ -25,4 +25,16 @@ for helper in "$CONTENTS/MacOS/"*; do
   codesign --verify --strict "$helper"
 done
 
+# 桌面操作 v1：helper App 要能通过校验；ad-hoc 签名只警告（授权在下次构建后会失效）。
+for nested in "$CONTENTS/Helpers/"*.app; do
+  codesign --verify --strict "$nested"
+  requirement="$(codesign -dr - "$nested" 2>&1 | grep designated || true)"
+  if [[ "$requirement" == *"certificate leaf"* ]]; then
+    echo "verify-bundle: $(basename "$nested") signed with a fixed certificate"
+  else
+    echo "verify-bundle: WARNING $(basename "$nested") is ad-hoc ($requirement)" >&2
+  fi
+  [[ -x "$nested/Contents/MacOS/cua-driver" ]] || echo "verify-bundle: WARNING $(basename "$nested") has no cua-driver" >&2
+done
+
 echo "verify-bundle: intact — $(basename "$APP") and all helpers signed"

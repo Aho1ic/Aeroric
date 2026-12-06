@@ -45,6 +45,7 @@ mod browser;
 mod budget;
 mod capability;
 mod changes;
+mod computer;
 mod delegation;
 mod delivery;
 mod discussion;
@@ -235,6 +236,8 @@ pub fn register_session_live_services(
     // idempotency key with the first result (after they are registered).
     // 浏览器操作 v1（在 once 之前注册：browser_act 带幂等键）。
     browser::install(set, &live);
+    // 桌面操作 v1（同样在 once 之前：computer_act 带幂等键）。
+    computer::install(set, &live);
     once::install(set, &live);
 }
 

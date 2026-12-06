@@ -204,7 +204,7 @@ struct TaskWorkspaceView: View {
     @State private var originFor: String?
     @AppStorage(NewSessionLayout.defaultHarnessKey) private var defaultHarness = "codex"
     /// 2026-10-30: 改动 and Git 日志 became one Git tab (the Git page moved here).
-    enum AuxiliaryTab: Hashable { case details, progress, changes, files, git, browser }
+    enum AuxiliaryTab: Hashable { case details, progress, changes, files, git, browser, computer }
     /// B4′: the selected task's checkpoint (进度), re-read while that tab shows.
     @State private var checkpoint: LiveCheckpoint?
     @State private var checkpointBranchOf: String?
@@ -558,6 +558,7 @@ struct TaskWorkspaceView: View {
             .init(value: .changes, title: "改动", systemImage: "plusminus"),
             .init(value: .files, title: "文件", systemImage: "folder"),
             .init(value: .browser, title: "浏览器", systemImage: "globe"),
+            .init(value: .computer, title: "电脑", systemImage: "macwindow"),
             .init(value: .git, title: GitPageText.tabTitle("Git", count: gitStore.changes.count),
                   systemImage: "arrow.triangle.branch"),
         ])
@@ -588,6 +589,10 @@ struct TaskWorkspaceView: View {
                 // 浏览器面板只在显示时才拉画面（离开就停）。
                 if auxiliaryTab == .browser {
                     auxiliaryBrowser
+                }
+                // “电脑”面板同样只在显示时才取窗口截图。
+                if auxiliaryTab == .computer {
+                    auxiliaryComputer
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -702,6 +707,19 @@ struct TaskWorkspaceView: View {
                 .id(task.id)
         } else {
             Text("选择一个会话查看它的浏览器。")
+                .font(.system(size: AeroricType.secondary))
+                .foregroundStyle(AeroricColor.textSecondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    /// 桌面操作 v1：所选任务的“电脑”面板（授权引导、窗口画面、回执、项目设置）。
+    @ViewBuilder private var auxiliaryComputer: some View {
+        if let task = selectedTask, let client = services.sessionsClient {
+            ComputerPanelHost(taskID: task.id, projectID: task.projectID, actions: client)
+                .id(task.id)
+        } else {
+            Text("选择一个会话查看它操作的 App。")
                 .font(.system(size: AeroricType.secondary))
                 .foregroundStyle(AeroricColor.textSecondary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

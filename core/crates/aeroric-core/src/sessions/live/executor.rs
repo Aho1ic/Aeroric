@@ -198,6 +198,8 @@ const RESUME_BRIEF_AFTER_MS: u64 = 60 * 60 * 1000;
 
 /// 浏览器操作 v1：按项目回答“开了浏览器操作吗”。
 pub type BrowserEnabled = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+/// 桌面操作 v1：项目开没开“桌面操作”，宿主的桌面服务回答。
+pub type ComputerEnabled = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 pub struct StructuredExecutor {
     inner: Arc<dyn TaskExecutor>,
@@ -251,6 +253,7 @@ pub struct StructuredExecutor {
     idle_release: Mutex<Option<Arc<dyn IdleReleasePolicy>>>,
     /// 浏览器操作 v1：项目开没开“浏览器操作”，由宿主给出（数据在 `<data>/browser`）。
     browser_enabled: Mutex<Option<BrowserEnabled>>,
+    computer_enabled: Mutex<Option<ComputerEnabled>>,
     /// 浏览器操作 v1：宿主自己发起的审批（不归 driver 管）。
     host_approvals: Arc<super::host_approvals::HostApprovals>,
 }
@@ -404,6 +407,7 @@ impl StructuredExecutor {
             claude_launchers: Mutex::default(),
             idle_release: Mutex::default(),
             browser_enabled: Mutex::default(),
+            computer_enabled: Mutex::default(),
             host_approvals: Arc::default(),
         });
         let weak: Weak<Self> = Arc::downgrade(&executor);
@@ -502,6 +506,10 @@ impl StructuredExecutor {
     }
 
     /// 浏览器操作 v1：项目是否提供 Browser 工具组。
+    pub fn set_computer_policy(&self, policy: ComputerEnabled) {
+        *self.computer_enabled.lock() = Some(policy);
+    }
+
     pub fn set_browser_policy(&self, policy: BrowserEnabled) {
         *self.browser_enabled.lock() = Some(policy);
     }
@@ -928,10 +936,16 @@ impl StructuredExecutor {
                 references: true,
                 expert: true,
                 browser: true,
+                computer: true,
             };
         }
         let browser = self
             .browser_enabled
+            .lock()
+            .clone()
+            .is_some_and(|enabled| enabled(project_id));
+        let computer = self
+            .computer_enabled
             .lock()
             .clone()
             .is_some_and(|enabled| enabled(project_id));
@@ -941,6 +955,7 @@ impl StructuredExecutor {
             references: !self.references.list().is_empty(),
             expert: self.delegations.expert().is_some(),
             browser,
+            computer,
         }
     }
 

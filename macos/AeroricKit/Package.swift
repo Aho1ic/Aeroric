@@ -14,6 +14,8 @@ let package = Package(
         .library(name: "AeroricProtocol", targets: ["AeroricProtocol"]),
         .library(name: "AeroricClient", targets: ["AeroricClient"]),
         .library(name: "AeroricUI", targets: ["AeroricUI"]),
+        // 桌面操作 v1：helper App 的纯逻辑（控制协议、cua-driver 启动参数），能单测。
+        .library(name: "AeroricComputerUseKit", targets: ["AeroricComputerUseKit"]),
     ],
     dependencies: [
         .package(
@@ -29,6 +31,7 @@ let package = Package(
     ],
     targets: [
         .target(name: "AeroricProtocol"),
+        .target(name: "AeroricComputerUseKit"),
         .target(name: "AeroricClient", dependencies: ["AeroricProtocol"]),
         .target(
             name: "AeroricUI",
@@ -40,6 +43,7 @@ let package = Package(
         ),
         .testTarget(name: "AeroricProtocolTests", dependencies: ["AeroricProtocol"]),
         .testTarget(name: "AeroricClientTests", dependencies: ["AeroricClient", "AeroricProtocol"]),
+        .testTarget(name: "AeroricComputerUseKitTests", dependencies: ["AeroricComputerUseKit"]),
         .testTarget(name: "AeroricUIUnitTests", dependencies: ["AeroricUI", "AeroricClient", "AeroricProtocol"]),
     ]
 )

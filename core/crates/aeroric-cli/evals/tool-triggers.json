@@ -338,6 +338,79 @@
         {"prompt": "停一下，等我批准。", "instead": "none"},
         {"prompt": "把今天的进展写进黑板。", "instead": "board_write"}
       ]
+    },
+    "computer_open": {
+      "should": [
+        "在文本编辑里新建一个文档，把这段会议纪要写进去。",
+        "用计算器帮我算一下这几个数的和，就在那个 App 里算。",
+        "打开备忘录，把今天的待办记进去。"
+      ],
+      "shouldNot": [
+        {"prompt": "打开 https://example.com 看看价格。", "instead": "browser_open"},
+        {"prompt": "看看文本编辑窗口里现在有什么。", "instead": "computer_observe"},
+        {"prompt": "把仓库里的 notes.md 改一下。", "instead": "none"}
+      ]
+    },
+    "computer_observe": {
+      "should": [
+        "看一下那个 App 窗口里现在有哪些按钮。",
+        "刚才输入之后，再看看文档里显示的是什么。",
+        "截一张那个窗口的图，我确认一下。"
+      ],
+      "shouldNot": [
+        {"prompt": "打开文本编辑。", "instead": "computer_open"},
+        {"prompt": "在文档里输入一行标题。", "instead": "computer_act"},
+        {"prompt": "看看网页上有哪些按钮。", "instead": "browser_observe"}
+      ]
+    },
+    "computer_act": {
+      "should": [
+        "在文档里输入“周报”两个字。",
+        "点一下计算器上的等号。",
+        "用菜单 文件 > 存储 把文档存起来。",
+        "消息写好了，点发送。"
+      ],
+      "shouldNot": [
+        {"prompt": "刚才那个发送在等我批准，继续等结果。", "instead": "computer_wait"},
+        {"prompt": "要登录这个 App，密码我自己输。", "instead": "computer_request_user"},
+        {"prompt": "在网页的搜索框里输入关键词。", "instead": "browser_act"}
+      ]
+    },
+    "computer_wait": {
+      "should": [
+        "刚才那个操作在等我批准，继续等结果。",
+        "App 还在加载，等两秒再看。",
+        "等我在卡片上点了允许之后再继续。"
+      ],
+      "shouldNot": [
+        {"prompt": "现在点一下“完成”。", "instead": "computer_act"},
+        {"prompt": "等网页上出现“提交成功”。", "instead": "browser_wait"},
+        {"prompt": "跑一下单元测试，看有没有失败的。", "instead": "none"}
+      ]
+    },
+    "computer_request_user": {
+      "should": [
+        "这个 App 要我登录，你停下让我来。",
+        "弹出了一个你判断不了的选择框，交给我。",
+        "要选哪个账号我自己来选。"
+      ],
+      "shouldNot": [
+        {"prompt": "在文档里补一句结尾。", "instead": "computer_act"},
+        {"prompt": "网页上要扫码登录，交给我。", "instead": "browser_request_user"},
+        {"prompt": "把竞品调研分给一个子会话去做。", "instead": "delegate"}
+      ]
+    },
+    "computer_finish": {
+      "should": [
+        "文档写完了，不用再操作那个 App 了，收尾吧。",
+        "桌面上的事都做完了，结束操作电脑。",
+        "不需要再动我的 App 了，停下来。"
+      ],
+      "shouldNot": [
+        {"prompt": "再打开计算器算一下。", "instead": "computer_open"},
+        {"prompt": "资料查完了，把浏览器关掉。", "instead": "browser_finish"},
+        {"prompt": "把桌面操作做到哪一步记到黑板上。", "instead": "board_write"}
+      ]
     }
   }
 }

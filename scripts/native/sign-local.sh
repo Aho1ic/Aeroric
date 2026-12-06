@@ -51,6 +51,34 @@ sign() {
   return 1
 }
 
+# 桌面操作 v1：Contents/Helpers/ 里的 helper App 先签（由内到外），用构建机上的固定证书：
+# macOS 的辅助功能、屏幕录制授权认“bundle id + 证书”，ad-hoc 签名每次构建都会让授权失效。
+# 证书在专用钥匙串文件里（scripts/native/make-signing-cert.sh 建的），不碰登录钥匙串。
+COMPUTER_IDENTITY="${AERORIC_COMPUTER_SIGN_IDENTITY:-Aeroric Local Signing}"
+COMPUTER_KEYCHAIN="${AERORIC_COMPUTER_SIGN_KEYCHAIN:-$HOME/aeroric-build/signing/aeroric-local.keychain-db}"
+for nested in "$CONTENTS/Helpers/"*.app; do
+  nested_identity="-"
+  keychain_args=()
+  if [[ -f "$COMPUTER_KEYCHAIN" ]] && security find-identity -p codesigning "$COMPUTER_KEYCHAIN" | grep -Fq "\"$COMPUTER_IDENTITY\""; then
+    pass_file="$(dirname "$COMPUTER_KEYCHAIN")/keychain.pass"
+    [[ -f "$pass_file" ]] && security unlock-keychain -p "$(cat "$pass_file")" "$COMPUTER_KEYCHAIN"
+    nested_identity="$COMPUTER_IDENTITY"
+    keychain_args=(--keychain "$COMPUTER_KEYCHAIN")
+  else
+    echo "sign-local: WARNING no \"$COMPUTER_IDENTITY\" in $COMPUTER_KEYCHAIN; signing $(basename "$nested") ad-hoc —" \
+      "its Accessibility / Screen Recording grants will not survive the next build" >&2
+  fi
+  nested_exe="$(plutil -extract CFBundleExecutable raw "$nested/Contents/Info.plist")"
+  for inner in "$nested/Contents/MacOS/"*; do
+    [[ "$(basename "$inner")" == "$nested_exe" ]] && continue
+    echo "sign-local: nested helper $(basename "$nested")/$(basename "$inner") (${nested_identity/#-/ad-hoc})"
+    codesign --force --timestamp=none ${keychain_args[@]+"${keychain_args[@]}"} --sign "$nested_identity" "$inner"
+  done
+  echo "sign-local: nested app $(basename "$nested") (${nested_identity/#-/ad-hoc})"
+  codesign --force --timestamp=none ${keychain_args[@]+"${keychain_args[@]}"} --sign "$nested_identity" "$nested"
+  codesign --verify --strict "$nested"
+done
+
 for helper in "$CONTENTS/MacOS/"*; do
   # Skip the main executable; it is re-signed by the bundle signature below.
   if [[ "$(basename "$helper")" == "$EXECUTABLE" ]]; then

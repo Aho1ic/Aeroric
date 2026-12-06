@@ -12,6 +12,7 @@ pub mod browser;
 pub mod budget;
 pub mod canvas;
 pub mod clock;
+pub mod computer;
 pub mod connections;
 pub mod context;
 pub mod database;

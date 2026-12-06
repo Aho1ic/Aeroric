@@ -77,6 +77,24 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.aeroric.native.dev
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_FILE: AeroricApp/Info.plist
+  # 桌面操作 v1（任务 12-05-bcu-desktop-v1）：helper App。系统的辅助功能、屏幕录制授权记在它名下；
+  # 它拉起嵌入模式的 cua-driver。native:build 把它拷进 Aeroric.app/Contents/Helpers/，再把缓存的
+  # cua-driver 拷进它的 Contents/MacOS/，用构建机上的固定证书（Aeroric Local Signing）签名。
+  AeroricComputerUse:
+    type: application
+    platform: macOS
+    sources:
+      - path: AeroricComputerUse/Sources
+    dependencies:
+      - package: AeroricKit
+        product: AeroricComputerUseKit
+    settings:
+      base:
+        PRODUCT_NAME: Aeroric Computer Use
+        EXECUTABLE_NAME: AeroricComputerUse
+        PRODUCT_BUNDLE_IDENTIFIER: com.aeroric.computeruse
+        INFOPLIST_FILE: AeroricComputerUse/Info.plist
+        OTHER_LDFLAGS: "-framework Security"
   # AP0 batch-1 real-sandbox probe carrier (MIGRATION_PLAN.md §D AP0;
   # .trellis/tasks/10-12-ap0-store-local-feasibility prd Q1=A).
   # Isolated bundle id so TCC/Keychain/container stay separate from
@@ -119,6 +137,7 @@ schemes:
     build:
       targets:
         AeroricNative: all
+        AeroricComputerUse: all
         AeroricNativeUITests: [test]
     run:
       config: Debug
