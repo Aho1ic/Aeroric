@@ -13,7 +13,7 @@ use super::tool_catalog::Offered;
 pub const PURPOSE_HEADER: &str = "# Aeroric 能做什么";
 /// The pointers part's heading; also `instructions` in the bill.
 pub const POINTERS_HEADER: &str = "# Aeroric 里能查的";
-pub const PURPOSE_BUDGET_CHARS: usize = 480;
+pub const PURPOSE_BUDGET_CHARS: usize = 600;
 pub const POINTERS_BUDGET_CHARS: usize = 600;
 /// The memory profile keeps its own budget (`PROFILE_BUDGET_CHARS`); the
 /// whole stays under this, the pointers giving way first.
@@ -44,10 +44,10 @@ pub fn tool_uses(offered: Offered) -> String {
         parts.push("遇到难点时请教一个更强的专家模型（ask_expert）");
     }
     if offered.browser {
-        parts.push("用 Aeroric 的浏览器查网页、填表（提交、发送、登录等用 commit，要用户批准）");
+        parts.push("要看网页、查线上资料、在真实页面上验证或填表时，直接用 Aeroric 的浏览器（从 browser_open 开始，不用先问；访问授权和提交、发送、登录等 commit 动作由 Aeroric 请用户批准）");
     }
     if offered.computer {
-        parts.push("在后台操作用户授权的 Mac App（computer_*）");
+        parts.push("任务要动 Mac App 时，直接在后台操作它（从 computer_open 开始，不用先问；App 授权由 Aeroric 请用户批准）");
     }
     format!("Aeroric 上下文工具：{}。", parts.join("、"))
 }

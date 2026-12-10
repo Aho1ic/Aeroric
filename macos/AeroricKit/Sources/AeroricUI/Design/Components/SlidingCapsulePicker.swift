@@ -31,12 +31,15 @@ public struct SlidingCapsulePicker<Option: Hashable>: View {
         public let systemImage: String?
         /// An asset-catalog image; wins over `systemImage`.
         public let asset: String?
+        /// One of Aeroric's own icons, in colour; wins over `systemImage`.
+        public let glyph: AeroricGlyph?
         public let isEnabled: Bool
         public let help: String?
         public var id: Option { value }
 
         public init(value: Option, title: String, systemImage: String? = nil, asset: String? = nil,
-                    isEnabled: Bool = true, help: String? = nil) {
+                    glyph: AeroricGlyph? = nil, isEnabled: Bool = true, help: String? = nil) {
+            self.glyph = glyph
             self.value = value
             self.title = title
             self.systemImage = systemImage
@@ -88,7 +91,7 @@ public struct SlidingCapsulePicker<Option: Hashable>: View {
     /// Pure: whether `segment` shows its title for `selection`. A segment
     /// without an image always keeps its title so it is never blank.
     static func showsTitle(_ segment: Segment, selection: Option, mode: TitleMode) -> Bool {
-        let hasImage = segment.asset != nil || segment.systemImage != nil
+        let hasImage = segment.asset != nil || segment.glyph != nil || segment.systemImage != nil
         return mode == .always || !hasImage || segment.value == selection
     }
 
@@ -159,6 +162,8 @@ public struct SlidingCapsulePicker<Option: Hashable>: View {
             HStack(spacing: AeroricSpace.s) {
                 if let asset = segment.asset {
                     Image(asset).resizable().scaledToFit().frame(width: iconSide, height: iconSide)
+                } else if let glyph = segment.glyph {
+                    GlyphIcon(glyph, size: iconSide + 2)
                 } else if let symbol = segment.systemImage {
                     Image(systemName: symbol).font(.system(size: iconSide - 3, weight: .medium))
                 }

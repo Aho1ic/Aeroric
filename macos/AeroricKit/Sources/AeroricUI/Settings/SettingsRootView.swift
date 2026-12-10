@@ -165,7 +165,7 @@ public struct SettingsRootView<State: SettingsStateProviding>: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: AeroricSpace.xs) {
             Text(pane.title)
-                .font(.system(size: 22, weight: .semibold))
+                .font(.system(size: 19, weight: .semibold))
                 .accessibilityIdentifier("settings.page.title")
             Text(pane.subtitle)
                 .font(.system(size: AeroricType.secondary))
@@ -182,6 +182,11 @@ public struct SettingsRootView<State: SettingsStateProviding>: View {
                     content(pane)
                 }
                 .padding(AeroricSpace.xxxl)
+                // 2026-12-10 (user: switches and some pages' text too large on
+                // a 4K screen): small system controls throughout, and text a
+                // pane leaves unstyled at the secondary size, not 13 pt body.
+                .controlSize(.small)
+                .font(.system(size: AeroricType.secondary))
                 .frame(maxWidth: 680, alignment: .leading)
                 // 2026-10-29: the column is centred in the pane.
                 .frame(maxWidth: .infinity, alignment: .center)
@@ -227,7 +232,8 @@ public struct SettingsRootView<State: SettingsStateProviding>: View {
         case .shortcuts:
             ShortcutsSettingsPane()
         case .agents:
-            AgentsSettingsPane(openAgentConfig: state.settingsOpenAgentConfig, expert: state.settingsExpert)
+            AgentsSettingsPane(openAgentConfig: state.settingsOpenAgentConfig, expert: state.settingsExpert,
+                               configurations: state.settingsConfigurations)
         case .legacyCleanup:
             if let cleanup = state.legacyCleanup {
                 SettingsCard { LegacyCleanupEntry(store: cleanup).padding(.vertical, AeroricSpace.l) }
@@ -240,6 +246,8 @@ public struct SettingsRootView<State: SettingsStateProviding>: View {
             MemorySettingsPane(open: opener(.memory))
         case .diagnostics:
             if let exporter = state.settingsDiagnosticsExporter { DiagnosticsExportCard(export: exporter) }
+        case .tools:
+            ToolsSettingsPane(actions: state.settingsToolActions, projects: state.settingsProjects)
         case .skills:
             SkillsSettingsPane(openSkills: opener(.skills))
         case .references:

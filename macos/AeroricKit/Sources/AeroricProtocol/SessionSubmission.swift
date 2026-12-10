@@ -171,7 +171,8 @@ public struct NativeSubmissionReceipt: Decodable, Equatable, Sendable {
                 "configuration": true, "model": request.selectedModel != nil,
                 "effort": request.reasoningEffort != nil, "permission": true,
                 "attachments": false, "worktree": false, "recipe": false,
-                "team": false, "review": false, "evolution": false,
+                // 目检 1204a: the review loop is wired; core reports it either way.
+                "team": false, "review": request.review, "evolution": false,
                 // B4-CU-01: core reports clarify on every accepted receipt.
                 "clarify": request.clarify,
             ]
@@ -179,7 +180,7 @@ public struct NativeSubmissionReceipt: Decodable, Equatable, Sendable {
             if request.isolated { expected["isolated"] = true }
             guard taskId == request.submissionId, reasons.isEmpty,
                   request.attachments.isEmpty, request.worktree == nil, request.recipeId == nil,
-                  !request.team, !request.review, !request.evolution,
+                  !request.team, !request.evolution,
                   options.count == expected.count, Set(options.map(\.option)).count == expected.count
             else { return false }
             return options.allSatisfy { expected[$0.option] == $0.applied }

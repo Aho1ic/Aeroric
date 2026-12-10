@@ -15,7 +15,7 @@ public enum SettingsPane: String, CaseIterable, Identifiable, Sendable {
     case general, appearance, notifications, shortcuts
     case agents, legacyCleanup
     case imports, storage, memory, diagnostics
-    case skills, references, remote, connection
+    case tools, skills, references, remote, connection
     case git, worktrees
     case about
 
@@ -33,6 +33,7 @@ public enum SettingsPane: String, CaseIterable, Identifiable, Sendable {
         case .storage: "存储"
         case .memory: "记忆与整理"
         case .diagnostics: "诊断"
+        case .tools: "浏览器与电脑"
         case .skills: "技能与扩展"
         case .references: "参考代码库"
         case .remote: "远程与手机"
@@ -55,6 +56,7 @@ public enum SettingsPane: String, CaseIterable, Identifiable, Sendable {
         case .storage: "Aeroric 的数据占了多少磁盘，各放在哪"
         case .memory: "项目记忆、后台整理与按意思找"
         case .diagnostics: "导出脱敏的诊断报告，用来排查问题"
+        case .tools: "Agent 能不能用浏览器和 Mac App，以及长期授权"
         case .skills: "Agent 能用的技能，以及 MCP 服务器、Hook 与插件"
         case .references: "给 Agent 查阅的外部代码库"
         case .remote: "与手机配对、管理已配对的设备、查看远程访问记录"
@@ -77,6 +79,7 @@ public enum SettingsPane: String, CaseIterable, Identifiable, Sendable {
         case .storage: "internaldrive"
         case .memory: "brain.head.profile"
         case .diagnostics: "stethoscope"
+        case .tools: "macwindow.on.rectangle"
         case .skills: "puzzlepiece.extension"
         case .references: "books.vertical"
         case .remote: "iphone.radiowaves.left.and.right"
@@ -92,7 +95,7 @@ public enum SettingsPane: String, CaseIterable, Identifiable, Sendable {
         case .general, .appearance, .notifications, .shortcuts: .app
         case .agents, .legacyCleanup: .agents
         case .imports, .storage, .memory, .diagnostics: .data
-        case .skills, .references, .remote, .connection: .integrations
+        case .tools, .skills, .references, .remote, .connection: .integrations
         case .git, .worktrees: .coding
         case .about: .about
         }
@@ -143,6 +146,7 @@ public enum SettingsIndex {
         entry(.general, "导入的会话显示“已导入”", "侧栏"),
         entry(.appearance, "外观", "主题 浅色 深色 跟随系统 暗色"),
         entry(.appearance, "材质", "玻璃 经典 透明"),
+        entry(.appearance, "我的消息颜色", "会话框 消息 气泡 颜色 渐变 自定义"),
         entry(.appearance, "会话中文字体", "字体 更纱 苹方"),
         entry(.appearance, "正文", "字号 界面文字 大小"),
         entry(.appearance, "会话", "字号 消息 大小"),
@@ -155,7 +159,9 @@ public enum SettingsIndex {
         entry(.shortcuts, "命令面板", "⌘K 快捷键"),
         entry(.shortcuts, "发送", "⌘↩ 快捷键"),
         entry(.agents, "默认 Harness", "新会话 Codex Claude DSH omp"),
-        entry(.agents, "每个项目记住新会话的选择", "配置 模型 思考强度 权限 记住"),
+        entry(.agents, "每个项目记住新会话的选择", "配置 模型 思考强度 推理强度 权限 记住"),
+        entry(.tools, "浏览器操作", "网页 网站 授权 阻止 browser"),
+        entry(.tools, "电脑操作", "桌面 Mac App 授权 辅助功能 屏幕录制 computer use"),
         entry(.agents, "管理 Agent 配置", "第三方 API 连接 号池 路由 升级"),
         entry(.agents, "专家模型", "求助专家 Smart Friend"),
         entry(.legacyCleanup, "旧版 Agent 清理", "自定义 Agent"),
@@ -279,7 +285,8 @@ public struct SettingsRow<Control: View>: View {
     public var body: some View {
         HStack(alignment: .center, spacing: AeroricSpace.xl) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: AeroricType.body))
+                // 2026-12-10 (user, on a 4K screen): titles a step smaller.
+                Text(title).font(.system(size: AeroricType.secondary))
                 if let detail {
                     Text(detail)
                         .font(.system(size: AeroricType.caption))
@@ -291,8 +298,8 @@ public struct SettingsRow<Control: View>: View {
             control
         }
         .padding(.horizontal, AeroricSpace.s)
-        .padding(.vertical, AeroricSpace.m + 2)
-        .frame(minHeight: 44)
+        .padding(.vertical, AeroricSpace.m)
+        .frame(minHeight: 40)
         .background(AeroricRadius.shape(AeroricRadius.s)
             .fill(highlight == anchor ? AeroricColor.accent.opacity(0.14) : .clear))
         .overlay(alignment: .top) { HairlineDivider() }
@@ -475,6 +482,9 @@ struct AppearanceSettingsPane: View {
                     .fixedSize()
                 }
             }
+            SettingsCard("会话") {
+                BubbleToneSettingsRow()
+            }
             SettingsCard("字体") {
                 ConversationFontSettingsRow()
             }
@@ -519,16 +529,19 @@ struct AgentsSettingsPane: View {
     var openAgentConfig: (@MainActor () -> Void)?
     /// 2026-11-13 Smart Friend.
     var expert: ExpertStore?
+    var configurations: [SessionConfiguration] = []
     @AppStorage(NewSessionLayout.defaultHarnessKey) private var defaultHarness = "codex"
 
     var body: some View {
         VStack(alignment: .leading, spacing: AeroricSpace.xl) {
             SettingsCard("内置 Agent") {
-                ForEach(NativeHarnessPicker.harnesses) { harness in
-                    SettingsRow(harness.title, detail: "协议族：\(harness.id)") {
-                        AgentGlyph(agent: harness.id, size: 18)
+                // 2026-12-09: each harness as its character, not a plain symbol.
+                HStack(spacing: AeroricSpace.m) {
+                    ForEach(NewSessionLayout.harnessOrder, id: \.self) { id in
+                        HarnessTile(agent: id, title: AgentConfigText.harnessTitle(id))
                     }
                 }
+                .padding(.vertical, AeroricSpace.s)
             }
             SettingsCard("新会话") {
                 SettingsRow("默认 Harness", detail: "新建会话时右上角滑块默认选中的一项；它不可用时选第一个可用的。") {
@@ -542,12 +555,13 @@ struct AgentsSettingsPane: View {
                         .fixedSize()
                 }
                 SettingsRow("每个项目记住新会话的选择",
-                            detail: "在一个项目里选过的 Agent 配置、模型、思考强度和权限，下次新建会话、重启后都还在；切换 Harness 时换到同一个连接在那个 Harness 下的配置。") {
+                            detail: "配置、模型、推理强度和权限，下次新建会话都还在；没选过的项目（比如新项目）用你最近一次的选择。") {
                     Text("自动")
                         .font(.system(size: AeroricType.secondary))
                         .foregroundStyle(AeroricColor.textSecondary)
                 }
             }
+            ConfigurationDefaultsCard(configurations: configurations)
             if let expert, expert.isAvailable {
                 ExpertSettingsCard(store: expert)
             }
@@ -566,58 +580,98 @@ struct AgentsSettingsPane: View {
     }
 }
 
-/// 2026-11-13 Smart Friend: pick a configuration, then a model; the model
-/// chip sets the expert at once.
+/// A built-in harness in 设置 › 新会话与 Agent: its character on its colour.
+struct HarnessTile: View {
+    let agent: String
+    let title: String
+
+    var body: some View {
+        let kind = SpriteKind(agent: agent)
+        let shape = AeroricRadius.shape(AeroricRadius.l)
+        VStack(spacing: AeroricSpace.xs) {
+            Sprite(kind, .happy, size: 54)
+                .padding(.bottom, AeroricSpace.xs)
+            Text(title)
+                .font(.system(size: AeroricType.body, weight: .semibold))
+                .foregroundStyle(AeroricColor.text)
+                .lineLimit(1)
+            Text("\(kind.name) · \(kind.form)")
+                .font(.system(size: AeroricType.caption))
+                .foregroundStyle(kind.tint.color)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, AeroricSpace.l)
+        .background(LinearGradient(colors: [kind.tint.color.opacity(0.2), kind.tint.color.opacity(0.05)],
+                                   startPoint: .top, endPoint: .bottom), in: shape)
+        .overlay(shape.strokeBorder(kind.tint.color.opacity(0.28), lineWidth: 1))
+        .help("协议族：\(agent)")
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("settings.agents.harness.\(agent)")
+    }
+}
+
+/// 2026-11-13 Smart Friend. 2026-12-09: two menus instead of a chip for
+/// every configuration and every model (the user found the card cluttered):
+/// picking a configuration sets the expert at once with its first model.
 struct ExpertSettingsCard: View {
     let store: ExpertStore
-    @State private var picked: String?
 
-    private var shown: LiveExpertChoice? {
-        let id = picked ?? store.expert?.configurationId
-        return store.choices.first { $0.configurationId == id } ?? store.choices.first
+    private var current: LiveExpertChoice? {
+        store.choices.first { $0.configurationId == store.expert?.configurationId }
     }
 
     var body: some View {
         SettingsCard("求助专家") {
-            SettingsRow("专家模型", detail: ExpertText.detail) {
-                HStack(spacing: AeroricSpace.s) {
-                    Text(ExpertText.current(store.expert))
-                        .foregroundStyle(store.expert == nil ? AeroricColor.textTertiary : AeroricColor.text)
-                        .accessibilityIdentifier("settings.expert.current")
-                    if store.expert != nil {
-                        Button("不用专家") { Task { await store.clear() } }
-                            .buttonStyle(AeroricCapsuleButtonStyle(.ghost, compact: true))
-                            .accessibilityIdentifier("settings.expert.clear")
-                    }
-                }
-            }
-            if store.choices.isEmpty {
-                Text("没有能用作专家的配置：需要一个能启动的 Claude Code 或 Codex 配置")
-                    .font(.system(size: AeroricType.caption))
-                    .foregroundStyle(AeroricColor.textTertiary)
-            } else {
-                VStack(alignment: .leading, spacing: AeroricSpace.s) {
-                    FlowLayout(spacing: AeroricSpace.xs) {
-                        ForEach(store.choices) { choice in
-                            Button(choice.title) { picked = choice.configurationId }
-                                .buttonStyle(AeroricChipStyle(selected: choice.configurationId == shown?.configurationId))
-                                .accessibilityIdentifier("settings.expert.config.\(choice.configurationId)")
-                        }
-                    }
-                    if let shown {
-                        FlowLayout(spacing: AeroricSpace.xs) {
-                            ForEach(ExpertText.models(shown), id: \.self) { model in
-                                Button(model ?? "默认模型") {
-                                    Task { await store.set(shown.configurationId, model: model) }
+            SettingsRow("专家模型", detail: ExpertText.short) {
+                if store.choices.isEmpty {
+                    Text("没有可用的配置")
+                        .font(.system(size: AeroricType.secondary))
+                        .foregroundStyle(AeroricColor.textTertiary)
+                        .help("需要一个能启动的 Claude Code 或 Codex 配置")
+                } else {
+                    HStack(spacing: AeroricSpace.s) {
+                        CapsulePicker(title: current.map { ExpertText.title($0, among: store.choices) } ?? "未设置",
+                                      systemImage: "person.crop.circle.badge.questionmark",
+                                      dot: store.expert == nil ? nil : AeroricColor.success) {
+                            Button("不用专家") { Task { await store.clear() } }
+                                .disabled(store.expert == nil)
+                            ForEach(ExpertText.groups(store.choices), id: \.agent) { group in
+                                Section(AgentGlyph.displayName(for: group.agent)) {
+                                    ForEach(group.choices) { choice in
+                                        Button(choice.title) {
+                                            guard choice.configurationId != store.expert?.configurationId else { return }
+                                            Task { await store.set(choice.configurationId,
+                                                                   model: ExpertText.models(choice).first ?? nil) }
+                                        }
+                                    }
                                 }
-                                .buttonStyle(AeroricChipStyle(selected: ExpertText.isCurrent(store.expert, shown, model: model)))
-                                .accessibilityIdentifier("settings.expert.model.\(model ?? "default")")
                             }
                         }
+                        .help("用哪个配置当专家")
+                        .accessibilityIdentifier("settings.expert.config")
+                        // Always shown (review 1209b V4 b: one menu read as if
+                        // the model could not be chosen); it waits for a
+                        // configuration until one is set.
+                        CapsulePicker(title: current == nil ? "先选配置" : (store.expert?.model ?? "默认模型"),
+                                      systemImage: "cpu") {
+                            if let current {
+                                ForEach(ExpertText.models(current), id: \.self) { model in
+                                    Button(model ?? "默认模型") {
+                                        Task { await store.set(current.configurationId, model: model) }
+                                    }
+                                }
+                            }
+                        }
+                        .disabled(current == nil)
+                        .help(current == nil ? "先在左边选一个配置" : "专家用的模型")
+                        .accessibilityIdentifier("settings.expert.model")
                     }
+                    .fixedSize()
                 }
-                .padding(.vertical, AeroricSpace.xs)
             }
+            .help(ExpertText.detail)
+            .accessibilityIdentifier("settings.expert.current")
             if let error = store.lastError {
                 Text(error)
                     .font(.system(size: AeroricType.caption))

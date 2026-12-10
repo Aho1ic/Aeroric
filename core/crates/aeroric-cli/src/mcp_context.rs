@@ -517,7 +517,7 @@ fn browser_tools() -> Value {
         },
         {
             "name": "browser_wait",
-            "description": "等待：for 为 operation 时等一个在等用户批准的操作（给 operationId）；load 等页面加载完；text 等页面出现某段文字（value）；ms 干等 timeoutMs 毫秒。",
+            "description": "等待：for 为 operation 时等一个在等用户批准的操作（给返回里的 waitOperationId；不给就等这个会话里在等批准的那一个）；load 等页面加载完；text 等页面出现某段文字（value）；ms 干等 timeoutMs 毫秒。",
             "inputSchema": {"type": "object", "required": ["for"], "properties": {
                 "for": {"type": "string", "enum": ["operation", "load", "text", "ms"]},
                 "operationId": {"type": "string"},
@@ -576,7 +576,7 @@ fn computer_tools() -> Value {
         },
         {
             "name": "computer_wait",
-            "description": "等待：for 为 operation 时等一个在等用户批准的操作（给 operationId）；ms 干等 timeoutMs 毫秒（如等 App 加载）。",
+            "description": "等待：for 为 operation 时等一个在等用户批准的操作（给返回里的 waitOperationId；不给就等这个会话里在等批准的那一个）；ms 干等 timeoutMs 毫秒（如等 App 加载）。",
             "inputSchema": {"type": "object", "required": ["for"], "properties": {
                 "for": {"type": "string", "enum": ["operation", "ms"]},
                 "operationId": {"type": "string"},

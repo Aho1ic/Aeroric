@@ -31,6 +31,7 @@ struct BranchPicker: View {
     let current: String?
     let branches: [String]
     let onSelect: (String) -> Void
+    var maxTitleWidth: CGFloat = 160
 
     var body: some View {
         ComposerPicker(
@@ -41,7 +42,8 @@ struct BranchPicker: View {
                 })],
                 note: branches.isEmpty ? "没有读到分支。" : nil
             ),
-            identifier: "new-session.branch"
+            identifier: "new-session.branch",
+            maxTitleWidth: maxTitleWidth
         ) { branch in
             if branch != current { onSelect(branch) }
         }
@@ -107,7 +109,7 @@ struct RecipeChip: View {
             HStack(spacing: AeroricSpace.s) {
                 Image(systemName: recipe.symbol)
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(AeroricColor.textSecondary)
+                    .foregroundStyle(AeroricHue.of(recipe.symbol))
                 Text(recipe.title)
                     .font(.system(size: AeroricType.secondary, weight: .medium))
                     .foregroundStyle(AeroricColor.text)

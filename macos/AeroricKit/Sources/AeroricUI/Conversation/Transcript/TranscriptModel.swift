@@ -85,6 +85,18 @@ public struct ToolCall: Identifiable, Equatable, Sendable {
     public var state: ToolCallState
 
     public var symbol: String { ToolCallPresentation.symbol(for: name) }
+    var glyph: AeroricGlyph {
+        switch symbol {
+        case "terminal": .command
+        case "pencil", "square.and.pencil": .edit
+        case "doc.text", "folder", "magnifyingglass": .files
+        case "globe": .web
+        case "person.2": .crew
+        case "checklist": .progress
+        default: name.contains("browser_") ? .web : name.contains("computer_") ? .desktop
+            : name.contains("aeroric") || name.hasPrefix("mcp") ? .plug : .tool
+        }
+    }
     public var summary: String { ToolCallPresentation.summary(input: input) }
     public var stats: ToolCallPresentation.LineStats? { ToolCallPresentation.stats(name: name, input: input) }
 }

@@ -30,6 +30,8 @@ public struct CheckpointPanel: View {
     /// M2: the memory the task was handed or found; nil while it is read.
     let memoryUses: MemoryUsesStore?
     let onOpenMemory: (LiveMemoryItem) -> Void
+    /// The messages Aeroric delivered for the task (was on the 详情 tab).
+    let deliveries: ((String) async -> [LiveDelivery])?
     @State private var constraint = ""
 
     public init(checkpoint: LiveCheckpoint?, errorText: String?, isBranch: Bool,
@@ -42,7 +44,9 @@ public struct CheckpointPanel: View {
                 onDelegation: @escaping (DelegationPanelAction) -> Void = { _ in },
                 board: BoardPanelModel? = nil, onBoard: @escaping (BoardPanelAction) -> Void = { _ in },
                 stale: [LiveStaleConclusion] = [], artifacts: ArtifactStore? = nil,
-                memoryUses: MemoryUsesStore? = nil, onOpenMemory: @escaping (LiveMemoryItem) -> Void = { _ in }) {
+                memoryUses: MemoryUsesStore? = nil, onOpenMemory: @escaping (LiveMemoryItem) -> Void = { _ in },
+                deliveries: ((String) async -> [LiveDelivery])? = nil) {
+        self.deliveries = deliveries
         self.memoryUses = memoryUses
         self.onOpenMemory = onOpenMemory
         self.stale = stale
@@ -65,7 +69,7 @@ public struct CheckpointPanel: View {
 
     public var body: some View {
         ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: AeroricSpace.s) {
+            VStack(alignment: .leading, spacing: AeroricSpace.m) {
                 Text(CheckpointPanelText.header(checkpoint))
                     .font(.system(size: AeroricType.caption))
                     .foregroundStyle(AeroricColor.textSecondary)
@@ -87,76 +91,107 @@ public struct CheckpointPanel: View {
                         .accessibilityIdentifier("progress.stale.count")
                 }
                 if let checkpoint, !checkpoint.isBlank {
-                    CheckpointFacts(checkpoint: checkpoint, stale: stale)
-                    obligationControls(checkpoint)
-                    if !checkpoint.branches.isEmpty {
-                        CheckpointSectionLabel(title: "侧支")
-                        ForEach(checkpoint.branches, id: \.taskId) { branch in
-                            Button { onOpenTask(branch.taskId) } label: {
-                                CheckpointRow(symbol: "arrow.triangle.branch", text: "\(branch.title) · \(branch.summary)") {
-                                    if let found = StaleText.find(stale, kind: "branch", key: branch.taskId) {
-                                        StaleBadge(conclusion: found, checkpoint: checkpoint)
-                                    }
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: AeroricType.caption))
-                                        .foregroundStyle(AeroricColor.textTertiary)
-                                }
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    if !checkpoint.consents.isEmpty {
-                        ConsentSection(consents: checkpoint.consents)
+                    let waiting = checkpoint.unknown.count + checkpoint.obligations.filter { $0.state == "failed" }.count
+                    PanelFold(.progress, "进展", key: "progress.facts", badge: waiting > 0 ? "\(waiting) 待核对" : nil,
+                              badgeTint: AeroricColor.warning) {
+                        CheckpointFacts(checkpoint: checkpoint, stale: stale, brief: true)
+                        obligationControls(checkpoint)
                     }
                 } else if checkpoint != nil {
-                    Text("这个会话还没有可记录的进展。回合结束后这里会列出目标、改动和未完成的事。")
-                        .font(.system(size: AeroricType.secondary))
-                        .foregroundStyle(AeroricColor.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, AeroricSpace.s)
+                    VStack(spacing: AeroricSpace.m) {
+                        Sprite(.cloud, .sleepy, size: 64, lively: true)
+                        Text("还没有进展")
+                            .font(.system(size: AeroricType.secondary, weight: .medium))
+                            .foregroundStyle(AeroricColor.textSecondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, AeroricSpace.xl)
                 }
                 if let review {
-                    ReviewPanelSection(model: review, onAction: onReview)
-                }
-                if let delegation {
-                    DelegationPanelSection(model: delegation, onAction: onDelegation)
-                }
-                if let artifacts {
-                    ArtifactPanelSection(store: artifacts)
-                }
-                if let memoryUses {
-                    MemoryUsesSection(store: memoryUses, onOpen: onOpenMemory)
-                }
-                if let board, !board.board.entries.isEmpty || delegation?.delegations.isEmpty == false || board.shared {
-                    BoardPanelSection(model: board, onAction: onBoard)
-                }
-                CheckpointSectionLabel(title: "加一条约束")
-                HStack(spacing: AeroricSpace.m) {
-                    CapsuleField(placeholder: "例如：不要推送", text: $constraint, height: 26)
-                        .onSubmit(addConstraint)
-                    Button("添加", action: addConstraint)
-                        .buttonStyle(AeroricCapsuleButtonStyle(.ghost, compact: true))
-                        .fixedSize()
-                }
-                HStack(spacing: AeroricSpace.m) {
-                    Button("开侧支", action: onStartBranch)
-                        .buttonStyle(AeroricCapsuleButtonStyle(.ghost, compact: true))
-                        .frame(maxWidth: .infinity)
-                        .help("从当前对话分出一个子会话处理局部问题，结论再带回这里")
-                        .accessibilityIdentifier("progress.branch.start")
-                    if isBranch {
-                        Button("带回结论", action: onReturnBranch)
-                            .buttonStyle(AeroricCapsuleButtonStyle(.tinted, compact: true))
-                            .frame(maxWidth: .infinity)
-                            .help("把这个侧支的最后一条回答作为结论交回主会话")
-                            .accessibilityIdentifier("progress.branch.return")
+                    PanelFold(.thought, "审查", key: "progress.review",
+                              badge: review.card?.needsUser == true ? "要你定" : review.settings?.enabled == true ? "开" : nil,
+                              badgeTint: review.card?.needsUser == true ? AeroricColor.warning : nil) {
+                        ReviewPanelSection(model: review, onAction: onReview)
                     }
                 }
-                .padding(.top, AeroricSpace.m)
+                if let delegation {
+                    PanelFold(.crew, "委派", key: "progress.delegation", badge: count(delegation.delegations.count)) {
+                        DelegationPanelSection(model: delegation, onAction: onDelegation)
+                    }
+                }
+                if let artifacts {
+                    PanelFold(.output, "交付物", key: "progress.artifacts", badge: count(artifacts.counted.count)) {
+                        ArtifactPanelSection(store: artifacts)
+                    }
+                }
+                if let memoryUses {
+                    PanelFold(.memory, "用到的记忆", key: "progress.memory", startsOpen: false,
+                              badge: count(memoryUses.uses.count)) {
+                        MemoryUsesSection(store: memoryUses, onOpen: onOpenMemory)
+                    }
+                }
+                if let board, !board.board.entries.isEmpty || delegation?.delegations.isEmpty == false || board.shared {
+                    PanelFold(.files, board.shared ? "黑板 · 主会话的" : "黑板", key: "progress.board", startsOpen: false,
+                              badge: count(board.board.entries.count)) {
+                        BoardPanelSection(model: board, onAction: onBoard)
+                    }
+                }
+                PanelFold(.git, "约束与侧支", key: "progress.steer", startsOpen: false,
+                          badge: count((checkpoint?.constraints.count ?? 0) + (checkpoint?.branches.count ?? 0))) { steering }
+                if let deliveries, let taskID = checkpoint?.taskId {
+                    PanelFold(.plug, "投递", key: "progress.deliveries", startsOpen: false) {
+                        DeliveryTimeline(taskID: taskID, load: deliveries)
+                    }
+                }
             }
             .padding(AeroricSpace.l)
         }
         .scrollIndicators(.hidden)
+    }
+
+    private func count(_ n: Int) -> String? { n > 0 ? "\(n)" : nil }
+
+    @ViewBuilder private var steering: some View {
+        if let checkpoint {
+            ForEach(Array(checkpoint.constraints.enumerated()), id: \.offset) { _, entry in
+                CheckpointRow(symbol: "lock", text: entry.text) { EpistemicBadge(status: entry.status) }
+            }
+            ForEach(checkpoint.branches, id: \.taskId) { branch in
+                Button { onOpenTask(branch.taskId) } label: {
+                    CheckpointRow(symbol: "arrow.triangle.branch", text: "\(branch.title) · \(branch.summary)") {
+                        if let found = StaleText.find(stale, kind: "branch", key: branch.taskId) {
+                            StaleBadge(conclusion: found, checkpoint: checkpoint)
+                        }
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: AeroricType.caption))
+                            .foregroundStyle(AeroricColor.textTertiary)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+            if !checkpoint.consents.isEmpty { ConsentSection(consents: checkpoint.consents) }
+        }
+        HStack(spacing: AeroricSpace.m) {
+            CapsuleField(placeholder: "加一条约束，例如：不要推送", text: $constraint, height: 26)
+                .onSubmit(addConstraint)
+            Button("添加", action: addConstraint)
+                .buttonStyle(AeroricCapsuleButtonStyle(.ghost, compact: true))
+                .fixedSize()
+        }
+        HStack(spacing: AeroricSpace.m) {
+            Button("开侧支", action: onStartBranch)
+                .buttonStyle(AeroricCapsuleButtonStyle(.ghost, compact: true))
+                .frame(maxWidth: .infinity)
+                .help("从当前对话分出一个子会话处理局部问题，结论再带回这里")
+                .accessibilityIdentifier("progress.branch.start")
+            if isBranch {
+                Button("带回结论", action: onReturnBranch)
+                    .buttonStyle(AeroricCapsuleButtonStyle(.tinted, compact: true))
+                    .frame(maxWidth: .infinity)
+                    .help("把这个侧支的最后一条回答作为结论交回主会话")
+                    .accessibilityIdentifier("progress.branch.return")
+            }
+        }
     }
 
     /// Settle an accepted criterion by hand (when no command decides it).

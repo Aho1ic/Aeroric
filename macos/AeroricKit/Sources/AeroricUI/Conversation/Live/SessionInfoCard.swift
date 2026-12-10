@@ -1,97 +1,179 @@
-import SwiftUI
 import AeroricProtocol
+import SwiftUI
 
-/// Where the session-info column goes and how wide it is (2026-10-26 E).
-public enum SessionInfoLayout {
-    public static let minWidth: CGFloat = 260
-    public static let maxWidth: CGFloat = 340
-    public static let defaultWidth: CGFloat = 280
-    /// The drag strip between the conversation and the column.
-    public static let handleWidth: CGFloat = 7
-    public static let widthKey = "aeroric.session.infoWidth"
-
-    /// F2: the column folds into a button unless the conversation keeps
-    /// `minimumConversationWidth` beside it; the saved preference is untouched.
-    public static func showsColumn(collapsed: Bool, centreWidth: CGFloat,
-                                   columnWidth: CGFloat = defaultWidth) -> Bool {
-        !collapsed && centreWidth - clampWidth(columnWidth) - handleWidth
-            >= NativePanelGeometry.mainShell.minimumConversationWidth
-    }
-
-    public static func clampWidth(_ width: CGFloat) -> CGFloat {
-        min(max(width, minWidth), maxWidth)
-    }
+public extension Notification.Name {
+    /// 2026-12-08: show a session's live browser or desktop picture
+    /// (`taskID`, `tool`: `browser` | `computer`).
+    static let aeroricShowTool = Notification.Name("aeroric.showTool")
 }
 
-/// The collapsible "会话信息" (Q27): a column beside the conversation, or a
-/// floating card when shown from the folded button.
+/// 会话信息 (2026-12-08): a card floating over the conversation's top right
+/// corner, closed until asked for. Who is working, how full its context is,
+/// where it works; the rest folds away.
 struct SessionInfoCard: View {
     let state: LiveSessionState?
     let model: LiveSessionModel?
     let facts: LiveSessionFacts
-    @Binding var collapsed: Bool
-    /// A full-height column next to the conversation instead of a floating card.
-    var asColumn = false
-    /// C7 (2026-11-20): whose launches' skills to list.
-    var taskID: String?
+    let mood: SpriteMood
+    let taskID: String
+    let onClose: () -> Void
 
+    static let width: CGFloat = 300
     private static let dateFormat: Date.FormatStyle = .dateTime.month().day().hour().minute()
+    private var kind: SpriteKind { SpriteKind(agent: facts.agent) }
 
     var body: some View {
-        let shape = AeroricRadius.shape(AeroricRadius.l)
+        let shape = AeroricRadius.shape(AeroricRadius.xl)
+        VStack(alignment: .leading, spacing: 0) {
+            header
+            // As tall as its content; it scrolls only when the window is short.
+            ViewThatFits(in: .vertical) {
+                sections
+                ScrollView { sections }.scrollIndicators(.hidden)
+            }
+        }
+        .frame(width: Self.width)
+        .fixedSize(horizontal: true, vertical: false)
+        .background(AeroricColor.canvas, in: shape)
+        .clipShape(shape)
+        .overlay { shape.strokeBorder(AeroricColor.separator2, lineWidth: 1) }
+        .aeroricElevation(.floating, in: shape)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("session.info")
+    }
+
+    private var sections: some View {
         VStack(alignment: .leading, spacing: AeroricSpace.m) {
-            Button { collapsed.toggle() } label: {
-                HStack(spacing: AeroricSpace.s) {
-                    Image(systemName: "info.circle")
-                    Text("会话信息").font(.system(size: AeroricType.secondary, weight: .semibold))
+            contextMeter
+            environment
+            planSection
+            subagentSection
+            tools
+            more
+        }
+        .padding(AeroricSpace.l)
+    }
+
+    private var header: some View {
+        HStack(spacing: AeroricSpace.l) {
+            Sprite(kind, mood, size: 46, lively: true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(AgentGlyph.displayName(for: facts.agent)).font(.system(size: AeroricType.headline, weight: .semibold))
+                Text(facts.configurationTitle ?? kind.name)
+                    .font(.system(size: AeroricType.caption)).foregroundStyle(AeroricColor.textSecondary).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            Button(action: onClose) {
+                Image(systemName: "xmark").font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(AeroricColor.textSecondary)
+                    .frame(width: 22, height: 22)
+                    .background(AeroricColor.hover, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("收起会话信息")
+            .accessibilityIdentifier("session.info.close")
+        }
+        .padding(AeroricSpace.l)
+        .background(LinearGradient(colors: [kind.tint.color.opacity(0.24), kind.tint.color.opacity(0.04)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing))
+    }
+
+    /// Filled share of the model's window; nil until both numbers are known.
+    static func contextShare(used: UInt64?, limit: UInt64?) -> Double? {
+        guard let used, let limit, limit > 0 else { return nil }
+        return min(1, Double(used) / Double(limit))
+    }
+
+    @ViewBuilder private var contextMeter: some View {
+        let used = model?.usage.contextUsed ?? state?.contextUsed
+        let limit = model?.usage.contextLimit ?? state?.contextLimit
+        if let share = Self.contextShare(used: used, limit: limit), let used, let limit {
+            VStack(alignment: .leading, spacing: AeroricSpace.s) {
+                HStack(spacing: AeroricSpace.m) {
+                    GlyphIcon(.context, size: 16)
+                    Text("上下文").font(.system(size: AeroricType.secondary, weight: .semibold))
+                    Spacer()
+                    Text("\(Int((share * 100).rounded()))%")
+                        .font(.system(size: AeroricType.secondary, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(share > 0.85 ? AeroricColor.danger : share > 0.65 ? AeroricHue.amber : AeroricHue.jade)
+                }
+                GeometryReader { bar in
+                    Capsule().fill(AeroricColor.layer2)
+                        .overlay(alignment: .leading) {
+                            Capsule()
+                                .fill(LinearGradient(colors: [AeroricHue.jade, AeroricHue.sky, AeroricHue.iris, AeroricHue.coral],
+                                                     startPoint: .leading, endPoint: .trailing))
+                                .frame(width: bar.size.width)
+                                .mask(alignment: .leading) { Capsule().frame(width: max(6, bar.size.width * share)) }
+                        }
+                }
+                .frame(height: 6)
+            }
+            .help("\(used.formatted()) / \(limit.formatted()) tokens")
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    private var environment: some View {
+        VStack(alignment: .leading, spacing: AeroricSpace.m) {
+            let config = model?.config
+            let effort = config?.effort ?? state?.effort
+            fact(.thought, [config?.model ?? state?.model, effort.map(ComposerPickerOptions.effortTitle)]
+                .compactMap { $0 }.joined(separator: " · "), help: "模型 · 推理强度")
+            if let help = facts.downgradeHelp { fact(.info, help, help: "降级") }
+            fact(.tool, (config?.permission ?? state?.permission).map(ComposerPickerOptions.permissionTitle) ?? "", help: "权限")
+            fact(.files, facts.workingDirectory.map { ($0 as NSString).lastPathComponent } ?? "",
+                 help: facts.workingDirectory ?? "工作目录")
+            if let branch = facts.branch { fact(.git, branch, help: "分支") }
+            Button {
+                NotificationCenter.default.post(name: .aeroricShowChanges, object: nil, userInfo: ["taskID": taskID])
+            } label: {
+                HStack(spacing: AeroricSpace.l) {
+                    GlyphIcon(.changes, size: 16)
+                    if let added = facts.additions, let removed = facts.deletions {
+                        Text("+\(added)").foregroundStyle(AeroricColor.success)
+                        Text("−\(removed)").foregroundStyle(AeroricColor.danger)
+                    } else {
+                        Text("改动")
+                    }
                     Spacer(minLength: 0)
-                    Image(systemName: collapsed ? "chevron.down" : "chevron.up")
-                        .font(.system(size: 9, weight: .semibold))
+                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(AeroricColor.textTertiary)
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityIdentifier("session.info.toggle")
-            if !collapsed || asColumn {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: AeroricSpace.m) {
-                        planSection
-                        subagentSection
-                        details
-                        if let taskID {
-                            SessionSkillsSection(taskID: taskID)
-                            // C8: what this launch could call.
-                            if let family = state?.family {
-                                // H1: through which surfaces it uses Aeroric.
-                                SessionSurfacesSection(taskID: taskID)
-                                SessionToolsSection(taskID: taskID, family: family)
-                            }
-                        }
-                    }
-                }
-                .scrollIndicators(.hidden)
-                .frame(maxHeight: asColumn ? .infinity : 420)
-            }
+            .help("看改动")
         }
-        .padding(AeroricSpace.l)
-        .frame(maxWidth: asColumn ? .infinity : 260, maxHeight: asColumn ? .infinity : nil, alignment: .topLeading)
-        .modifier(FloatingCardChrome(enabled: !asColumn, shape: shape))
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("session.info")
+        .font(.system(size: AeroricType.secondary))
+        .padding(.vertical, AeroricSpace.xs)
+    }
+
+    @ViewBuilder private func fact(_ glyph: AeroricGlyph, _ value: String, help: String) -> some View {
+        if !value.isEmpty {
+            HStack(spacing: AeroricSpace.l) {
+                GlyphIcon(glyph, size: 16)
+                Text(value).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                Spacer(minLength: 0)
+            }
+            .help(help)
+        }
     }
 
     @ViewBuilder private var planSection: some View {
         let plan = model?.plan ?? state?.plan ?? []
         if !plan.isEmpty {
-            section("计划") {
+            let done = plan.filter { $0.status == "completed" }.count
+            PanelFold(.progress, "计划", key: "info.plan", badge: "\(done)/\(plan.count)") {
                 ForEach(Array(plan.enumerated()), id: \.offset) { _, entry in
                     Label {
                         Text(entry.text).strikethrough(entry.status == "completed")
+                            .foregroundStyle(entry.status == "completed" ? AeroricColor.textTertiary : AeroricColor.text)
                     } icon: {
                         Image(systemName: entry.status == "completed" ? "checkmark.circle.fill"
                               : entry.status == "inProgress" ? "circle.dotted" : "circle")
-                            .foregroundStyle(entry.status == "completed" ? AeroricColor.success : AeroricColor.textTertiary)
+                            .foregroundStyle(entry.status == "completed" ? AeroricColor.success
+                                             : entry.status == "inProgress" ? AeroricHue.sky : AeroricColor.textTertiary)
                     }
                     .font(.system(size: AeroricType.caption))
                 }
@@ -105,85 +187,80 @@ struct SessionInfoCard: View {
         let commands = all.filter(\.isBackgroundCommand)
         let agents = all.filter { !$0.isBackgroundCommand }
         if !commands.isEmpty {
-            section("后台命令") { taskRows(commands) }
+            PanelFold(.command, "后台命令", key: "info.commands", badge: "\(commands.count)") { taskRows(commands) }
         }
         if !agents.isEmpty {
-            section("子 Agent") { taskRows(agents) }
+            PanelFold(.crew, "子 Agent", key: "info.agents", badge: "\(agents.count)") { taskRows(agents) }
         }
     }
 
     private func taskRows(_ tasks: [LiveSubagent]) -> some View {
         ForEach(tasks, id: \.id) { agent in
-            VStack(alignment: .leading, spacing: 2) {
-                HStack {
-                    Text(agent.shownTitle).lineLimit(1)
-                    Spacer()
-                    Text(agent.status).foregroundStyle(AeroricColor.textTertiary)
+            HStack(spacing: AeroricSpace.m) {
+                StatusDot(agent.status == "running" ? .running : agent.status == "failed" ? .failed : .done, label: agent.status)
+                Text(agent.shownTitle).lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .font(.system(size: AeroricType.caption))
+            .help(agent.detail ?? agent.shownTitle)
+        }
+    }
+
+    /// The live pictures moved here from the right sidebar; the switches are
+    /// in 设置 › 浏览器与电脑.
+    private var tools: some View {
+        HStack(spacing: AeroricSpace.m) {
+            tool(.web, "浏览器", "browser")
+            tool(.desktop, "电脑", "computer")
+        }
+    }
+
+    private func tool(_ glyph: AeroricGlyph, _ title: String, _ tool: String) -> some View {
+        Button {
+            NotificationCenter.default.post(name: .aeroricShowTool, object: nil, userInfo: ["taskID": taskID, "tool": tool])
+        } label: {
+            HStack(spacing: AeroricSpace.s) { GlyphIcon(glyph, size: 16); Text(title) }
+                .font(.system(size: AeroricType.secondary, weight: .medium))
+                .frame(maxWidth: .infinity)
+                .frame(height: 32)
+                .background(glyph.tint.opacity(0.1), in: AeroricRadius.shape(AeroricRadius.m))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("看 Agent 的\(title)画面和操作记录")
+        .accessibilityIdentifier("session.info.\(tool)")
+    }
+
+    private var more: some View {
+        PanelFold(.info, "更多", key: "info.more", startsOpen: false) {
+            VStack(alignment: .leading, spacing: AeroricSpace.m) {
+                if !facts.linkedFolders.isEmpty {
+                    // Q3-a: what this harness gets from the project's linked folders.
+                    row("关联文件夹", LinkedFolderReach.text(count: facts.linkedFolders.count, agent: facts.agent))
                 }
-                if let detail = agent.detail, agent.status == "running" {
-                    Text(detail).lineLimit(1).truncationMode(.middle).foregroundStyle(AeroricColor.textSecondary)
+                row("开始", facts.startedAt?.formatted(Self.dateFormat) ?? "—")
+                HStack(alignment: .firstTextBaseline, spacing: AeroricSpace.s) {
+                    // 目检 1209a: on one line, its middle elided; the button copies it whole.
+                    row("会话 id", state?.sessionId ?? "—", lines: 1)
+                        .font(.system(size: AeroricType.caption, design: .monospaced))
+                    if let id = state?.sessionId { CopyGlyphButton(text: id) }
+                }
+                SessionSkillsSection(taskID: taskID)
+                // C8: what this launch could call.
+                if let family = state?.family {
+                    // H1: through which surfaces it uses Aeroric.
+                    SessionSurfacesSection(taskID: taskID)
+                    SessionToolsSection(taskID: taskID, family: family)
                 }
             }
             .font(.system(size: AeroricType.caption))
         }
     }
 
-    private var details: some View {
-        let config = model?.config
-        return section("会话") {
-            row("Agent", [AgentGlyph.displayName(for: facts.agent), facts.configurationTitle].compactMap { $0 }.joined(separator: " · "))
-            row("模型", config?.model ?? state?.model ?? "—")
-            if let help = facts.downgradeHelp { row("降级", help) }
-            row("权限", (config?.permission ?? state?.permission).map(ComposerPickerOptions.permissionTitle) ?? "—")
-            if let effort = config?.effort ?? state?.effort { row("推理强度", ComposerPickerOptions.effortTitle(effort)) }
-            row("工作目录", facts.workingDirectory.map(ComposerPickerOptions.abbreviatedPath) ?? "—")
-            if !facts.linkedFolders.isEmpty {
-                // Q3-a: what this harness gets from the project's linked folders.
-                row("关联文件夹", LinkedFolderReach.text(count: facts.linkedFolders.count, agent: facts.agent))
-            }
-            if let branch = facts.branch { row("分支", branch) }
-            row("会话 id", state?.sessionId ?? "—", copyable: state?.sessionId != nil)
-            row("开始时间", facts.startedAt?.formatted(Self.dateFormat) ?? "—")
-            row("改动", facts.changesText)
-        }
-    }
-
-    private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: AeroricSpace.s) {
-            Text(title)
-                .font(.system(size: AeroricType.caption, weight: .semibold))
-                .foregroundStyle(AeroricColor.textTertiary)
-            content()
-        }
-    }
-
-    private func row(_ label: String, _ value: String, copyable: Bool = false) -> some View {
+    private func row(_ label: String, _ value: String, lines: Int = 2) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: AeroricSpace.s) {
-            Text(label).foregroundStyle(AeroricColor.textTertiary).frame(width: 56, alignment: .leading)
-            Text(value).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
-            if copyable {
-                Button {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(value, forType: .string)
-                } label: { Image(systemName: "doc.on.doc").imageScale(.small) }
-                    .buttonStyle(.plain)
-                    .help("复制")
-            }
-        }
-        .font(.system(size: AeroricType.caption))
-    }
-}
-
-/// Glass and shadow only for the floating card; the column sits flat.
-private struct FloatingCardChrome<S: InsettableShape>: ViewModifier {
-    let enabled: Bool
-    let shape: S
-
-    func body(content: Content) -> some View {
-        if enabled {
-            content.glassSurface(.floatingCard, in: shape).aeroricElevation(.floating, in: shape)
-        } else {
-            content
+            Text(label).foregroundStyle(AeroricColor.textTertiary).frame(width: 60, alignment: .leading)
+            Text(value).lineLimit(lines).truncationMode(.middle).textSelection(.enabled)
         }
     }
 }

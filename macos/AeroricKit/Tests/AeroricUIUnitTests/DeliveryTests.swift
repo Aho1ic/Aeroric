@@ -292,4 +292,24 @@ final class DeliveredTurnTests: XCTestCase {
         XCTAssertEqual(DeliveryText.landedLine(LiveDeliveredTurn(turnId: "x", steered: true)),
                        "已送达 · 插进了正在跑的那一轮")
     }
+
+    /// 1204a V5: history took the live row's place when the turn ended; the
+    /// steer's line stays under the same message there.
+    func testTheReceiptStaysUnderTheMessageOnceHistoryHoldsIt() {
+        var model = LiveSessionModel(state: LiveSessionState(
+            taskId: "t", live: true, structured: true, family: "codex", sessionId: "th", turnActive: true,
+            pending: [], plan: [], model: "gpt-5", permission: "ask", effort: nil, contextUsed: nil,
+            contextLimit: nil, inputTokens: nil, outputTokens: nil, latestSeq: 0))
+        var steer = LiveDelivery(id: "dv-1", taskId: "t", kind: "user", mode: "now", text: "Also say STEERED.",
+                                 state: "delivered", evidence: "protocol", createdMs: 1, updatedMs: 1)
+        steer.turn = LiveDeliveredTurn(turnId: "u2", steered: true, number: 2)
+        let plain = LiveDelivery(id: "dv-0", taskId: "t", kind: "user", mode: "now", text: "sleep 90",
+                                 state: "delivered", createdMs: 0, updatedMs: 0)
+        model.restoreDeliveries([plain, steer])
+        model.clearItems()
+        let found = model.landedDelivery(forHistoryText: "Also say STEERED.\n")
+        XCTAssertEqual(found.flatMap(DeliveryText.landed), "已送达 · 插进了第 2 轮")
+        XCTAssertNil(model.landedDelivery(forHistoryText: "sleep 90"), "it started its own turn: nothing to say")
+        XCTAssertNil(model.landedDelivery(forHistoryText: "something else"))
+    }
 }

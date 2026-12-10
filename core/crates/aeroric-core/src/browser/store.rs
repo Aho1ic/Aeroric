@@ -78,6 +78,10 @@ impl BrowserStore {
 
     // ── 项目设置 ──
 
+    /// 全机默认（2026-12-08）：没单独设过的项目跟它走；它自己没设过就是开。
+    /// 存成 id 为空的一行，设置页用空的 projectId 读写。
+    pub const DEFAULT_PROJECT: &'static str = "";
+
     pub fn settings(&self, project_id: &str) -> Result<ProjectBrowser, StoreError> {
         let conn = self.conn.lock();
         let row: Option<(i64, String)> = conn
@@ -87,7 +91,19 @@ impl BrowserStore {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        let (enabled, blocked) = row.unwrap_or((0, "[]".into()));
+        let (enabled, blocked) = match row {
+            Some(row) => row,
+            None => (
+                conn.query_row(
+                    "SELECT enabled FROM projects WHERE project_id = ?1",
+                    params![Self::DEFAULT_PROJECT],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(1),
+                "[]".into(),
+            ),
+        };
         let mut stmt = conn.prepare(
             "SELECT host, kind, scope, decided_by, at_ms FROM grants WHERE project_id = ?1 ORDER BY host, kind",
         )?;
@@ -320,6 +336,10 @@ impl BrowserStore {
 pub struct TaskGrants {
     task: HashSet<(String, GrantKind)>,
     once: HashSet<(String, GrantKind)>,
+    /// 2026-12-09（目检 1209a V6 d）：“允许一次”的访问管到离开这个站点为止。
+    /// 之前打开时就用掉了，Agent 再读同一页、等它加载又各弹一张卡，批准了
+    /// 也读不到。
+    visit: Option<String>,
 }
 
 /// 一次访问的授权结果。
@@ -357,11 +377,21 @@ impl TaskGrants {
             }
             _ => {}
         }
+        if kind == GrantKind::Access {
+            if self.visit.as_deref() == Some(host) {
+                return Access::Allowed(format!("这次访问 {host} 用户已允许"));
+            }
+            // 换了站点，上一次的访问就结束了。
+            self.visit = None;
+        }
         let key = (host.to_string(), kind);
         if self.task.contains(&key) {
             return Access::Allowed(format!("本任务允许 {host} 的{label}"));
         }
         if self.once.remove(&key) {
+            if kind == GrantKind::Access {
+                self.visit = Some(host.to_string());
+            }
             return Access::Allowed(format!("允许一次 {host} 的{label}"));
         }
         Access::Ask
@@ -415,8 +445,11 @@ mod tests {
     }
 
     #[test]
-    fn settings_default_off_and_round_trip() {
+    fn settings_follow_the_machine_default_until_set_and_round_trip() {
         let (_d, s) = temp();
+        assert!(s.settings("p").unwrap().enabled, "on unless turned off");
+        s.set_settings(BrowserStore::DEFAULT_PROJECT, Some(false), None)
+            .unwrap();
         assert!(!s.settings("p").unwrap().enabled);
         let set = s
             .set_settings("p", Some(true), Some(vec![" Bank.COM ".into(), "".into()]))
@@ -488,10 +521,18 @@ mod tests {
             g.decide(None, "a.com", GrantKind::Access),
             Access::Allowed(_)
         ));
+        assert!(
+            matches!(
+                g.decide(None, "a.com", GrantKind::Access),
+                Access::Allowed(_)
+            ),
+            "reading the page it was allowed to open is the same visit"
+        );
+        assert_eq!(g.decide(None, "b.com", GrantKind::Access), Access::Ask);
         assert_eq!(
             g.decide(None, "a.com", GrantKind::Access),
             Access::Ask,
-            "once is used up"
+            "once is used up when the visit moves to another site"
         );
         g.grant("a.com", GrantKind::Access, GrantScope::Task);
         assert!(matches!(

@@ -518,6 +518,30 @@ fn a_loop_left_mid_round_reads_back_as_interrupted() {
     assert_eq!(again.parent_of("rev-1").as_deref(), Some("t1"));
 }
 
+/// 目检 1208a: findings held for the user were not moving when the host
+/// stopped; after a restart they can still be sent.
+#[test]
+fn findings_held_for_the_user_survive_a_restart() {
+    let dir = super::super::checkpoint::store::tests::Scratch::new();
+    let rig = rig(true, true);
+    rig.reviews.set_dir(dir.path().to_path_buf());
+    rig.settled("t1", "u1", Some(diff(&["src/a.rs"])), false);
+    rig.wait_reviewer();
+    rig.turn("rev-1", "v1", BLOCKER);
+    assert_eq!(rig.state(), ReviewState::WaitingSend);
+    let file = dir.path().join("t1.json");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !std::fs::read_to_string(&file).is_ok_and(|s| s.contains("waitingSend")) {
+        assert!(Instant::now() < deadline, "the card was never saved");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let again = ReviewLoop::new(Arc::new(Quiet));
+    again.set_dir(dir.path().to_path_buf());
+    assert_eq!(again.card("t1").unwrap().state, ReviewState::WaitingSend);
+    assert_eq!(again.send("t1"), Ok(()));
+    assert_eq!(again.card("t1").unwrap().state, ReviewState::WaitingCoder);
+}
+
 /// C 批 (2026-11-08): the reviewer is told what in the diff may weaken its
 /// checks, to judge each; a diff without any says nothing about it.
 #[test]

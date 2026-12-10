@@ -116,15 +116,23 @@ impl ComputerStore {
 
     // ── 项目开关和授权 ──
 
+    /// 全机默认（2026-12-08），和浏览器一样：id 为空的一行，没设过就是开。
+    pub const DEFAULT_PROJECT: &'static str = "";
+
     pub fn settings(&self, project_id: &str) -> Result<ProjectComputer, StoreError> {
         let conn = self.conn.lock();
-        let enabled: Option<i64> = conn
-            .query_row(
+        let switch = |id: &str| {
+            conn.query_row(
                 "SELECT enabled FROM projects WHERE project_id = ?1",
-                params![project_id],
-                |r| r.get(0),
+                params![id],
+                |r| r.get::<_, i64>(0),
             )
-            .optional()?;
+            .optional()
+        };
+        let enabled = match switch(project_id)? {
+            Some(own) => own,
+            None => switch(Self::DEFAULT_PROJECT)?.unwrap_or(1),
+        };
         let mut stmt = conn.prepare(
             "SELECT bundle_id, name, scope, decided_by, at_ms FROM grants WHERE project_id = ?1 ORDER BY at_ms",
         )?;
@@ -150,7 +158,7 @@ impl ComputerStore {
             })
             .collect();
         Ok(ProjectComputer {
-            enabled: enabled.unwrap_or(0) != 0,
+            enabled: enabled != 0,
             grants,
         })
     }
@@ -426,8 +434,11 @@ mod tests {
     }
 
     #[test]
-    fn projects_default_off_and_only_always_or_deny_are_saved() {
+    fn projects_follow_the_machine_default_and_only_always_or_deny_are_saved() {
         let (dir, s) = tmp();
+        assert!(s.settings("p").unwrap().enabled, "on unless turned off");
+        s.set_enabled(ComputerStore::DEFAULT_PROJECT, false)
+            .unwrap();
         assert!(!s.settings("p").unwrap().enabled);
         assert!(s.set_enabled("p", true).unwrap().enabled);
         s.save_grant("p", &grant("com.apple.TextEdit", GrantScope::Always))

@@ -96,7 +96,7 @@ struct MemoryUsesSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: AeroricSpace.s) {
-            CheckpointSectionLabel(title: MemoryUsesText.header(store.uses.count))
+            PanelLead(title: MemoryUsesText.header(store.uses.count))
             if let errorText = store.errorText {
                 note(errorText, tint: AeroricColor.danger)
             }

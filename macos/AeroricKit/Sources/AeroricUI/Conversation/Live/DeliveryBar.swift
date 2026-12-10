@@ -228,11 +228,9 @@ public struct DeliveryTimeline: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("投递")
-                .font(.system(size: AeroricType.caption))
-                .foregroundStyle(AeroricColor.textTertiary)
+            PanelLead(title: "投递")
             if items.isEmpty {
-                Text("还没有替这个会话投递过消息")
+                Text("还没有")
                     .font(.system(size: AeroricType.caption))
                     .foregroundStyle(AeroricColor.textTertiary)
                     .lineLimit(1)

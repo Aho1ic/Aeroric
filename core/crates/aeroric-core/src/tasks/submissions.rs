@@ -146,9 +146,6 @@ pub(crate) fn submit(
     if request.team {
         reasons.push("团队协作尚未接通真实交办能力。".into());
     }
-    if request.review {
-        reasons.push("独立审查尚未接通真实交办能力。".into());
-    }
     if request.evolution {
         reasons.push("任务工具进化尚未接通真实交办能力。".into());
     }
@@ -203,7 +200,8 @@ pub(crate) fn submit(
                 ("worktree", false),
                 ("recipe", false),
                 ("team", false),
-                ("review", false),
+                // 目检 1204a: the new-session page's review loop.
+                ("review", request.review),
                 ("evolution", false),
                 ("clarify", request.clarify),
             ]
@@ -420,7 +418,6 @@ mod tests {
         request.worktree = Some("/synthetic/never-created".into());
         request.recipe_id = Some("fixture".into());
         request.team = true;
-        request.review = true;
         request.evolution = true;
         request.fingerprint = fingerprint(&request);
         let receipt = submit(&context, &Mutex::new(()), &request, vec![], || {
@@ -428,14 +425,8 @@ mod tests {
         })
         .unwrap();
         assert_eq!(receipt.state, SubmissionState::RejectedBeforeSideEffect);
-        for name in [
-            "附件",
-            "工作目录",
-            "工作配方",
-            "团队协作",
-            "独立审查",
-            "任务工具进化",
-        ] {
+        for name in ["附件", "工作目录", "工作配方", "团队协作", "任务工具进化"]
+        {
             assert!(
                 receipt.reasons.iter().any(|reason| reason.contains(name)),
                 "{name}"

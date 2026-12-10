@@ -50,6 +50,7 @@ public struct NewSessionHome: View {
         public init(current: String?, names: [String]) { self.current = current; self.names = names }
     }
 
+    private let choices: ConfigurationChoices
     @State private var scenario: Scenario = .build
     @State private var showingRecipes = false
     @Environment(BuiltinSkillBook.self) private var skillBook: BuiltinSkillBook?
@@ -69,7 +70,9 @@ public struct NewSessionHome: View {
                 capabilities: [String: LiveCapabilities] = [:], expiredLogins: [ExpiredLogin] = [],
                 discussionTargets: [RerunTarget] = [],
                 onStartDiscussion: ((LiveDiscussionStart) async -> String?)? = nil,
-                discussionPrefill: DiscussionPrefill? = nil, onPrefillTaken: @escaping () -> Void = {}) {
+                discussionPrefill: DiscussionPrefill? = nil, onPrefillTaken: @escaping () -> Void = {},
+                choices: ConfigurationChoices = .shared) {
+        self.choices = choices
         _draft = draft
         self.projectID = projectID
         self.projects = projects
@@ -110,7 +113,22 @@ public struct NewSessionHome: View {
     /// (`NewSessionDraft.switchHarness`).
     private func selectHarness(_ value: String) {
         guard draft.isEditable else { return }
-        draft.switchHarness(value, configurations: configurations)
+        var next = draft
+        let model = next.task.model
+        next.switchHarness(value, configurations: configurations)
+        if let target = ComposerPickerOptions.selectedConfiguration(configurations, draft: next) {
+            // The model did not carry over: the one remembered for this entry.
+            if next.task.model != model { next.pick(target, choices: choices) } else { next.complete(target, choices: choices) }
+        }
+        draft = next
+    }
+
+    /// 2026-12-08: what was picked here comes back with the configuration.
+    private func choose(_ change: (inout NewSessionDraft) -> Void) {
+        var next = draft
+        change(&next)
+        draft = next
+        choices.note(next, in: configurations)
     }
 
     /// A fresh draft gets the default harness and its first usable entry; a
@@ -119,7 +137,12 @@ public struct NewSessionHome: View {
     private func adoptDefaults() {
         guard draft.isEditable, !configurations.isEmpty else { return }
         guard draft.configurationID == nil else {
-            draft.refresh(from: configurations)
+            var next = draft
+            next.refresh(from: configurations)
+            if let current = ComposerPickerOptions.selectedConfiguration(configurations, draft: next) {
+                next.complete(current, choices: choices)
+            }
+            if next != draft { draft = next }
             return
         }
         selectHarness(NewSessionLayout.defaultHarness(preferred: preferredHarness, availability: availability))
@@ -137,6 +160,8 @@ public struct NewSessionHome: View {
                     // 2026-10-28 (第五轮): motto, the row above the input, the
                     // input and the scenarios move as one group, centred a
                     // little above the middle of the window.
+                    // Owner 2026-12-09: the motto and what is above it stay as
+                    // they were (no characters here).
                     PropelMotto().padding(.bottom, AeroricSpace.huge)
 
                     aboveComposer.padding(.bottom, AeroricSpace.s)
@@ -179,6 +204,9 @@ public struct NewSessionHome: View {
         .onAppear(perform: adoptDefaults)
         .sheet(item: $loginHelp) { LoginHelpSheet(login: $0) }
         .onChange(of: configurations) { _, _ in adoptDefaults() }
+        // The latest choice can arrive from another project after the page
+        // has appeared, holding that project's version (review 1209b V2 c).
+        .onChange(of: [draft.configurationID, draft.configurationVersion]) { _, _ in adoptDefaults() }
         .onChange(of: discussionPrefill?.id, initial: true) { _, _ in takePrefill() }
         .background(AeroricColor.canvas)
         .foregroundStyle(AeroricColor.text)
@@ -232,7 +260,8 @@ public struct NewSessionHome: View {
             acceptsAttachments: !discussing,
             sendState: sendState,
             identifierPrefix: "new-session", focusRequest: focusRequest,
-            onSend: discussing ? startDiscussion : onSubmit
+            onSend: discussing ? startDiscussion : onSubmit,
+            builtins: skillBook?.callWords ?? BuiltinSkillBook.callWords(Set(ScenarioCatalog.recipes.compactMap(\.skill)))
         ) {
             if discussing {
                 Label("只读讨论", systemImage: "bubble.left.and.bubble.right")
@@ -296,19 +325,17 @@ public struct NewSessionHome: View {
         }
     }
 
-    /// 单人 / 讨论; shown when the host can run discussions. The switch runs
-    /// in the slider's spring, so what appears, disappears and moves (the
-    /// whole centred group grows by the member setup) goes in one motion
-    /// instead of jumping in a single frame.
+    /// 单人 / 讨论; shown when the host can run discussions. 2026-12-09: a
+    /// capsule that flips over (`FlipModeButton`) instead of a two-segment
+    /// slider. What appears, disappears and moves with the mode goes in the
+    /// slide's spring, as before.
     @ViewBuilder private var modeSlider: some View {
         if onStartDiscussion != nil {
-            CapsuleSlider(selection: Binding(get: { discussing }, set: { value in
+            FlipModeButton(discussing: Binding(get: { discussing }, set: { value in
                 if reduceMotion { discussing = value } else {
                     withAnimation(SlidingCapsulePicker<Bool>.slide) { discussing = value }
                 }
-            }), groupTitle: "会话方式", identifier: "new-session.mode",
-                          segments: [.init(value: false, title: "单人", systemImage: "bubble.left"),
-                                     .init(value: true, title: "讨论", systemImage: "bubble.left.and.bubble.right")])
+            }))
                 .fixedSize()
                 .disabled(!draft.isEditable || startingDiscussion)
         }
@@ -324,16 +351,33 @@ public struct NewSessionHome: View {
         HStack(spacing: AeroricSpace.xs) {
             modeSlider
             workspacePicker
-            if !discussing { copyToggle.transition(modeTransition(.scale(scale: 0.85, anchor: .leading))) }
-            if let branches {
-                BranchPicker(current: branches.current, branches: branches.names, onSelect: onSwitchBranch)
-                    .disabled(!draft.isEditable)
+            // Review 1209c: a long branch name pushed the row past the input's
+            // edges. When it does not fit, the two switches show only their
+            // icons and the branch is shorter (the mode button stays outside,
+            // so its flip is never rebuilt).
+            ViewThatFits(in: .horizontal) {
+                switchesAndBranch(compact: false)
+                switchesAndBranch(compact: true)
             }
             Spacer(minLength: AeroricSpace.l)
             if !discussing {
                 HarnessSlider(selection: harness, availability: availability, onSelect: selectHarness)
                     .disabled(!draft.isEditable)
                     .transition(modeTransition(.move(edge: .trailing)))
+            }
+        }
+    }
+
+    private func switchesAndBranch(compact: Bool) -> some View {
+        HStack(spacing: AeroricSpace.xs) {
+            if !discussing {
+                copyToggle(compact: compact).transition(modeTransition(.scale(scale: 0.85, anchor: .leading)))
+                reviewToggle(compact: compact).transition(modeTransition(.scale(scale: 0.85, anchor: .leading)))
+            }
+            if let branches {
+                BranchPicker(current: branches.current, branches: branches.names, onSelect: onSwitchBranch,
+                             maxTitleWidth: compact ? 96 : 160)
+                    .disabled(!draft.isEditable)
             }
         }
     }
@@ -352,7 +396,6 @@ public struct NewSessionHome: View {
                 .help("第一轮只列出推断的需求和验收条款，你确认后才开工")
             Section("组合能力 · 即将支持") {
                 capabilityToggle("团队协作", \.team)
-                capabilityToggle("独立审查", \.review)
                 capabilityToggle("任务工具进化", \.evolution)
             }
         } label: {
@@ -385,14 +428,42 @@ public struct NewSessionHome: View {
             .disabled(!draft.capabilities[keyPath: key])
     }
 
+    /// 目检 1204a: the review loop from the first turn on. The session's own
+    /// switch exists only once it is created, by which time a quick first
+    /// turn has already ended unreviewed.
+    private func reviewToggle(compact: Bool) -> some View {
+        let on = draft.capabilities.review
+        return Button {
+            draft.capabilities.review.toggle()
+        } label: {
+            Label("审查回环", systemImage: "eye")
+                .labelStyle(CompactLabelStyle(compact: compact))
+                .font(.system(size: AeroricType.caption, weight: .medium))
+                .foregroundStyle(on ? AeroricColor.accent : AeroricColor.textSecondary)
+                .padding(.horizontal, AeroricSpace.m)
+                .frame(height: 24)
+                .background(Capsule(style: .continuous).fill(on ? AeroricColor.accent.opacity(0.14) : .clear))
+                .overlay(Capsule(style: .continuous)
+                    .strokeBorder(on ? AeroricColor.accent.opacity(0.4) : AeroricColor.separator1, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .disabled(!draft.isEditable)
+        .help(NewSessionLayout.reviewHelp)
+        .accessibilityAddTraits(on ? .isSelected : [])
+        .accessibilityLabel("审查回环")
+        .accessibilityIdentifier("new-session.review")
+    }
+
     /// R2-3b: run the session in an isolated copy; off by default.
-    private var copyToggle: some View {
+    private func copyToggle(compact: Bool) -> some View {
         let remote = project?.path.hasPrefix("ssh://") == true
         let on = draft.task.isolated && !remote
         return Button {
             draft.task.isolated.toggle()
         } label: {
             Label("独立副本", systemImage: "square.on.square")
+                .labelStyle(CompactLabelStyle(compact: compact))
                 .font(.system(size: AeroricType.caption, weight: .medium))
                 .foregroundStyle(on ? AeroricColor.accent : AeroricColor.textSecondary)
                 .padding(.horizontal, AeroricSpace.m)
@@ -407,6 +478,7 @@ public struct NewSessionHome: View {
         .help(remote ? "远程项目不支持独立副本"
               : "在项目目录的一份独立副本里运行；改动由你决定是否带回原目录")
         .accessibilityAddTraits(on ? .isSelected : [])
+        .accessibilityLabel("独立副本")
         .accessibilityIdentifier("new-session.copy")
     }
 
@@ -421,12 +493,14 @@ public struct NewSessionHome: View {
     private var configurationPicker: some View {
         ComposerPicker(title: ComposerPickerOptions.configurationTitle(configurations, draft: draft),
                        systemImage: AgentGlyph.symbol(for: selected?.agent),
+                       mark: .harness(selected?.harness ?? harness),
                        menu: ComposerPickerOptions.configurations(configurations, draft: draft, harness: harness,
                                                                   remote: project?.path.hasPrefix("ssh://") == true),
                        identifier: "new-session.configuration") { id in
             guard let configuration = configurations.first(where: { "\($0.id)@\($0.version)" == id }) else { return }
-            draft.selectHarness(configuration.harness)
-            draft.apply(configuration)
+            var next = draft
+            next.pick(configuration, choices: choices)
+            draft = next
         }
     }
 
@@ -436,20 +510,20 @@ public struct NewSessionHome: View {
                        systemImage: "lock.shield",
                        menu: ComposerPickerOptions.permissions(selected, draft: draft,
                                                                capabilities: capabilities[harness] ?? LiveCapabilities()),
-                       identifier: "new-session.permission") { draft.selectPermission($0) }
+                       identifier: "new-session.permission") { mode in choose { $0.selectPermission(mode) } }
     }
 
     private var modelPicker: some View {
-        ComposerPicker(title: draft.task.model ?? "模型", systemImage: "cpu",
+        ComposerPicker(title: draft.task.model ?? "模型", systemImage: "cpu", mark: .model,
                        menu: ComposerPickerOptions.models(selected, draft: draft),
-                       identifier: "new-session.model") { draft.task.model = $0 }
+                       identifier: "new-session.model") { model in choose { $0.task.model = model } }
     }
 
     @ViewBuilder private var effortPicker: some View {
         if let menu = ComposerPickerOptions.efforts(selected, draft: draft) {
             ComposerPicker(title: draft.task.effort.map(ComposerPickerOptions.effortTitle) ?? "思考强度",
                            systemImage: "brain", menu: menu,
-                           identifier: "new-session.effort") { draft.task.effort = $0 }
+                           identifier: "new-session.effort") { effort in choose { $0.task.effort = effort } }
         }
     }
 
@@ -457,8 +531,13 @@ public struct NewSessionHome: View {
 
     /// 2026-10-27: an empty prompt is shown by the disabled send button, not
     /// spelled out under the composer.
+    ///
+    /// 2026-12-10: with no project picked, nothing is spelled out either —
+    /// "选择项目" in the composer says it, and what else is missing (the
+    /// configuration) follows from the project.
     private var shownReasons: [String] {
-        blockingReasons.filter { $0 != TaskDraft.emptyPromptMessage }
+        if blockingReasons.contains(TaskDraft.noProjectMessage) { return [] }
+        return blockingReasons.filter { $0 != TaskDraft.emptyPromptMessage }
     }
 
     @ViewBuilder private var status: some View {
@@ -515,5 +594,18 @@ public struct NewSessionHome: View {
                                                    invocation: invocation(for: recipe))
         pendingRecipe = nil
         focusRequest += 1
+    }
+}
+
+/// A label with its title, or only its icon when space is short.
+private struct CompactLabelStyle: LabelStyle {
+    let compact: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        if compact {
+            configuration.icon
+        } else {
+            HStack(spacing: AeroricSpace.xs) { configuration.icon; configuration.title }
+        }
     }
 }

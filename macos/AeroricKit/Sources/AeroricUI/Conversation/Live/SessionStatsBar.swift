@@ -54,7 +54,7 @@ struct SessionStatsBar: View {
                       @ViewBuilder card: @escaping () -> some View) -> some View {
         Button { open = open == panel ? nil : panel } label: {
             HStack(spacing: AeroricSpace.s) {
-                Image(systemName: systemImage).font(.system(size: 11)).foregroundStyle(AeroricColor.textTertiary)
+                Image(systemName: systemImage).font(.system(size: 11)).foregroundStyle(AeroricHue.of(systemImage))
                 Text(text).monospacedDigit()
             }
             .foregroundStyle(AeroricColor.textSecondary)

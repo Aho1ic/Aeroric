@@ -62,6 +62,9 @@ private class FakeLiveActions: LiveSessionActions {
     func delegationRoles() async throws -> [LiveDelegationRole] { roles }
     var cards: [LiveDelegationCard] = []
     func delegationCards(taskID: String) async throws -> [LiveDelegationCard] { cards }
+    var review: LiveReviewCard?
+    func reviewCard(taskID: String) async throws -> LiveReviewCard? { review }
+    func retryReview(taskID: String) async throws { review?.state = "reviewing" }
     func setObligation(taskID: String, id: String, state: String) async throws {
         calls.append("obligation \(taskID) \(id) \(state)")
     }
@@ -279,6 +282,42 @@ final class LiveSessionStoreTests: XCTestCase {
         model.echo("下一轮")
         model.clearItems()
         XCTAssertEqual(model.items.map(\.id), ["delegation:dg-unsent"])
+    }
+
+    /// 目检 1208a: a review card with something left to press survives the
+    /// turn's end and the page reopening; a finished one gives way.
+    func testAReviewCardWithSomethingToPressSurvivesHistoryAndReopening() async {
+        for (state, stays) in [("reviewing", true), ("waitingSend", true), ("waitingCoder", true), ("escalated", true),
+                               ("failed", true), ("interrupted", true), ("passed", false), ("settled", false)] {
+            let actions = FakeLiveActions(state: self.state(seq: 1))
+            actions.review = LiveReviewCard(reviewId: "rv-1", state: state)
+            let store = LiveSessionStore(taskID: "t", actions: actions)
+            await store.open()
+            XCTAssertEqual(store.model?.items.map(\.id), stays ? ["review:rv-1"] : [], "\(state) on reopen")
+            var model = LiveSessionModel(state: self.state(seq: 1))
+            _ = model.apply(LiveUpdatesBatch(updates: [update(2, .review(LiveReviewCard(reviewId: "rv-1", state: state)))],
+                                             latestSeq: 2))
+            XCTAssertEqual(model.items.map(\.id), ["review:rv-1"])
+            model.clearItems()
+            XCTAssertEqual(model.items.map(\.id), stays ? ["review:rv-1"] : [], "\(state) after the turn")
+        }
+    }
+
+    /// 目检 1208a: a session that is not running sends no updates, so the card
+    /// follows its button by asking; the next loop's card replaces this one.
+    func testTheReviewCardFollowsItsButtonAndGivesWayToTheNextLoop() async {
+        let actions = FakeLiveActions(state: state(seq: 1))
+        actions.review = LiveReviewCard(reviewId: "rv-1", state: "failed")
+        let store = LiveSessionStore(taskID: "t", actions: actions)
+        await store.open()
+        await store.retryReview()
+        XCTAssertEqual(store.model?.reviewOpen, true)
+        actions.review?.state = "passed"
+        await store.refreshReview()
+        XCTAssertEqual(store.model?.items, [.review(id: "rv-1", LiveReviewCard(reviewId: "rv-1", state: "passed"))])
+        actions.review = LiveReviewCard(reviewId: "rv-2", state: "reviewing")
+        await store.refreshReview()
+        XCTAssertEqual(store.model?.items.map(\.id), ["review:rv-2"])
     }
 
     /// 目检 1202b: a sent card whose criterion went stale (or was never

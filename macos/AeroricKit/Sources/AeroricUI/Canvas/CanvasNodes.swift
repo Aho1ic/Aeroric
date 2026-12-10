@@ -130,23 +130,25 @@ struct NoteNodeView: View {
     let editing: Bool
     let onCommit: (String) -> Void
     @State private var draft = ""
-    @FocusState private var focused: Bool
+    @State private var focusRequest = 0
 
     var body: some View {
         CanvasCard(selected: selected, tint: CanvasPalette.color(node.color ?? "yellow")) {
             if editing {
-                TextEditor(text: $draft)
-                    .font(.system(size: AeroricType.body))
-                    .scrollContentBackground(.hidden)
-                    .focused($focused)
+                // 2026-12-09: not `TextEditor`, which wiped what an input
+                // method was composing (see `SteadyTextEditor`).
+                SteadyTextEditor(
+                    text: $draft, fontSize: AeroricType.body, focusRequest: focusRequest, label: "便签",
+                    identifier: "canvas.note.editor",
+                    onFocus: { inside in if !inside { onCommit(draft) } },
+                    onEscape: {
+                        SteadyTextEditor.finishComposing()
+                        onCommit(draft)
+                        return true
+                    })
                     .onAppear {
                         draft = node.content ?? ""
-                        focused = true
-                    }
-                    .onChange(of: focused) { _, isFocused in if !isFocused { onCommit(draft) } }
-                    .onKeyPress(.escape) {
-                        onCommit(draft)
-                        return .handled
+                        focusRequest += 1
                     }
             } else {
                 Text((node.content ?? "").isEmpty ? "双击编辑便签" : node.content ?? "")

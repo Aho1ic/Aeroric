@@ -338,8 +338,12 @@ impl ClaudeMapper {
             | Some("hook_response")
             | Some("status")
             | Some("thinking_tokens") => (vec![], None),
-            Some(other) => (vec![unknown(&format!("system/{other}"), message)], None),
-            None => (vec![unknown("system", message)], None),
+            // 2026-12-09: Claude Code keeps adding `system` subtypes
+            // (`background_tasks_changed` arrives after every command and
+            // flooded the page). A `system` message is the CLI's own
+            // bookkeeping, not conversation content, so one the page does not
+            // know is dropped, as Codex notifications are (`codex/map.rs`).
+            Some(_) | None => (vec![], None),
         }
     }
 

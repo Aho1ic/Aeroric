@@ -99,7 +99,7 @@ struct TranscriptView<Footer: View>: View {
     }
 }
 
-/// User bubble (userBubble fill, radius 16, ≤ 70% of the column, against the
+/// User bubble (`BubbleTone` gradient, radius 20, ≤ 70% of the column, against the
 /// column's right edge) or unboxed assistant prose.
 struct MessageBubble: View {
     let role: String
@@ -107,6 +107,8 @@ struct MessageBubble: View {
     let columnWidth: CGFloat
 
     static let userWidthRatio: CGFloat = 0.70
+    static let userRadius: CGFloat = 22
+    static let userPadding = CGSize(width: 18, height: 12)
     private var isUser: Bool { role == "user" }
 
     /// Where a message sits in its column. The user's bubble is trailing both
@@ -136,11 +138,15 @@ struct MessageBubble: View {
             }
         }
         .font(.system(size: AeroricType.conversation))
-        .padding(.horizontal, isUser ? AeroricSpace.l + 2 : 0)
-        .padding(.vertical, isUser ? AeroricSpace.m + 2 : 0)
-        .background {
-            if isUser { AeroricRadius.shape(AeroricRadius.l).fill(AeroricColor.userBubble) }
-        }
+        // 2026-12-10 (user): the words sit in the middle of the bubble with
+        // room all round: the same 12 pt above and below, 18 pt at the sides
+        // (the text view's height is the lines' own; measured, no gap under
+        // the last one).
+        .padding(.horizontal, isUser ? Self.userPadding.width : 0)
+        .padding(.vertical, isUser ? Self.userPadding.height : 0)
+        // 2026-12-10 (user's references): the person's colour (外观 ›
+        // 我的消息颜色), rounder, raised in dark.
+        .modifier(UserBubbleGround(isUser: isUser))
         .frame(maxWidth: isUser ? columnWidth * Self.userWidthRatio : .infinity,
                alignment: Self.alignment(role: role))
         .fixedSize(horizontal: false, vertical: true)
@@ -240,5 +246,18 @@ struct AttachedContextRow: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .help("Aeroric 附在这条消息前面的内容，不是你这一轮说的话")
+    }
+}
+
+/// The user bubble's ground; assistant prose has none.
+private struct UserBubbleGround: ViewModifier {
+    let isUser: Bool
+
+    func body(content: Content) -> some View {
+        if isUser {
+            content.messageBubbleSurface(in: AeroricRadius.shape(MessageBubble.userRadius))
+        } else {
+            content
+        }
     }
 }

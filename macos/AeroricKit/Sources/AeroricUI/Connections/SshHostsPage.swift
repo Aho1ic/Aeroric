@@ -417,8 +417,7 @@ public struct SshHostsPage: View {
             .overlay { Capsule(style: .continuous).strokeBorder(AeroricColor.separator2, lineWidth: 1) }
             .contentShape(Capsule(style: .continuous))
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
+        .labelledMenuStyle()
         .accessibilityIdentifier("connections.group")
     }
 
@@ -681,8 +680,7 @@ public struct OpenRemoteProjectSheet: View {
                     .background(AeroricColor.layer1.opacity(0.85), in: Capsule(style: .continuous))
                     .overlay { Capsule(style: .continuous).strokeBorder(AeroricColor.separator2, lineWidth: 1) }
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
+                .labelledMenuStyle()
                 .accessibilityIdentifier("remote-project.host")
             }
             field("远程目录") { CapsuleField(placeholder: "~/work/project", text: $path) }

@@ -51,9 +51,9 @@ struct WindowTitleView: View {
 
     var body: some View {
         HStack(spacing: AeroricSpace.s) {
-            if let status = title.status {
-                SessionStatusDot(status: status)
-            } else if let symbol = title.systemImage {
+            // 2026-12-10 (user): a session's title shows no status at all;
+            // the page itself shows how the session stands.
+            if title.status == nil, let symbol = title.systemImage {
                 Image(systemName: symbol)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(AeroricColor.textSecondary)

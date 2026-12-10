@@ -14,6 +14,13 @@ public protocol TodoService {
     func decide(id: String, decision: String) async throws -> LiveTodo
     /// 第二批: run the 验收检查 now (重新检查).
     func check(id: String) async throws -> LiveTodo
+    /// 2026-12-10: the host is not there yet (starting, reconnecting) — not a
+    /// failure to show; the page simply tries again.
+    func isNotReady(_ error: Error) -> Bool
+}
+
+public extension TodoService {
+    func isNotReady(_ error: Error) -> Bool { false }
 }
 
 @MainActor
@@ -23,6 +30,10 @@ public final class TodoStore {
     public var errorText: String?
     /// The todo an action is waiting on.
     public private(set) var busy: String?
+    /// The list has been read once; until then the page asks again soon.
+    public private(set) var loaded = false
+    /// `errorText` holds a failed read, which the next good read takes away.
+    private var readFailed = false
     @ObservationIgnored private let service: TodoService?
 
     public init(service: TodoService?) {
@@ -46,7 +57,15 @@ public final class TodoStore {
         guard let service else { return }
         do {
             todos = try await service.list()
+            loaded = true
+            if readFailed {
+                readFailed = false
+                errorText = nil
+            }
         } catch {
+            // 2026-12-10: the 任务 page reads at launch, before the host is up.
+            guard !service.isNotReady(error) else { return }
+            readFailed = true
             errorText = "读取待办失败：\(Self.describe(error))"
         }
     }

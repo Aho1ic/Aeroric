@@ -374,6 +374,7 @@ public struct LiveSessionModel: Equatable, Sendable {
         let earlier = keptNotices
         items.removeAll { item in
             if case let .delegation(_, card) = item { return !card.wantsUser }
+            if case let .review(_, card) = item { return !card.staysShown }
             if case let .userEcho(id, _, _) = item { return !queued.contains(id) }
             if case let .info(id, level, _) = item {
                 return earlier.contains(id) || !["warning", "error"].contains(level)
@@ -395,6 +396,27 @@ public struct LiveSessionModel: Equatable, Sendable {
             return false
         }
         if !held { items.append(.delegation(id: card.delegationId, card)) }
+    }
+
+    /// 目检 1208a: the host's review card: it replaces the one shown, and one
+    /// not shown comes back while it has something for the user.
+    public mutating func showReview(_ card: LiveReviewCard) {
+        let same = items.firstIndex {
+            if case let .review(id, _) = $0 { return id == card.reviewId }
+            return false
+        }
+        if let same {
+            items[same] = .review(id: card.reviewId, card)
+        } else if card.staysShown {
+            appendReview(card)
+        }
+    }
+
+    /// The host keeps one loop per task: an older card's buttons would act
+    /// on the new one, so it goes.
+    private mutating func appendReview(_ card: LiveReviewCard) {
+        items.removeAll { if case .review = $0 { return true } else { return false } }
+        items.append(.review(id: card.reviewId, card))
     }
 
     /// Replace a shown delegation card with a fresher one (1123b); a card
@@ -421,6 +443,22 @@ public struct LiveSessionModel: Equatable, Sendable {
     /// R1-2b: the delivery behind an echoed message.
     public func delivery(forEcho id: String) -> LiveDelivery? {
         echoDeliveries[id].flatMap { deliveries[$0] }
+    }
+
+    /// 1204a V5: once history holds the turn, the user's message there keeps
+    /// the line its live row had (`已送达 · 插进了第 N 轮`). History and the
+    /// queue share no id, so the message is matched by what was typed; the
+    /// newest delivery with that text wins.
+    public func landedDelivery(forHistoryText text: String) -> LiveDelivery? {
+        let typed = Self.comparable(text)
+        guard !typed.isEmpty else { return nil }
+        return deliveries.values
+            .filter { $0.kind == "user" && DeliveryText.landed($0) != nil && Self.comparable($0.text) == typed }
+            .max { $0.createdMs < $1.createdMs }
+    }
+
+    private static func comparable(_ text: String) -> String {
+        AttachedContext.typed(text).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// R1-2b: a message of the user's that has not gone out (or did not
@@ -619,7 +657,7 @@ public struct LiveSessionModel: Equatable, Sendable {
             if let same {
                 items[same] = .review(id: card.reviewId, card)
             } else {
-                items.append(.review(id: card.reviewId, card))
+                appendReview(card)
             }
         case let .delegation(card):
             let same = items.firstIndex {
@@ -637,7 +675,11 @@ public struct LiveSessionModel: Equatable, Sendable {
         case .deliveryReceipt:
             break
         case let .unknown(kind, _):
-            items.append(.unknown(id: "seq\(update.seq)", kind: kind))
+            // Sessions recorded before 2026-12-09 still hold Claude's
+            // `system/*` bookkeeping; it is not content (see claude/map.rs).
+            if !kind.hasPrefix("system/") {
+                items.append(.unknown(id: "seq\(update.seq)", kind: kind))
+            }
         }
         return false
     }

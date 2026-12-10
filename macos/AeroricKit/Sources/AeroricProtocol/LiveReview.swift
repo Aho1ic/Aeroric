@@ -46,6 +46,11 @@ public struct LiveReviewCard: Equatable, Sendable {
 
     /// The user should look: escalated, or settled over a rejected blocker.
     public var needsUser: Bool { state == "escalated" || (state == "settled" && rejectedBlocker) }
+
+    /// 目检 1208a: the card still has something to press (先别自动发, 发出,
+    /// 重新审查) or to look at, so it stays in the conversation after a turn
+    /// and comes back when the page reopens.
+    public var staysShown: Bool { isOpen || needsUser || ["failed", "interrupted"].contains(state) }
 }
 
 public struct LiveReviewFinding: Equatable, Sendable {

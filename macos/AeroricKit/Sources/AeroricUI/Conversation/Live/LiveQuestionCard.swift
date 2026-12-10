@@ -85,8 +85,7 @@ struct LiveQuestionCard: View {
                 .focused($focused)
                 .onSubmit(submit)
         case "editor":
-            TextEditor(text: $text)
-                .font(.system(size: AeroricType.body))
+            SteadyTextEditor(text: $text, fontSize: AeroricType.body)
                 .frame(minHeight: 80, maxHeight: 200)
                 .padding(AeroricSpace.xs)
                 .background(AeroricColor.canvas, in: AeroricRadius.shape(AeroricRadius.s))

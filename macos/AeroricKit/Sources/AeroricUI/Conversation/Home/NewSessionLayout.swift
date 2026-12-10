@@ -13,6 +13,9 @@ public enum NewSessionLayout {
         return list.first { $0.family == harness && $0.connectionId == nil && $0.configId == config }
     }
 
+    /// 目检 1204a: what 审查回环 on the new-session page does.
+    public static let reviewHelp = "每轮结束后由另一个 Agent 审查这一轮的改动，有阻断意见就发回这个会话。审查者自动选（优先不同族），开始后可在“进度”里换"
+
     /// The harness slider, left to right.
     public static let harnessOrder = ["codex", "claude", "dsh", "omp"]
     /// `@AppStorage` key for Settings → Agents → 新会话默认 Harness.

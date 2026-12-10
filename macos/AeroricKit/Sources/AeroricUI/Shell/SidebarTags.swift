@@ -477,8 +477,7 @@ struct TagManagerSheet: View {
                 .background(AeroricColor.layer2, in: Capsule(style: .continuous))
                 .fixedSize()
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
+            .labelledMenuStyle()
             .fixedSize()
             .help("可用范围")
             if renaming == tag.id {

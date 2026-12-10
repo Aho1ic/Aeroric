@@ -158,7 +158,7 @@ struct ReviewCard: View {
                         .fixedSize()
                         .accessibilityIdentifier("review.send")
                 }
-                if card.isOpen {
+                if ReviewText.showsPause(card, paused: paused) {
                     Button(paused ? "之后每轮自动发" : "之后先别自动发") { onPause(!paused) }
                         .buttonStyle(AeroricCapsuleButtonStyle(.ghost, compact: true))
                         .fixedSize()
@@ -240,6 +240,13 @@ struct ReviewCard: View {
 }
 
 public enum ReviewText {
+    /// The 先别自动发 switch: while a round is moving, and whenever it is
+    /// on — it holds for the session, so a round that failed must not hide
+    /// the way back (目检 1204a V7 e).
+    public static func showsPause(_ card: LiveReviewCard, paused: Bool) -> Bool {
+        card.isOpen || paused
+    }
+
     public static func reviewer(_ card: LiveReviewCard) -> String {
         guard !card.reviewerLabel.isEmpty else { return "正在找审查者" }
         return card.sameFamily ? "\(card.reviewerLabel)（同族）" : card.reviewerLabel

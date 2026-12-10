@@ -156,6 +156,8 @@ struct TranscriptTurnView<Row: View>: View {
     let isLatest: Bool
     @Binding var expanded: Bool
     let row: (TranscriptItem) -> Row
+    /// 2026-12-08: whose turn it was; its face says how it ended.
+    var sprite: SpriteKind? = nil
     /// R2-1: this turn's recorded changes, when it made any.
     var ledger: TurnLedgerControls? = nil
     @State private var userHovered = false
@@ -198,12 +200,20 @@ struct TranscriptTurnView<Row: View>: View {
         }
     }
 
+    private var mood: SpriteMood {
+        guard let stat = turn.stat else { return .calm }
+        if stat.failed || stat.notRun != nil { return .worried }
+        if stat.interrupted { return .sleepy }
+        return stat.endedAt == nil ? .thinking : .happy
+    }
+
     private var header: some View {
         VStack(alignment: .leading, spacing: AeroricSpace.m) {
             Button { withAnimation(AeroricMotion.animation(AeroricMotion.standard, reduceMotion: reduceMotion)) {
                 expanded.toggle()
             } } label: {
                 HStack(spacing: AeroricSpace.s) {
+                    if let sprite { Sprite(sprite, mood, size: 24).padding(.trailing, 2) }
                     Text(TranscriptTurns.header(turn.stat))
                         .foregroundStyle(AeroricColor.textSecondary)
                     if !turn.process.isEmpty {

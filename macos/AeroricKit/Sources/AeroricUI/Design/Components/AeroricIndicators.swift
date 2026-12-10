@@ -30,11 +30,10 @@ public enum ActivityState: Equatable, Sendable {
     }
 }
 
-/// 6pt dot in a 12pt slot; running is a faint ring with a rotating arc.
+/// 6pt dot in a 12pt slot; running is the ribbon loader.
 public struct StatusDot: View {
     let state: ActivityState
     let label: String
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(_ state: ActivityState, label: String) {
         self.state = state
@@ -44,7 +43,8 @@ public struct StatusDot: View {
     public var body: some View {
         Group {
             if state == .running {
-                runningIndicator
+                // 2026-12-08: the icon's ribbons, not a turning ring.
+                RibbonLoader(size: 14)
             } else {
                 Circle().fill(state.color).frame(width: 6, height: 6)
             }
@@ -53,16 +53,6 @@ public struct StatusDot: View {
         .help(label)
         .accessibilityElement()
         .accessibilityLabel(label)
-    }
-
-    @ViewBuilder private var runningIndicator: some View {
-        let ring = Circle().stroke(state.color.opacity(0.25), lineWidth: 1.5).frame(width: 9, height: 9)
-        if reduceMotion {
-            ring.overlay(Circle().fill(state.color).frame(width: 4, height: 4))
-        } else {
-            // Spun by Core Animation, not a per-frame SwiftUI timeline (see SpinningArc).
-            ring.overlay(SpinningArc(color: state.color, lineWidth: 1.5).frame(width: 10.5, height: 10.5))
-        }
     }
 }
 

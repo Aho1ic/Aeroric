@@ -58,6 +58,11 @@ public struct WorkspaceRootView<State: WorkspaceStateProviding>: View {
     /// closes it and the stored column toggle takes over again.
     @State private var inspectorOverlay = false
     @State private var inspectorNarrow = false
+    /// 2026-12-08: the new-session page starts without the right sidebar,
+    /// whatever the sessions use; opening it there lasts until you leave.
+    @State private var draftInspector = false
+    private var onDraft: Bool { SessionNavigation.draftScope(selection) != nil }
+    private var inspectorShown: Bool { onDraft ? draftInspector : inspectorVisible }
     /// The current page's title, reported through `WindowTitleKey`.
     @State private var windowTitle: WindowTitle?
     /// Where the sidebar toggle ends, from the window's leading edge: a
@@ -69,8 +74,10 @@ public struct WorkspaceRootView<State: WorkspaceStateProviding>: View {
     /// The column toggle on a wide window, the overlay on a narrow one.
     private var inspectorToggle: Binding<Bool> {
         Binding(
-            get: { inspectorNarrow ? inspectorOverlay : inspectorVisible },
-            set: { if inspectorNarrow { inspectorOverlay = $0 } else { inspectorVisible = $0 } }
+            get: { inspectorNarrow ? inspectorOverlay : inspectorShown },
+            set: {
+                if inspectorNarrow { inspectorOverlay = $0 } else if onDraft { draftInspector = $0 } else { inspectorVisible = $0 }
+            }
         )
     }
 
@@ -94,7 +101,7 @@ public struct WorkspaceRootView<State: WorkspaceStateProviding>: View {
             let budget = NativePanelGeometry.mainShellBudget(
                 totalWidth: max(0, geometry.size.width - handle),
                 preferredSidebarWidth: draggedSidebarWidth ?? sidebarWidth,
-                inspectorVisible: inspectorVisible, sidebarCollapsed: sidebarCollapsed,
+                inspectorVisible: inspectorShown, sidebarCollapsed: sidebarCollapsed,
                 preferredInspectorWidth: inspectorWidth > 0 ? inspectorWidth : nil
             )
             let railShown = sidebarCollapsed || budget.sidebarAutoCollapsed
@@ -165,6 +172,7 @@ public struct WorkspaceRootView<State: WorkspaceStateProviding>: View {
                          MainShellInspectorColumn(width: budget.inspectorWidth, totalWidth: budget.totalWidth))
             .environment(\.mainShellNavigationEpoch, navigationEpoch)
             .environment(\.mainShellInspectorWidth, $inspectorWidth)
+            .onChange(of: onDraft) { _, _ in draftInspector = false; inspectorOverlay = false }
             .environment(\.mainShellInspectorOverlay, inspectorNarrow ? $inspectorOverlay : nil)
             .onChange(of: geometry.size.width < NativePanelGeometry.mainShell.inspectorAutoCollapseWidth,
                       initial: true) { _, narrow in

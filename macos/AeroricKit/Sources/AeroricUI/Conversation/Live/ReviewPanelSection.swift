@@ -42,13 +42,23 @@ public struct ReviewPanelModel: Equatable, Sendable {
         }
     }
 
-    /// 2026-11-22: a configuration's entry in the picker.
+    /// 目检 1208a: the card's 先别自动发 as a setting that is always there:
+    /// while the loop is on, or while it is held (a requested review).
+    public var showsAutoSend: Bool {
+        guard let settings else { return false }
+        return settings.enabled || settings.paused
+    }
+
+    public static let loopHelp = "打开后，每个改了文件的回合结束时，由另一族的 Agent 只读审查改动；会用你的账号调用模型"
+    public static let autoSendHelp = "打开时，有阻断意见的一轮直接发回这个会话；关掉后先停在审查卡上，由你决定是否发出。没有阻断意见算通过，不发回"
+
     /// E2 (2026-11-26): what turning the fact check on does.
     public static let factCheckHelp = "打开后，有阻断意见的审查轮在发给写代码的会话之前，先用记忆“整理设置”里的分析模型对照改动核查一遍："
         + "只删两种意见：引用的代码不在这次改动里，或改动里有一行字面上直接驳倒它。"
         + "并发、内存安全、声明一致、行为或兼容性变化、未使用的参数、安全类，以及上一轮提过的意见一律不删。"
         + "删掉的意见留在审查卡上，可以逐条看依据。"
 
+    /// 2026-11-22: a configuration's entry in the picker.
     public static func configurationTitle(_ config: LiveReviewerConfiguration) -> String {
         config.sameFamily ? "\(config.title)（同族）" : config.title
     }
@@ -111,6 +121,8 @@ public struct ReviewPanelModel: Equatable, Sendable {
 
 public enum ReviewPanelAction: Equatable, Sendable {
     case setEnabled(Bool)
+    /// 目检 1208a: off is the card's 之后先别自动发.
+    case setAutoSend(Bool)
     /// E2 (2026-11-26): the fact check of blocking findings.
     case setFactCheck(Bool)
     case pick(LiveReviewerChoice)
@@ -125,7 +137,7 @@ struct ReviewPanelSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: AeroricSpace.s) {
-            CheckpointSectionLabel(title: "审查")
+            PanelLead(title: "审查")
             if let parent = model.reviewOf {
                 Button { onAction(.open(parent)) } label: {
                     CheckpointRow(symbol: "eye", text: "这是一个审查会话，只读") {
@@ -137,47 +149,15 @@ struct ReviewPanelSection: View {
                 }
                 .buttonStyle(.plain)
             } else if let settings = model.settings {
-                HStack(spacing: AeroricSpace.m) {
-                    Image(systemName: "eye.trianglebadge.exclamationmark")
-                        .font(.system(size: AeroricType.secondary))
-                        .foregroundStyle(AeroricColor.textSecondary)
-                        .frame(width: 16)
-                    Text("审查回环")
-                        .font(.system(size: AeroricType.secondary))
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Toggle("审查回环", isOn: Binding(get: { settings.enabled },
-                                                   set: { onAction(.setEnabled($0)) }))
-                        .toggleStyle(.switch)
-                        .controlSize(.mini)
-                        .labelsHidden()
-                        .accessibilityIdentifier("progress.review.toggle")
+                switchRow("审查回环", symbol: "eye.trianglebadge.exclamationmark", isOn: settings.enabled,
+                          help: ReviewPanelModel.loopHelp, id: "progress.review.toggle") { .setEnabled($0) }
+                if model.showsAutoSend {
+                    switchRow("阻断意见自动发回", symbol: "paperplane", isOn: !settings.paused,
+                              help: ReviewPanelModel.autoSendHelp, id: "progress.review.auto-send") { .setAutoSend($0) }
                 }
-                .padding(.horizontal, AeroricSpace.l)
-                .frame(height: 30)
-                .background(Capsule(style: .continuous).fill(AeroricColor.layer2))
-                .help("打开后，每个改了文件的回合结束时，由另一族的 Agent 只读审查改动；会用你的账号调用模型")
                 if settings.enabled {
-                    HStack(spacing: AeroricSpace.m) {
-                        Image(systemName: "checkmark.shield")
-                            .font(.system(size: AeroricType.secondary))
-                            .foregroundStyle(AeroricColor.textSecondary)
-                            .frame(width: 16)
-                        Text("核查意见")
-                            .font(.system(size: AeroricType.secondary))
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Toggle("核查意见", isOn: Binding(get: { settings.factCheck },
-                                                     set: { onAction(.setFactCheck($0)) }))
-                            .toggleStyle(.switch)
-                            .controlSize(.mini)
-                            .labelsHidden()
-                            .accessibilityIdentifier("progress.review.fact-check")
-                    }
-                    .padding(.horizontal, AeroricSpace.l)
-                    .frame(height: 30)
-                    .background(Capsule(style: .continuous).fill(AeroricColor.layer2))
-                    .help(ReviewPanelModel.factCheckHelp)
+                    switchRow("核查意见", symbol: "checkmark.shield", isOn: settings.factCheck,
+                              help: ReviewPanelModel.factCheckHelp, id: "progress.review.fact-check") { .setFactCheck($0) }
                 }
                 HStack(spacing: AeroricSpace.m) {
                     CapsulePicker(title: model.reviewerTitle, systemImage: "person.crop.circle.badge.checkmark") {
@@ -208,6 +188,7 @@ struct ReviewPanelSection: View {
                             }
                         }
                     }
+                    .help(model.reviewerHint)
                     .accessibilityIdentifier("progress.review.reviewer")
                     Spacer(minLength: 0)
                     Button("请人审查") { onAction(.request) }
@@ -217,11 +198,13 @@ struct ReviewPanelSection: View {
                         .help("现在审查上一个改了文件的回合")
                         .accessibilityIdentifier("progress.review.request")
                 }
-                Text(model.reviewerHint)
-                    .font(.system(size: AeroricType.caption))
-                    .foregroundStyle(model.reviewerUnavailable ? AeroricColor.warning : AeroricColor.textTertiary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                // 2026-12-08: only what needs acting on; the rest is the picker's help.
+                if model.reviewerUnavailable {
+                    Text(model.reviewerHint)
+                        .font(.system(size: AeroricType.caption))
+                        .foregroundStyle(AeroricColor.warning)
+                        .lineLimit(2)
+                }
                 if let title = model.rulesTitle, let rules = model.rules {
                     Button { showsRules.toggle() } label: {
                         HStack(spacing: AeroricSpace.xs) {
@@ -274,5 +257,28 @@ struct ReviewPanelSection: View {
                 }
             }
         }
+    }
+
+    private func switchRow(_ title: String, symbol: String, isOn: Bool, help: String, id: String,
+                           action: @escaping (Bool) -> ReviewPanelAction) -> some View {
+        HStack(spacing: AeroricSpace.m) {
+            Image(systemName: symbol)
+                .font(.system(size: AeroricType.secondary))
+                .foregroundStyle(AeroricColor.textSecondary)
+                .frame(width: 16)
+            Text(title)
+                .font(.system(size: AeroricType.secondary))
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Toggle(title, isOn: Binding(get: { isOn }, set: { onAction(action($0)) }))
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .labelsHidden()
+                .accessibilityIdentifier(id)
+        }
+        .padding(.horizontal, AeroricSpace.l)
+        .frame(height: 30)
+        .background(Capsule(style: .continuous).fill(AeroricColor.layer2))
+        .help(help)
     }
 }

@@ -27,8 +27,8 @@ use crate::dispatcher::ServiceSet;
 
 /// The record field naming the task a reviewer reviews.
 pub(super) const REVIEW_OF_FIELD: &str = "reviewOf";
-/// The record field holding a task's [`ReviewSettings`].
-const SETTINGS_FIELD: &str = "reviewLoop";
+// The record field holding a task's settings (shared with `task.run`).
+use wire::SETTINGS_FIELD;
 /// Harnesses that can review: their read-only mode is enforced by the agent.
 pub(super) const REVIEWERS: [(&str, ProtocolFamily, &str); 2] = [
     ("claude", ProtocolFamily::Claude, "Claude Code"),

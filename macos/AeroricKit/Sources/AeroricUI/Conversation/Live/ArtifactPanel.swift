@@ -314,14 +314,14 @@ struct ArtifactPanelSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: AeroricSpace.s) {
-            CheckpointSectionLabel(title: ArtifactText.header(store.counted.count))
+            PanelLead(title: ArtifactText.header(store.counted.count))
             if let errorText = store.errorText {
                 note(errorText, tint: AeroricColor.danger)
             }
             if let unavailable = store.unavailable {
                 note(unavailable)
             } else if store.artifacts.isEmpty {
-                note("改过文件的回合结束后，这里会列出交付的文件和各自的版本。")
+                note("还没有交付的文件")
             }
             let counted = store.counted
             let shown = store.showsAll ? counted : Array(counted.prefix(ArtifactText.shownAtFirst))

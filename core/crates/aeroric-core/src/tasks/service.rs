@@ -667,6 +667,33 @@ impl TaskService {
                     (next, true)
                 })?;
             }
+            // 目检 1204a: 审查回环 chosen on the new-session page holds from
+            // the first turn on (the reviewer is picked automatically, another
+            // family first; the progress page changes it).
+            if request.review {
+                let id = request.submission_id.clone();
+                let settings = serde_json::to_value(aeroric_protocol::review::ReviewSettings {
+                    enabled: true,
+                    ..Default::default()
+                })
+                .expect("review settings serialize");
+                self.mutate(&request.project_id, |records, _now| {
+                    let next = records
+                        .iter()
+                        .map(|record| {
+                            let mut record = record.clone();
+                            if record.get("id").and_then(Value::as_str) == Some(id.as_str()) {
+                                record.0.insert(
+                                    aeroric_protocol::review::SETTINGS_FIELD.to_string(),
+                                    settings.clone(),
+                                );
+                            }
+                            record
+                        })
+                        .collect();
+                    (next, true)
+                })?;
+            }
             if request.clarify {
                 let id = request.submission_id.clone();
                 let restore = request.permission_mode.clone();

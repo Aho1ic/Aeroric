@@ -43,6 +43,8 @@ public protocol LiveSessionActions {
     func checkpoint(taskID: String) async throws -> LiveCheckpoint?
     /// B4′: accept the clarification card's ticked criteria and start the task.
     func acceptClarification(taskID: String, acceptance: [LiveAcceptance], constraints: [String]) async throws
+    /// B4-1: the task's latest review loop; nil when it has none.
+    func reviewCard(taskID: String) async throws -> LiveReviewCard?
     /// B4-1: whether the task's review loop holds findings for the user.
     func reviewPaused(taskID: String) async throws -> Bool
     func setReviewPaused(taskID: String, _ paused: Bool) async throws
@@ -173,6 +175,7 @@ extension LiveSessionActions {
     public func acceptClarification(taskID: String, acceptance: [LiveAcceptance], constraints: [String]) async throws {
         throw LiveSessionError.unsupported("这个宿主不支持开工前澄清")
     }
+    public func reviewCard(taskID: String) async throws -> LiveReviewCard? { nil }
     public func reviewPaused(taskID: String) async throws -> Bool { false }
     public func setReviewPaused(taskID: String, _ paused: Bool) async throws {
         throw LiveSessionError.unsupported("这个宿主不支持审查回环")
@@ -367,7 +370,11 @@ public final class LiveSessionStore {
     @ObservationIgnored private let actions: any LiveSessionActions
     @ObservationIgnored private var baseline = LiveHistoryMerge.Mark()
 
-    public static let fastInterval: Duration = .milliseconds(50)
+    /// 2026-12-09: was 50 ms; every round redrew the whole page, up to 20
+    /// times a second while a turn ran, and typing waited for the main thread.
+    public static let fastInterval: Duration = .milliseconds(120)
+    /// While the person is typing the page catches up less often.
+    public static let typingInterval: Duration = .milliseconds(400)
     public static let idleInterval: Duration = .milliseconds(500)
     public static let retryInterval: Duration = .seconds(1)
 
@@ -391,8 +398,10 @@ public final class LiveSessionStore {
         while !Task.isCancelled {
             let more = await poll()
             if more { continue }
+            await followReview()
             let interval = connectionProblem != nil ? Self.retryInterval
-                : wantsFastPolling ? Self.fastInterval : Self.idleInterval
+                : !wantsFastPolling ? Self.idleInterval
+                : TypingClock.isTyping ? Self.typingInterval : Self.fastInterval
             try? await Task.sleep(for: interval)
         }
     }
@@ -423,6 +432,7 @@ public final class LiveSessionStore {
                 model?.restoreAutoCheck(update)
             }
             await restoreDelegations()
+            await refreshReview()
             await restoreDeliveries()
         } catch {
             errorText = "读取会话失败：\(error)"
@@ -514,6 +524,7 @@ public final class LiveSessionStore {
                 model?.restoreAutoCheck(update)
             }
             await restoreDelegations()
+            await refreshReview()
             await restoreDeliveries()
         } catch {
             noteConnectionFailure(error)
@@ -683,6 +694,23 @@ public final class LiveSessionStore {
             model?.restoreDelegation(card)
         }
     }
+
+    /// 目检 1208a: the review card too, while it is moving or wants the user;
+    /// without it a reopened page had no 发给写代码的会话 and no 重新审查.
+    func refreshReview() async {
+        reviewReadAt = .now
+        guard let card = try? await actions.reviewCard(taskID: taskID), var next = model else { return }
+        next.showReview(card)
+        if next != model { model = next }
+    }
+
+    /// A session that is not running has no update log, so the host cannot
+    /// say how its review goes: ask while one is moving.
+    private func followReview() async {
+        guard model?.reviewOpen == true, reviewReadAt.map({ $0.duration(to: .now) >= .seconds(3) }) ?? true else { return }
+        await refreshReview()
+    }
+    @ObservationIgnored private var reviewReadAt: ContinuousClock.Instant?
 
     /// N4 D3: after a turn, history replaces the live rows once it has them.
     private func settleTurn() async {
@@ -921,14 +949,17 @@ public final class LiveSessionStore {
     /// B4-1: the review card's and the turn-change row's actions.
     public func requestReview() async {
         do { try await actions.requestReview(taskID: taskID) } catch { errorText = "请人审查失败：\(error)" }
+        await refreshReview()
     }
 
     public func sendReview() async {
         do { try await actions.sendReview(taskID: taskID) } catch { errorText = "发出审查意见失败：\(error)" }
+        await refreshReview()
     }
 
     public func retryReview() async {
         do { try await actions.retryReview(taskID: taskID) } catch { errorText = "重新审查失败：\(error)" }
+        await refreshReview()
     }
 
     public func setReviewPaused(_ paused: Bool) async {

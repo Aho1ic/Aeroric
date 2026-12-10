@@ -191,6 +191,11 @@ struct CheckpointFacts: View {
     var showsIntents = true
     /// R2-3a: conclusions whose files changed since.
     var stale: [LiveStaleConclusion] = []
+    /// 2026-12-08: in the sidebar only the last few changes until asked, and
+    /// the constraints have a fold of their own.
+    var brief = false
+    @State private var showsAll = false
+    static let briefEffects = 3
 
     var body: some View {
         VStack(alignment: .leading, spacing: AeroricSpace.s) {
@@ -207,11 +212,22 @@ struct CheckpointFacts: View {
             if !checkpoint.effects.isEmpty {
                 CheckpointSectionLabel(title: checkpoint.effectsFolded > 0
                     ? "已发生改动（另有 \(checkpoint.effectsFolded) 条较早的）" : "已发生改动")
-                ForEach(Array(checkpoint.effects.enumerated()), id: \.offset) { _, effect in
+                let hidden = brief && !showsAll ? max(0, checkpoint.effects.count - Self.briefEffects) : 0
+                if hidden > 0 {
+                    Button("更早的 \(hidden) 条") { showsAll = true }
+                        .buttonStyle(AeroricCapsuleButtonStyle(.ghost, compact: true))
+                }
+                ForEach(Array(checkpoint.effects.enumerated().dropFirst(hidden)), id: \.offset) { _, effect in
                     CheckpointRow(symbol: CheckpointText.effectSymbol(effect.kind),
                                   text: "\(effect.summary) · 回合 \(effect.turn)") {
                         if let found = StaleText.find(stale, kind: "effect", key: StaleText.turnID(of: effect)) {
                             StaleBadge(conclusion: found, checkpoint: checkpoint)
+                        } else if brief {
+                            Image(systemName: effect.evidence.isEmpty ? "circle.dashed" : "checkmark.circle.fill")
+                                .font(.system(size: AeroricType.caption))
+                                .foregroundStyle(effect.evidence.isEmpty ? AeroricColor.textTertiary : AeroricColor.success)
+                                .help(effect.evidence.isEmpty ? "无证据" : "有证据")
+                                .accessibilityLabel(effect.evidence.isEmpty ? "无证据" : "有证据")
                         } else {
                             CheckpointBadge(text: effect.evidence.isEmpty ? "无证据" : "有证据",
                                             tint: effect.evidence.isEmpty ? AeroricColor.textSecondary : AeroricColor.success)
@@ -251,7 +267,7 @@ struct CheckpointFacts: View {
                     }
                 }
             }
-            if !checkpoint.constraints.isEmpty {
+            if !brief, !checkpoint.constraints.isEmpty {
                 CheckpointSectionLabel(title: "约束")
                 ForEach(Array(checkpoint.constraints.enumerated()), id: \.offset) { _, entry in
                     CheckpointRow(symbol: "lock", text: entry.text) { EpistemicBadge(status: entry.status) }

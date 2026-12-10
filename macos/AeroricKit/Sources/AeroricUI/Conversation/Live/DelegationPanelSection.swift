@@ -133,7 +133,7 @@ struct DelegationPanelSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: AeroricSpace.s) {
-            CheckpointSectionLabel(title: "委派")
+            PanelLead(title: "委派")
             if !model.native.isEmpty {
                 // H5: no stop button — the harness gives no structured way to stop one.
                 groupLabel(DelegationText.nativeGroup)

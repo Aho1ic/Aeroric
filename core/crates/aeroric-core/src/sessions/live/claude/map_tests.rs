@@ -335,8 +335,12 @@ fn unknown_messages_are_kept() {
     );
     assert!(estimate.is_empty(), "a per-token estimate is not an update");
     assert!(
-        matches!(&system[0], SessionUpdateKind::Unknown { kind, .. } if kind == "system/brand_new")
+        system.is_empty(),
+        "an unknown system subtype is bookkeeping"
     );
+    let (tasks, _) =
+        m.map(&json!({"type": "system", "subtype": "background_tasks_changed", "tasks": []}));
+    assert!(tasks.is_empty(), "background_tasks_changed is bookkeeping");
     assert!(m.map(&json!({"type": "rate_limit_event"})).0.is_empty());
 }
 

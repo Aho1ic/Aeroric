@@ -23,6 +23,14 @@ final class ReviewTextTests: XCTestCase {
         XCTAssertTrue(card("reviewing").isOpen)
     }
 
+    /// 目检 1204a V7 e: a failed round still offers the way back to sending
+    /// on its own, while the switch is on.
+    func testTheWayBackToAutoSendStaysWhileHeld() {
+        XCTAssertTrue(ReviewText.showsPause(card("reviewing"), paused: false))
+        XCTAssertFalse(ReviewText.showsPause(card("failed"), paused: false))
+        XCTAssertTrue(ReviewText.showsPause(card("failed"), paused: true))
+    }
+
     func testAFindingReadsAsOneLine() {
         let finding = card("settled").findings[0]
         XCTAssertEqual(ReviewText.line(finding), "client.rs:88 重试没有上限")
@@ -197,6 +205,15 @@ final class ReviewTextTests: XCTestCase {
         var first = card
         first.compare = nil
         XCTAssertNil(ReviewText.compare(first), "round 1 has nothing to compare")
+    }
+
+    /// 目检 1208a: the progress page always has the 自动发回 switch while the
+    /// loop is on, and keeps it while findings are held.
+    func testTheAutoSendSwitchIsThereWithoutACard() {
+        XCTAssertFalse(ReviewPanelModel(settings: nil).showsAutoSend)
+        XCTAssertFalse(ReviewPanelModel(settings: LiveReviewSettings()).showsAutoSend)
+        XCTAssertTrue(ReviewPanelModel(settings: LiveReviewSettings(enabled: true)).showsAutoSend)
+        XCTAssertTrue(ReviewPanelModel(settings: LiveReviewSettings(paused: true)).showsAutoSend)
     }
 
     /// E4: the progress page lists the rules in force and where they come from.

@@ -6,15 +6,20 @@ import SwiftUI
 public struct ComposerPicker: View {
     let title: String
     let systemImage: String?
+    /// Drawn instead of `systemImage` (2026-12-10).
+    var mark: PickerMark?
     let menu: PickerMenu
     let identifier: String
     let onSelect: (String) -> Void
+    var maxTitleWidth: CGFloat = 160
     @State private var presented = false
     @State private var hovered = false
     @Environment(\.isEnabled) private var isEnabled
 
-    public init(title: String, systemImage: String? = nil, menu: PickerMenu, identifier: String,
-                onSelect: @escaping (String) -> Void) {
+    public init(title: String, systemImage: String? = nil, mark: PickerMark? = nil, menu: PickerMenu,
+                identifier: String, maxTitleWidth: CGFloat = 160, onSelect: @escaping (String) -> Void) {
+        self.mark = mark
+        self.maxTitleWidth = maxTitleWidth
         self.title = title
         self.systemImage = systemImage
         self.menu = menu
@@ -25,8 +30,13 @@ public struct ComposerPicker: View {
     public var body: some View {
         Button { presented.toggle() } label: {
             HStack(spacing: AeroricSpace.s) {
-                if let systemImage { Image(systemName: systemImage).imageScale(.small) }
-                Text(title).lineLimit(1).truncationMode(.middle).frame(maxWidth: 160, alignment: .leading)
+                if let mark {
+                    PickerMarkView(mark: mark, size: 13).opacity(isEnabled ? 1 : 0.5)
+                } else if let systemImage {
+                    Image(systemName: systemImage).imageScale(.small)
+                        .foregroundStyle(isEnabled ? AeroricHue.of(systemImage) : AeroricColor.textTertiary)
+                }
+                Text(title).lineLimit(1).truncationMode(.middle).frame(maxWidth: maxTitleWidth, alignment: .leading)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 8, weight: .semibold))
                     .foregroundStyle(AeroricColor.textTertiary)
@@ -130,7 +140,9 @@ struct PickerMenuList: View {
             onSelect(option.id)
         } label: {
             HStack(spacing: AeroricSpace.s) {
-                if let symbol = option.systemImage {
+                if let mark = option.mark {
+                    PickerMarkView(mark: mark, size: 14).frame(width: 16)
+                } else if let symbol = option.systemImage {
                     Image(systemName: symbol)
                         .font(.system(size: 12))
                         .foregroundStyle(AeroricColor.textSecondary)
@@ -170,5 +182,65 @@ struct PickerMenuList: View {
         .accessibilityValue(option.selected ? "当前" : "")
         .accessibilityHint(option.disabledReason ?? "")
         .accessibilityIdentifier("\(identifier).option.\(option.id)")
+    }
+}
+
+/// A `PickerMark` drawn at `size`.
+struct PickerMarkView: View {
+    let mark: PickerMark
+    let size: CGFloat
+
+    var body: some View {
+        switch mark {
+        case let .harness(harness):
+            HarnessLogo(harness: harness, agent: nil, size: size)
+        case .model:
+            ModelMark(size: size)
+        }
+    }
+}
+
+/// The model mark (2026-12-10, user: a model icon with some design): a
+/// four-pointed spark with curved sides and a small one beside it, filled
+/// sky to iris like the app icon.
+struct ModelMark: View {
+    var size: CGFloat = 13
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Spark()
+                .fill(LinearGradient(colors: [AeroricHue.sky, AeroricHue.iris],
+                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+                .frame(width: size * 0.82, height: size * 0.82)
+                .frame(width: size, height: size, alignment: .bottomLeading)
+            Spark()
+                .fill(AeroricHue.iris.opacity(0.85))
+                .frame(width: size * 0.34, height: size * 0.34)
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+
+    /// Four points joined by inward curves.
+    struct Spark: Shape {
+        func path(in rect: CGRect) -> Path {
+            let c = CGPoint(x: rect.midX, y: rect.midY)
+            let top = CGPoint(x: rect.midX, y: rect.minY)
+            let right = CGPoint(x: rect.maxX, y: rect.midY)
+            let bottom = CGPoint(x: rect.midX, y: rect.maxY)
+            let left = CGPoint(x: rect.minX, y: rect.midY)
+            let pull: CGFloat = 0.18
+            func toward(_ p: CGPoint) -> CGPoint {
+                CGPoint(x: c.x + (p.x - c.x) * pull, y: c.y + (p.y - c.y) * pull)
+            }
+            var path = Path()
+            path.move(to: top)
+            path.addQuadCurve(to: right, control: toward(CGPoint(x: rect.maxX, y: rect.minY)))
+            path.addQuadCurve(to: bottom, control: toward(CGPoint(x: rect.maxX, y: rect.maxY)))
+            path.addQuadCurve(to: left, control: toward(CGPoint(x: rect.minX, y: rect.maxY)))
+            path.addQuadCurve(to: top, control: toward(CGPoint(x: rect.minX, y: rect.minY)))
+            path.closeSubpath()
+            return path
+        }
     }
 }

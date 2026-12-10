@@ -261,8 +261,7 @@ public struct GitSidebarPanel: View {
             .frame(height: 26)
             .glassSurface(.floatingCard, in: Capsule(style: .continuous))
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
+        .labelledMenuStyle()
         .frame(maxWidth: 150, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
         .disabled(busy)

@@ -65,6 +65,8 @@ public struct ContentBlock: View {
 /// `▸ title · summary` — the shared flat row (Orca `NativeChatToolRun`).
 struct FlatDisclosureRow<Detail: View>: View {
     let symbol: String
+    /// One of Aeroric's own icons; wins over `symbol`.
+    var glyph: AeroricGlyph?
     let title: String
     let summary: String
     @Binding var expanded: Bool
@@ -80,7 +82,9 @@ struct FlatDisclosureRow<Detail: View>: View {
                         .font(.system(size: 9, weight: .semibold))
                         .rotationEffect(.degrees(expanded ? 90 : 0))
                         .frame(width: 10)
-                    if symbol != "chevron.right" {
+                    if let glyph {
+                        GlyphIcon(glyph, size: 15)
+                    } else if symbol != "chevron.right" {
                         Image(systemName: symbol).font(.system(size: 11))
                     }
                     Text(title).font(Font.system(size: AeroricType.caption, weight: .medium))

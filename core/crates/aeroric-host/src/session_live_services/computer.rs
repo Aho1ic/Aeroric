@@ -127,6 +127,17 @@ pub(super) fn install_with(set: &mut ServiceSet, live: &Arc<Live>, port: Arc<dyn
                                 "上下文令牌无效或会话已结束",
                             );
                         };
+                        // A session that may only look is offered none of these
+                        // tools, and opens nothing if it calls one anyway.
+                        if super::looks_only(&live, &$task) {
+                            if $method == wire::CONTEXT_AVAILABLE_METHOD {
+                                return ok(&request, json!({"available": false}));
+                            }
+                            if $method == wire::CONTEXT_OPEN_METHOD {
+                                let text = "这个会话是只读的，不能操作电脑";
+                                return ok(&request, json!({"text": text, "refused": true}));
+                            }
+                        }
                         let value: Value = $body;
                         ok(&request, value)
                     }
@@ -168,9 +179,10 @@ pub(super) fn install_with(set: &mut ServiceSet, live: &Arc<Live>, port: Arc<dyn
     );
     context!(
         wire::CONTEXT_WAIT_METHOD,
-        |c, _task, _project, p: WaitParams| {
+        |c, task, _project, p: WaitParams| {
             let value = p.operation_id.as_deref().or(p.value.as_deref());
-            c.wait(&p.what, value, p.timeout_ms.unwrap_or(10_000)).await
+            c.wait(&task, &p.what, value, p.timeout_ms.unwrap_or(10_000))
+                .await
         }
     );
     context!(

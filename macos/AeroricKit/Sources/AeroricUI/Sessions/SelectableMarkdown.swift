@@ -19,6 +19,8 @@ struct SelectableMarkdown: NSViewRepresentable {
     /// R4-1: a link the caller handles itself (the Wiki's `page.md`); true
     /// when it did.
     var onLink: ((URL) -> Bool)?
+    /// 2026-12-10: files and pages open in the window when it says where.
+    @Environment(\.openMessageLink) private var openMessageLink
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(ConversationCJKFont.storageKey) private var cjkChoice = ConversationCJKFont.pingFang.rawValue
     @AppStorage(ConversationCJKFont.customKey) private var cjkCustom = ""
@@ -55,6 +57,7 @@ struct SelectableMarkdown: NSViewRepresentable {
 
     func updateNSView(_ view: NSTextView, context: Context) {
         context.coordinator.onLink = onLink
+        context.coordinator.openMessageLink = openMessageLink
         let family = cjkFamily
         let key = "\(size)|\(reading)|\(colorScheme)|\(family ?? "")|\(FontDownloads.shared.revision)|\(text)"
         guard context.coordinator.renderedKey != key else { return }
@@ -99,10 +102,27 @@ struct SelectableMarkdown: NSViewRepresentable {
         var renderedKey = ""
         var measured: (key: String, size: CGSize)?
         var onLink: ((URL) -> Bool)?
+        var openMessageLink: OpenMessageLink?
 
         func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
             let url = (link as? URL) ?? (link as? String).flatMap(URL.init(string:))
             if let url, let onLink, onLink(url) { return true }
+            // 2026-12-10: a page or a file opens in the app; without a window
+            // to take it, a page goes to the browser and an absolute file to
+            // its app.
+            if let url, let target = MessageLink.target(url) {
+                if let openMessageLink, openMessageLink.open(target) { return true }
+                switch target {
+                case let .web(page):
+                    NSWorkspace.shared.open(page)
+                case let .file(path):
+                    let file = MessageLink.withoutLine(path)
+                    if file.hasPrefix("/"), FileManager.default.fileExists(atPath: file) {
+                        NSWorkspace.shared.open(URL(fileURLWithPath: file))
+                    }
+                }
+                return true
+            }
             if let url, ContentBlock.isAllowedLinkScheme(url) { NSWorkspace.shared.open(url) }
             return true // handled either way: a refused scheme does nothing
         }
@@ -178,12 +198,18 @@ enum MarkdownAttributed {
             var text = String(parsed[run.range].characters)
             if isCode, text.hasSuffix("\n") { text.removeLast() }
             var attributes = attributes(for: run, intent: intent, isCode: isCode, size: size, fonts: fonts)
+            // 2026-12-10: inline code naming a file is a link to it.
+            if attributes[.inlineCode] != nil, attributes[.link] == nil, MessageLink.looksLikePath(text),
+               let link = MessageLink.fileURL(text.trimmingCharacters(in: .whitespaces)) {
+                attributes[.link] = link
+            }
             if case let .tableCell(cell)? = blocks.last?.shape, cell.header, attributes[.inlineCode] == nil {
                 attributes[.font] = fonts.text(size, .semibold)
             }
             out.append(NSAttributedString(string: text, attributes: attributes))
         }
         padInlineCode(out)
+        linkBareAddresses(out)
         for (index, block) in blocks.enumerated() where block.shape != .code {
             let end = index + 1 < blocks.count ? blocks[index + 1].start : out.length
             guard end > block.start else { continue }
@@ -257,6 +283,26 @@ enum MarkdownAttributed {
             style.paragraphSpacing = (next?.isList ?? false) ? size * 0.4 : size * 0.7
         }
         return style
+    }
+
+    /// 2026-12-10: an http(s) address written as plain text is a link, as
+    /// it is in Mail and Notes; not inside code.
+    static func linkBareAddresses(_ text: NSMutableAttributedString) {
+        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return }
+        let whole = NSRange(location: 0, length: text.length)
+        for match in detector.matches(in: text.string, range: whole) {
+            guard let url = match.url, ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { continue }
+            var taken = false
+            text.enumerateAttributes(in: match.range) { attributes, _, stop in
+                let style = attributes[.paragraphStyle] as? NSParagraphStyle
+                if attributes[.link] != nil || attributes[.inlineCode] != nil
+                    || style?.textBlocks.contains(where: { $0 is RoundedCodeBlock }) == true {
+                    taken = true
+                    stop.pointee = true
+                }
+            }
+            if !taken { text.addAttribute(.link, value: url, range: match.range) }
+        }
     }
 
     struct TableCell: Equatable {
@@ -389,6 +435,7 @@ enum MarkdownAttributed {
         if inline.contains(.code) {
             attributes[.font] = monospaced(size * 0.92)
             attributes[.inlineCode] = true
+            attributes[.foregroundColor] = NSColor(AeroricHue.indigo)
         }
         if let link = run.link {
             attributes[.link] = link

@@ -585,8 +585,9 @@ impl ReviewLoop {
         let Ok(mut l) = serde_json::from_slice::<Loop>(&bytes) else {
             return;
         };
-        // In memory nothing knew of it: the host restarted mid-round.
-        if l.card.state.is_open() {
+        // In memory nothing knew of it: the host restarted mid-round. Findings
+        // held for the user were not moving; they can still be sent.
+        if l.card.state.is_open() && l.card.state != ReviewState::WaitingSend {
             l.card.state = ReviewState::Interrupted;
         }
         if let Some(reviewer) = &l.card.reviewer_task_id {

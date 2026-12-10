@@ -174,6 +174,8 @@ public struct CapsuleSlider<Option: Hashable>: View {
         public let systemImage: String?
         /// An asset-catalog image; wins over `systemImage`.
         public let asset: String?
+        /// One of Aeroric's own icons; wins over `systemImage`.
+        public let glyph: AeroricGlyph?
         public let isEnabled: Bool
         /// Tooltip; the title when nil.
         public let help: String?
@@ -181,7 +183,8 @@ public struct CapsuleSlider<Option: Hashable>: View {
         public var id: Option { value }
 
         public init(value: Option, title: String, systemImage: String? = nil, asset: String? = nil,
-                    isEnabled: Bool = true, help: String? = nil) {
+                    glyph: AeroricGlyph? = nil, isEnabled: Bool = true, help: String? = nil) {
+            self.glyph = glyph
             self.value = value
             self.title = title
             self.systemImage = systemImage
@@ -225,7 +228,7 @@ public struct CapsuleSlider<Option: Hashable>: View {
     /// without an image always keeps its title so it is never blank.
     public static func faces(_ segments: [Segment], selection: Option, mode: LabelMode) -> [Face] {
         segments.map { segment in
-            let hasImage = segment.asset != nil || segment.systemImage != nil
+            let hasImage = segment.asset != nil || segment.glyph != nil || segment.systemImage != nil
             switch mode {
             case .titleOnly:
                 return Face(title: segment.title, showsImage: false)
@@ -251,6 +254,7 @@ public struct CapsuleSlider<Option: Hashable>: View {
                 return .init(value: segment.value, title: segment.title,
                              systemImage: images ? segment.systemImage : nil,
                              asset: images ? segment.asset : nil,
+                             glyph: images ? segment.glyph : nil,
                              isEnabled: segment.isEnabled, help: segment.help)
             }
         )

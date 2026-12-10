@@ -283,7 +283,7 @@ async fn a_disabled_project_offers_nothing() {
 #[tokio::test]
 async fn site_grants_follow_the_four_answers() {
     let f = fixture();
-    // 允许一次：下次还要问。
+    // 允许一次：这次访问里同一站点不再问（目检 1209a V6 d），离开后再来要问。
     let b = Arc::clone(&f.b);
     let first = tokio::spawn(async move { b.open("t", "p", "https://a.example/").await });
     wait_for_card(&f, 1).await;
@@ -295,8 +295,11 @@ async fn site_grants_follow_the_four_answers() {
         .as_str()
         .unwrap()
         .contains("已打开"));
+    let same = f.b.open("t", "p", "https://a.example/2").await;
+    assert!(same["text"].as_str().unwrap().contains("已打开"), "{same}");
+    assert_eq!(f.approvals.count(), 1, "the same visit");
     let b = Arc::clone(&f.b);
-    let second = tokio::spawn(async move { b.open("t", "p", "https://a.example/2").await });
+    let second = tokio::spawn(async move { b.open("t", "p", "https://d.example/").await });
     wait_for_card(&f, 2).await;
     // 拒绝：没打开，回执“拒绝”。
     f.b.respond(
@@ -345,6 +348,18 @@ async fn site_grants_follow_the_four_answers() {
     fourth.await.unwrap();
     f.b.open("t", "p", "https://c.example/again").await;
     assert_eq!(f.approvals.count(), 4);
+    // 离开过 a.example，“允许一次”已经用完。
+    let b = Arc::clone(&f.b);
+    let back = tokio::spawn(async move { b.open("t", "p", "https://a.example/3").await });
+    wait_for_card(&f, 5).await;
+    f.b.respond(
+        "t",
+        &f.approvals.last().id,
+        &Decision::Deny { reason: None },
+        "mac",
+    )
+    .unwrap();
+    assert_eq!(back.await.unwrap()["refused"], true);
 }
 
 #[tokio::test]
@@ -462,6 +477,41 @@ async fn awaiting_returns_and_the_wait_tool_picks_it_up() {
     let waited = f.b.wait("t", "p", "operation", Some(&op), 1000).await;
     assert_eq!(waited["refused"], true);
     assert!(f.engine.acted.lock().is_empty());
+}
+
+/// 目检 1209b：Agent 拿了工具调用自己的 operationId（幂等键）去等，
+/// 等的应是这个任务在等批准的那个操作；回复文字里写出真正的 id。
+#[tokio::test]
+async fn the_wait_finds_the_pending_approval_without_its_id() {
+    let f = fixture();
+    f.b.set_await_slice(50);
+    let s = opened(&f).await;
+    let r =
+        f.b.act(
+            "t",
+            "p",
+            Some(&s),
+            Some("e2"),
+            ActKind::Commit,
+            ActArgs::default(),
+        )
+        .await;
+    let op = r["operationId"].as_str().unwrap().to_string();
+    let still =
+        f.b.wait("t", "p", "operation", Some("auto-123"), 1000)
+            .await;
+    assert_eq!(still["state"], "awaiting_user");
+    assert_eq!(still["operationId"], op.as_str());
+    assert!(still["text"].as_str().unwrap().contains(&op));
+    assert_eq!(
+        f.b.wait("other", "p", "operation", None, 1000).await["refused"],
+        true,
+        "another task's approval is not waited on"
+    );
+    f.b.respond("t", &op, &Decision::Deny { reason: None }, "mac")
+        .unwrap();
+    let waited = f.b.wait("t", "p", "operation", None, 1000).await;
+    assert_eq!(waited["refused"], true);
 }
 
 #[tokio::test]

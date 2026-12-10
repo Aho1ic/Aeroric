@@ -9,7 +9,7 @@ struct LiveThoughtRow: View {
     @State private var expanded = false
 
     var body: some View {
-        FlatDisclosureRow(symbol: "brain", title: "思考 · \(text.count) 字",
+        FlatDisclosureRow(symbol: "brain", glyph: .thought, title: "思考 · \(text.count) 字",
                           summary: summary ? "推理摘要" : "", expanded: $expanded,
                           identifier: "session.live.thought.\(id)") {
             Text(text)
@@ -140,14 +140,26 @@ extension LiveTool {
         }
     }
 
-    var symbol: String {
+    var glyph: AeroricGlyph {
         switch kind {
-        case .command: "terminal"
-        case .fileChange: "pencil"
-        case .mcp: "puzzlepiece.extension"
-        case .webSearch: "globe"
-        case .subagent: "person.2"
-        case .other: "wrench.and.screwdriver"
+        case .command: .command
+        case .fileChange: .edit
+        case .mcp: title.contains("browser_") ? .web : title.contains("computer_") ? .desktop : .plug
+        case .webSearch: .web
+        case .subagent: .crew
+        case .other: .tool
+        }
+    }
+
+    /// The working line's words for a call that is running.
+    var doing: String {
+        switch glyph {
+        case .command: "正在运行命令"
+        case .edit: "正在改文件"
+        case .web: "正在看网页"
+        case .desktop: "正在操作 App"
+        case .crew: "正在等帮手"
+        default: "正在用工具"
         }
     }
 }
@@ -169,10 +181,7 @@ struct LiveToolLine: View {
             Button { expanded.toggle() } label: {
                 HStack(spacing: AeroricSpace.m) {
                     StatusDot(tool.activity, label: tool.statusText)
-                    Image(systemName: tool.symbol)
-                        .font(.system(size: 11))
-                        .foregroundStyle(AeroricColor.textTertiary)
-                        .frame(width: 14)
+                    GlyphIcon(tool.glyph, size: 16)
                     Text(tool.title.isEmpty ? "工具" : tool.title)
                         .font(AeroricType.mono(AeroricType.secondary))
                         .foregroundStyle(AeroricColor.textSecondary)
@@ -244,10 +253,7 @@ struct LiveToolGroup: View {
             Button { expanded.toggle() } label: {
                 HStack(spacing: AeroricSpace.m) {
                     StatusDot(activity, label: LiveRowGrouping.title(tools))
-                    Image(systemName: "terminal")
-                        .font(.system(size: 11))
-                        .foregroundStyle(AeroricColor.textTertiary)
-                        .frame(width: 14)
+                    GlyphIcon(tools.first?.glyph ?? .tool, size: 16)
                     Text(LiveRowGrouping.title(tools))
                         .font(.system(size: AeroricType.secondary))
                         .foregroundStyle(AeroricColor.textSecondary)
@@ -278,6 +284,33 @@ struct LiveToolGroup: View {
     }
 }
 
+/// 2026-12-08: the last line of a running turn: the ribbons at play and, in
+/// the agent's colour, what it is doing.
+struct WorkingLine: View {
+    let kind: SpriteKind
+    let items: [LiveItem]
+
+    static func words(_ items: [LiveItem]) -> String {
+        let running = items.last { if case let .tool(tool) = $0 { return tool.status == .running }; return false }
+        if case let .tool(tool)? = running { return tool.doing }
+        if case .message? = items.last { return "正在写" }
+        return "正在想"
+    }
+
+    var body: some View {
+        HStack(spacing: AeroricSpace.l) {
+            RibbonLoader(size: 30)
+            Text("\(kind.name)\(Self.words(items))")
+                .font(.system(size: AeroricType.body, weight: .semibold, design: .rounded))
+                .foregroundStyle(kind.tint.gradient)
+                .contentTransition(.opacity)
+        }
+        .padding(.vertical, AeroricSpace.xs)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("session.live.working")
+    }
+}
+
 /// 1123: a run of thinking and tool calls as one line. While it moves
 /// (`active`) the line is the latest step, replaced in place; expanded it
 /// lists every thought and call.
@@ -285,6 +318,8 @@ struct LiveWorkRow: View {
     let id: String
     let items: [LiveItem]
     let active: Bool
+    /// Whose logo the moving mark is made of.
+    var agent: String? = nil
     @State private var expanded = false
     @State private var hovered = false
 
@@ -305,11 +340,14 @@ struct LiveWorkRow: View {
         VStack(alignment: .leading, spacing: AeroricSpace.xxs) {
             Button { expanded.toggle() } label: {
                 HStack(spacing: AeroricSpace.m) {
-                    StatusDot(activity, label: title)
-                    Image(systemName: moving ? "ellipsis" : "list.bullet")
-                        .font(.system(size: 11))
-                        .foregroundStyle(AeroricColor.textTertiary)
-                        .frame(width: 14)
+                    // 2026-12-10 (user): while it moves, the harness's own
+                    // running mark; once still, the done or failed dot.
+                    if moving {
+                        HarnessRunningMark(agent: agent, size: 18)
+                    } else {
+                        StatusDot(activity, label: title)
+                    }
+                    GlyphIcon(tools.last?.glyph ?? .thought, size: 16)
                     if moving {
                         Text(LiveRowGrouping.latestStep(items))
                             .font(AeroricType.mono(AeroricType.secondary))

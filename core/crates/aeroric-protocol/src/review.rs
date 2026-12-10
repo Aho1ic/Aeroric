@@ -16,6 +16,10 @@ pub const REVIEWERS_METHOD: &str = "review.reviewers";
 pub const ATTENTION_METHOD: &str = "review.attention";
 pub const RULES_METHOD: &str = "review.rules";
 pub const FACT_CHECK_EVAL_METHOD: &str = "review.factCheckEval";
+/// The task record field holding its [`ReviewSettings`]: written by
+/// `review.set`, and by `task.run` when the new-session page asked for a
+/// review loop (目检 1204a).
+pub const SETTINGS_FIELD: &str = "reviewLoop";
 
 /// Rounds per loop; past this the loop stops and asks the user (P17).
 pub const MAX_ROUNDS: u32 = 3;

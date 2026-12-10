@@ -107,9 +107,9 @@ fn group_basis(group: ToolGroup, offered: Offered) -> (bool, &'static str) {
         ToolGroup::Expert if offered.expert => (true, "设置了专家模型"),
         ToolGroup::Expert => (false, "还没有设置专家模型"),
         ToolGroup::Browser if offered.browser => (true, "这个项目开启了浏览器操作"),
-        ToolGroup::Browser => (false, "这个项目没有开启浏览器操作（项目设置里打开）"),
+        ToolGroup::Browser => (false, "浏览器操作关着（设置 › 浏览器与电脑里打开）"),
         ToolGroup::Computer if offered.computer => (true, "这个项目开启了桌面操作"),
-        ToolGroup::Computer => (false, "这个项目没有开启桌面操作（“电脑”面板里打开）"),
+        ToolGroup::Computer => (false, "桌面操作关着（设置 › 浏览器与电脑里打开）"),
         ToolGroup::Harness => (true, ""),
     }
 }

@@ -193,7 +193,7 @@ public struct ComputerPanel: View {
                         screen
                         controls
                     } else {
-                        Text("Agent 还没有打开 App。它用 computer_open 接上一个 App 后，窗口画面会出现在这里。")
+                        Text("Agent 操作 App 时，窗口画面会出现在这里。")
                             .font(.system(size: AeroricType.secondary))
                             .foregroundStyle(AeroricColor.textSecondary)
                     }
@@ -228,7 +228,7 @@ public struct ComputerPanel: View {
     private var disabled: some View {
         VStack(alignment: .leading, spacing: AeroricSpace.m) {
             Text("这个项目没有开启操作电脑").font(.system(size: AeroricType.body, weight: .semibold))
-            Text("开启后，这个项目的新会话会多出 computer_* 工具：Agent 在后台操作你授权的 Mac App（文本编辑、备忘录这类），不移动你的鼠标、不抢前台窗口。第一次用一个 App 要你授权；发送、提交、付款、删除每次都要你批准。终端、钥匙串、密码管理器和系统设置一律不能操作。")
+            Text("开启后，新会话里的 Agent 能在后台操作 Mac App。新 App 和发送、付款、删除仍要你批准；终端、钥匙串、密码管理器和系统设置不能操作。")
                 .font(.system(size: AeroricType.secondary))
                 .foregroundStyle(AeroricColor.textSecondary)
             Button("为这个项目开启操作电脑") { Task { await store.setEnabled(true) } }

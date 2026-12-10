@@ -32,9 +32,12 @@ public struct FileTabStrip: View {
                             dirty: false, closable: false, onSelect: onShowTask, onClose: {})
                         .accessibilityIdentifier("file-tab.task")
                     ForEach(tabs, id: \.self) { target in
-                        let name = (target.path as NSString).lastPathComponent
+                        let name = target.kind == .web
+                            ? (URL(string: target.path)?.host ?? target.path)
+                            : (target.path as NSString).lastPathComponent
                         FileTab(title: isDeleted(target) ? "\(name) · \(FileEditText.deletedTag)" : name,
-                                systemImage: target.kind == .file ? "doc.text" : "plusminus",
+                                systemImage: target.kind == .web ? "globe"
+                                    : target.kind == .file ? "doc.text" : "plusminus",
                                 selected: active == target, dirty: isDirty(target), closable: true,
                                 onSelect: { onSelect(target) }, onClose: { onClose(target) })
                             .help(target.path)

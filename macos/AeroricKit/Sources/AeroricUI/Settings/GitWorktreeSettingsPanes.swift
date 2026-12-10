@@ -24,15 +24,12 @@ struct GitSettingsPane: View {
                                  == settings?.commitGuidance)
                     .accessibilityIdentifier("settings.git.guidance-save")
             }
-            TextEditor(text: $guidance)
-                .font(.body)
+            SteadyTextEditor(text: $guidance, fontSize: 13, identifier: "settings.git.guidance")
                 .frame(minHeight: 80, maxHeight: 160)
-                .scrollContentBackground(.hidden)
                 .padding(AeroricSpace.s)
                 .background(RoundedRectangle(cornerRadius: 6).stroke(AeroricColor.separator2))
                 .disabled(client == nil || settings == nil)
                 .padding(.bottom, AeroricSpace.m)
-                .accessibilityIdentifier("settings.git.guidance")
         }
         .task { await load() }
     }

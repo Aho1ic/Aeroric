@@ -135,6 +135,8 @@ enum WorkspaceSection: String, CaseIterable, Hashable, Sendable {
     var listed: Bool {
         switch self {
         case .database, .notebook: false
+        // 2026-12-10: 需要我处理 and 待办 are lanes of the 任务 page.
+        case .attention, .todos: false
         // 1124: phone pairing lives in Settings › 集成 › 远程与手机.
         case .remote: false
         default: true
@@ -145,7 +147,18 @@ enum WorkspaceSection: String, CaseIterable, Hashable, Sendable {
     /// and anything unrecognised — the caller decides the fallback.
     static func resolve(sidebarID: String?) -> WorkspaceSection? {
         guard let sidebarID, sidebarID.hasPrefix("section.") else { return nil }
-        return WorkspaceSection(rawValue: String(sidebarID.dropFirst("section.".count)))
+        let section = WorkspaceSection(rawValue: String(sidebarID.dropFirst("section.".count)))
+        // 2026-12-10: an old link to 需要我处理 or 待办 lands on 任务.
+        return section == .attention || section == .todos ? .tasks : section
+    }
+
+    /// The 任务 lane an old 需要我处理 / 待办 link means.
+    static func lane(sidebarID: String?) -> WorkLane? {
+        switch sidebarID {
+        case WorkspaceSection.attention.sidebarID: .needsYou
+        case WorkspaceSection.todos.sidebarID: .queued
+        default: nil
+        }
     }
 }
 
@@ -168,10 +181,16 @@ struct TaskWorkspaceView: View {
     @State private var visitedTaskIDs: Set<String> = []
     @State private var taskProjectContexts: [String: String] = [:]
     @State private var taskFilterText = ""
-    @State private var draftBook = NewSessionDraftBook()
-    /// 2026-11-02: unsent new-session pages and last choices, across restarts.
-    @AppStorage("aeroric.newSession.memos") private var draftMemos: Data = Data()
-    @State private var draftsRestored = false
+    /// 2026-12-10: the 任务 page's lane filter; nil is 全部.
+    @State private var workLane: WorkLane?
+    /// 2026-11-02: unsent new-session pages and last choices, across
+    /// restarts. 2026-12-09: kept in `NewSessionDraftStore`; this view reads
+    /// it only in actions, so typing on a page never redraws the window.
+    @State private var drafts = NewSessionDraftStore()
+    private var draftBook: NewSessionDraftBook {
+        get { drafts.book }
+        nonmutating set { drafts.book = newValue }
+    }
     @State private var projectContextID: String?
     @State private var resourceBook = ProjectResourceBook()
     /// This window's Git snapshot (B4-24).
@@ -193,7 +212,7 @@ struct TaskWorkspaceView: View {
     @SceneStorage("session.terminal-fraction") private var terminalFraction =
         Double(NativePanelGeometry.mainShell.terminalInitialFraction)
     /// Q17: codeg auxiliary panel tabs.
-    @State private var auxiliaryTab: AuxiliaryTab = .details
+    @State private var auxiliaryTab: AuxiliaryTab = .progress
     /// R2-2: the 改动 tab's state, for the selected task.
     @State private var changesStore: ChangesStore?
     /// B6: the 交付物 section of the selected task.
@@ -204,7 +223,11 @@ struct TaskWorkspaceView: View {
     @State private var originFor: String?
     @AppStorage(NewSessionLayout.defaultHarnessKey) private var defaultHarness = "codex"
     /// 2026-10-30: 改动 and Git 日志 became one Git tab (the Git page moved here).
-    enum AuxiliaryTab: Hashable { case details, progress, changes, files, git, browser, computer }
+    /// 2026-12-08: 详情 became the session card, 浏览器 and 电脑 open from it.
+    enum AuxiliaryTab: Hashable { case progress, changes, files, git }
+    /// The live browser or desktop picture, opened from a session's card.
+    struct ToolSheet: Identifiable { let task: String; let project: String; let tool: String; var id: String { task + tool } }
+    @State private var toolSheet: ToolSheet?
     /// B4′: the selected task's checkpoint (进度), re-read while that tab shows.
     @State private var checkpoint: LiveCheckpoint?
     @State private var checkpointBranchOf: String?
@@ -276,6 +299,7 @@ struct TaskWorkspaceView: View {
             VStack(spacing: 0) {
                 fileTabs
                 centralContent
+                    .environment(\.openMessageLink, OpenMessageLink { openMessageLink($0) })
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(AeroricColor.canvas)
@@ -394,16 +418,7 @@ struct TaskWorkspaceView: View {
 
     private func navigationHandlers<Content: View>(_ content: Content) -> some View {
         content
-        .onAppear {
-            guard !draftsRestored else { return }
-            draftsRestored = true
-            if let memos = try? JSONDecoder().decode(NewSessionMemos.self, from: draftMemos) {
-                draftBook.restore(memos)
-            }
-        }
-        .onChange(of: draftBook) { _, book in
-            if let data = try? JSONEncoder().encode(book.memos), data != draftMemos { draftMemos = data }
-        }
+        .onAppear { drafts.restoreOnce() }
         .onChange(of: selection, initial: true) { _, newValue in
             if let scope = SessionNavigation.draftScope(newValue) {
                 draftBook.open(scope)
@@ -461,6 +476,12 @@ struct TaskWorkspaceView: View {
                 Task { await store.showOrigin() }
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .aeroricShowTool)) { note in
+            guard let taskID = note.userInfo?["taskID"] as? String, taskID == selectedTaskID,
+                  let tool = note.userInfo?["tool"] as? String, let project = selectedTask?.projectID else { return }
+            toolSheet = ToolSheet(task: taskID, project: project, tool: tool)
+        }
+        .sheet(item: $toolSheet) { toolView($0) }
         .onReceive(NotificationCenter.default.publisher(for: .aeroricShowChanges)) { note in
             guard let taskID = note.userInfo?["taskID"] as? String, taskID == selectedTaskID,
                   let store = changesStore(for: taskID) else { return }
@@ -476,6 +497,12 @@ struct TaskWorkspaceView: View {
             guard let requested else { return }
             selection = requested
             services.requestedSelection = nil
+        }
+        .onChange(of: selection, initial: true) { _, chosen in
+            // 2026-12-10: 需要我处理 and 待办 open the 任务 page on their lane.
+            guard let lane = WorkspaceSection.lane(sidebarID: chosen) else { return }
+            workLane = lane
+            selection = WorkspaceSection.tasks.sidebarID
         }
         .onChange(of: services.requestedNewSessionLike) { _, taskID in
             guard let taskID else { return }
@@ -553,23 +580,15 @@ struct TaskWorkspaceView: View {
     private func auxiliaryTabs(_ mode: CapsuleSlider<AuxiliaryTab>.LabelMode) -> some View {
         CapsuleSlider(selection: $auxiliaryTab, groupTitle: "辅助面板", mode: mode,
                       identifier: "auxiliary.tab-slider", fill: true, recessed: true, segments: [
-            .init(value: .details, title: "详情", systemImage: "info.circle"),
-            .init(value: .progress, title: "进度", systemImage: "checklist"),
-            .init(value: .changes, title: "改动", systemImage: "plusminus"),
-            .init(value: .files, title: "文件", systemImage: "folder"),
-            .init(value: .browser, title: "浏览器", systemImage: "globe"),
-            .init(value: .computer, title: "电脑", systemImage: "macwindow"),
-            .init(value: .git, title: GitPageText.tabTitle("Git", count: gitStore.changes.count),
-                  systemImage: "arrow.triangle.branch"),
+            .init(value: .progress, title: "进度", glyph: .progress),
+            .init(value: .changes, title: "改动", glyph: .changes),
+            .init(value: .files, title: "文件", glyph: .files),
+            .init(value: .git, title: GitPageText.tabTitle("Git", count: gitStore.changes.count), glyph: .git),
         ])
     }
 
     private var auxiliaryPanes: some View {
             ZStack {
-                auxiliaryDetails
-                    .opacity(auxiliaryTab == .details ? 1 : 0)
-                    .allowsHitTesting(auxiliaryTab == .details)
-                    .accessibilityHidden(auxiliaryTab != .details)
                 resourceInspector
                     .opacity(auxiliaryTab == .files ? 1 : 0)
                     .allowsHitTesting(auxiliaryTab == .files)
@@ -586,73 +605,8 @@ struct TaskWorkspaceView: View {
                     .opacity(auxiliaryTab == .git ? 1 : 0)
                     .allowsHitTesting(auxiliaryTab == .git)
                     .accessibilityHidden(auxiliaryTab != .git)
-                // 浏览器面板只在显示时才拉画面（离开就停）。
-                if auxiliaryTab == .browser {
-                    auxiliaryBrowser
-                }
-                // “电脑”面板同样只在显示时才取窗口截图。
-                if auxiliaryTab == .computer {
-                    auxiliaryComputer
-                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private var auxiliaryDetails: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                if let task = selectedTask, SessionNavigation.taskID(selection) != nil {
-                    detailRow("会话", task.title)
-                    detailRow("状态", SessionStatusDot.label(task.status))
-                    detailRow("Harness", task.agent ?? "—")
-                    detailRow("项目", services.taskStore.projects.first { $0.id == task.projectID }?.name ?? "原项目不可用")
-                    if let created = task.createdAtMs { detailRow("创建", Self.timestamp(created)) }
-                    if let updated = task.updatedAtMs { detailRow("更新", Self.timestamp(updated)) }
-                    detailRow("显示", services.liveStructured[task.id] == true ? "原生会话"
-                              : services.structuredCapabilitiesVerified(task) ? "对话" : "终端")
-                    if services.liveStructured[task.id] == true {
-                        DeliveryTimeline(taskID: task.id) { id in
-                            (try? await services.sessionsClient?.deliveryList(taskId: id)) ?? []
-                        }
-                        .padding(.top, 4)
-                    }
-                } else if let scope = draftScope {
-                    detailRow("草稿", scope.projectID == nil ? "全局（未选择项目）" : "项目草稿")
-                    detailRow("项目", resourceProject?.name ?? "未选择")
-                    if let draft = draftBook[scope] {
-                        detailRow("Harness", draft.selectedHarness.isEmpty ? "未选择" : draft.selectedHarness)
-                        detailRow("组合能力", draft.capabilities.enabledNames.isEmpty
-                                  ? "未启用" : draft.capabilities.enabledNames.joined(separator: "、"))
-                    }
-                } else {
-                    Text("选择一个会话或新建会话后，这里显示它的详情。")
-                        .font(Font.system(size: AeroricType.caption))
-                        .foregroundStyle(AeroricColor.textTertiary)
-                }
-            }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .scrollIndicators(.hidden)
-        .accessibilityIdentifier("auxiliary.details")
-    }
-
-    private func detailRow(_ label: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(label)
-                .font(Font.system(size: AeroricType.caption))
-                .foregroundStyle(AeroricColor.textTertiary)
-            Text(value)
-                .font(Font.system(size: AeroricType.body))
-                .foregroundStyle(AeroricColor.text)
-                .textSelection(.enabled)
-                .lineLimit(3)
-        }
-    }
-
-    private static func timestamp(_ ms: UInt64) -> String {
-        Date(timeIntervalSince1970: TimeInterval(ms) / 1000)
-            .formatted(date: .abbreviated, time: .shortened)
     }
 
     /// Git for the project in front (2026-10-30): the panel that replaced
@@ -682,7 +636,7 @@ struct TaskWorkspaceView: View {
         } else {
             PaneEmptyState(systemImage: "folder.badge.questionmark",
                            title: resourceProjectID == nil ? "未选择项目" : "原项目不可用",
-                           hint: "Git 显示当前会话所在项目的仓库。")
+                           hint: "选一个项目看它的仓库")
         }
     }
 
@@ -700,30 +654,27 @@ struct TaskWorkspaceView: View {
         }
     }
 
-    /// 浏览器操作 v1：所选任务的浏览器（画面、接管、回执、项目设置）。
-    @ViewBuilder private var auxiliaryBrowser: some View {
-        if let task = selectedTask, let client = services.sessionsClient {
-            BrowserPanelHost(taskID: task.id, projectID: task.projectID, actions: client)
-                .id(task.id)
-        } else {
-            Text("选择一个会话查看它的浏览器。")
-                .font(.system(size: AeroricType.secondary))
-                .foregroundStyle(AeroricColor.textSecondary)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+    private func toolView(_ sheet: ToolSheet) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: AeroricSpace.m) {
+                GlyphTile(sheet.tool == "browser" ? .web : .desktop, size: 26)
+                Text(sheet.tool == "browser" ? "浏览器" : "电脑").font(.system(size: AeroricType.headline, weight: .semibold))
+                Spacer()
+                Button("关闭") { toolSheet = nil }
+                    .buttonStyle(AeroricCapsuleButtonStyle(.ghost, compact: true))
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(AeroricSpace.l)
+            HairlineDivider()
+            if let client = services.sessionsClient {
+                if sheet.tool == "browser" {
+                    BrowserPanelHost(taskID: sheet.task, projectID: sheet.project, actions: client)
+                } else {
+                    ComputerPanelHost(taskID: sheet.task, projectID: sheet.project, actions: client)
+                }
+            }
         }
-    }
-
-    /// 桌面操作 v1：所选任务的“电脑”面板（授权引导、窗口画面、回执、项目设置）。
-    @ViewBuilder private var auxiliaryComputer: some View {
-        if let task = selectedTask, let client = services.sessionsClient {
-            ComputerPanelHost(taskID: task.id, projectID: task.projectID, actions: client)
-                .id(task.id)
-        } else {
-            Text("选择一个会话查看它操作的 App。")
-                .font(.system(size: AeroricType.secondary))
-                .foregroundStyle(AeroricColor.textSecondary)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
+        .frame(width: 860, height: 680)
     }
 
     private func changesStore(for taskID: String?) -> ChangesStore? {
@@ -769,6 +720,16 @@ struct TaskWorkspaceView: View {
                         services.requestedSelection = SessionNavigation.task(id)
                     case let .setEnabled(on):
                         Task { await checkpointAction { try await $0.setReview(taskId: taskID, enabled: on) } }
+                    case let .setAutoSend(on):
+                        Task {
+                            // The open page's card shows the same setting.
+                            if let store = services.liveStores[taskID] {
+                                await store.setReviewPaused(!on)
+                                await loadCheckpoint(taskID)
+                            } else {
+                                await checkpointAction { try await $0.setReview(taskId: taskID, paused: !on) }
+                            }
+                        }
                     case let .setFactCheck(on):
                         Task { await checkpointAction { try await $0.setReview(taskId: taskID, factCheck: on) } }
                     case let .pick(choice):
@@ -832,7 +793,9 @@ struct TaskWorkspaceView: View {
                 stale: checkpoint?.taskId == taskID ? checkpointStale : [],
                 artifacts: artifactStore?.taskID == taskID ? artifactStore : nil,
                 memoryUses: memoryUsesStore?.taskID == taskID ? memoryUsesStore : nil,
-                onOpenMemory: { item in services.openMemory(item: item) }
+                onOpenMemory: { item in services.openMemory(item: item) },
+                deliveries: services.liveStructured[taskID] == true
+                    ? { id in (try? await services.sessionsClient?.deliveryList(taskId: id)) ?? [] } : nil
             )
             .task(id: progressRefreshKey) {
                 guard auxiliaryTab == .progress, showsAuxiliary || showsAuxiliaryOverlay else { return }
@@ -843,7 +806,7 @@ struct TaskWorkspaceView: View {
             }
         } else {
             PaneEmptyState(systemImage: "checklist", title: "未选择会话",
-                           hint: "进度显示当前会话的检查点：目标、改动、结果未知的操作和未完成的事。")
+                           hint: "选一个会话看它的进度")
         }
     }
 
@@ -977,42 +940,6 @@ struct TaskWorkspaceView: View {
                     .allowsHitTesting(!previewActive)
                     .disabled(previewActive)
                     .accessibilityHidden(previewActive)
-            } else if activeSection == .attention {
-                AttentionListView(
-                    items: AttentionQueue.items(services.taskStore.tasks, checkFailures: services.checkFailures,
-                                                reviews: services.reviewNeeds,
-                                                delegations: services.delegationNeeds,
-                                                boards: services.boardNeeds,
-                                                memories: services.memoryNeeds,
-                                                skills: services.skillNeeds,
-                                                deliveries: services.deliveryNeeds,
-                                                retries: services.retryNeeds,
-                                                nowMs: UInt64(Date().timeIntervalSince1970 * 1000)),
-                    projectName: { id in services.taskStore.projects.first { $0.id == id }?.name },
-                    onOpen: { selection = SessionNavigation.task($0) },
-                    onOpenItem: { item in
-                        switch item.reason {
-                        case .memoryNeedsYou: services.openMemory(projectID: item.task.projectID)
-                        case .skillProposalNeedsYou: services.openMemory(projectID: item.task.projectID, tab: .skills)
-                        default: return false
-                        }
-                        return true
-                    },
-                    dreams: services.dreamNeeds,
-                    onOpenDreams: { dream in
-                        services.openMemory(projectID: dream.projectID,
-                                            tab: MemoryTab.allCases.first { $0.kind == dream.kind })
-                    },
-                    wikiBacklog: services.wikiBacklog,
-                    onOpenWiki: { services.openWiki(projectID: $0) },
-                    onContinue: { id in await services.continueAfterRestart(taskID: id) },
-                    todoReview: services.todoReview,
-                    todoProposals: services.todoProposals,
-                    onOpenTodos: { services.requestedSelection = WorkspaceSection.todos.sidebarID }
-                )
-                .opacity(previewActive ? 0 : 1)
-                .allowsHitTesting(!previewActive)
-                .accessibilityHidden(previewActive)
             } else if activeSection == .memory {
                 MemoryPage(store: services.memoryStore,
                            projects: services.taskStore.projects.map { (id: $0.id, name: $0.name) },
@@ -1034,22 +961,6 @@ struct TaskWorkspaceView: View {
                                                      tab: source.kind == "skill" ? .skills : .experience)
                              }
                          })
-                    .opacity(previewActive ? 0 : 1)
-                    .allowsHitTesting(!previewActive)
-                    .accessibilityHidden(previewActive)
-            } else if activeSection == .todos {
-                TodoPage(store: services.todoStore,
-                         projects: services.taskStore.projects.map { (id: $0.id, name: $0.name) },
-                         agents: services.agentChoices(projectID: ""),
-                         // 2026-11-17: 交办 picks a configuration that can start, and a model.
-                         targets: { projectID in
-                             services.sessionConfigurations(projectID: projectID)
-                                 .filter { $0.blockedReasons.isEmpty }
-                                 .map { RerunTarget(id: $0.id, title: $0.title, agent: $0.agent,
-                                                    models: $0.options.models, harness: $0.harness) }
-                         },
-                         loadTargets: { await services.loadSessionConfigurations(projectID: $0) },
-                         onOpenTask: { selection = SessionNavigation.task($0) })
                     .opacity(previewActive ? 0 : 1)
                     .allowsHitTesting(!previewActive)
                     .accessibilityHidden(previewActive)
@@ -1408,6 +1319,24 @@ struct TaskWorkspaceView: View {
         selection = projectID
         openPreview(.init(projectID: projectID, path: path, kind: .file))
     }
+    /// 2026-12-10 (user): a file or page clicked in a session opens here —
+    /// a file of the project (or one of its linked folders) in its file
+    /// tab, a page in a web tab. False hands it back: a file outside the
+    /// project opens in its own app, a page with no project in the browser.
+    private func openMessageLink(_ target: MessageLink.Target) -> Bool {
+        guard let id = resourceProjectID, let project = resourceProject else { return false }
+        switch target {
+        case let .web(url):
+            openPreview(.init(projectID: id, path: url.absoluteString, kind: .web))
+            return true
+        case let .file(path):
+            let linked = services.linkedFolderBook.folders(of: id).map(\.path)
+            guard let tree = MessageLink.treePath(path, projectPath: project.path, linked: linked) else { return false }
+            openPreview(.init(projectID: id, path: tree, kind: .file))
+            return true
+        }
+    }
+
     private func loadPreview(_ target: ResourcePreviewTarget) {
         guard let project = services.taskStore.projects.first(where: { $0.id == target.projectID }) else { return }
         Task {
@@ -1428,8 +1357,14 @@ struct TaskWorkspaceView: View {
     }
 
     private func composer(_ scope: SessionDraftScope) -> some View {
+        NewSessionPageScope(store: drafts, scope: scope) { draft, value in
+            newSessionPage(scope, draft: draft, value: value)
+        }
+    }
+
+    private func newSessionPage(_ scope: SessionDraftScope, draft: Binding<NewSessionDraft>,
+                                value: NewSessionDraft) -> some View {
         let project = services.taskStore.projects.first { $0.id == scope.projectID }
-        let value = draftBook[scope] ?? NewSessionDraft.placeholder
         // 2026-10-28: no project chosen yet still offers every harness — the
         // first local project's catalog stands in (the configurations are the
         // user's, not the project's); submitting still asks for a project.
@@ -1438,10 +1373,7 @@ struct TaskWorkspaceView: View {
         let configurations = services.sessionConfigurations(projectID: catalogProjectID)
         let reasons = sessionBlockingReasons(value, scope: scope)
         return NewSessionHome(
-            draft: Binding(
-                get: { draftBook[scope] ?? NewSessionDraft.placeholder },
-                set: { value in draftBook.edit(scope) { $0 = value } }
-            ),
+            draft: draft,
             projectID: project?.id,
             projects: services.taskStore.projects,
             configurations: configurations,
@@ -1595,9 +1527,29 @@ struct TaskWorkspaceView: View {
             .allowsHitTesting(SessionNavigation.taskID(selection) != nil)
             .accessibilityHidden(SessionNavigation.taskID(selection) == nil)
             if SessionNavigation.taskID(selection) == nil {
-                TaskBoardView(
-                    tasks: visibleTasks,
+                WorkBoardView(
+                    tasks: services.taskStore.tasks.filter { scopedProjectID == nil || $0.projectID == scopedProjectID },
+                    attention: AttentionQueue.items(services.taskStore.tasks, checkFailures: services.checkFailures,
+                                                    reviews: services.reviewNeeds,
+                                                    delegations: services.delegationNeeds,
+                                                    boards: services.boardNeeds,
+                                                    memories: services.memoryNeeds,
+                                                    skills: services.skillNeeds,
+                                                    deliveries: services.deliveryNeeds,
+                                                    retries: services.retryNeeds,
+                                                    nowMs: UInt64(Date().timeIntervalSince1970 * 1000)),
+                    dreams: services.dreamNeeds,
+                    wiki: services.wikiBacklog,
+                    todoStore: services.todoStore,
+                    projects: services.projectStore.projects.map { project in
+                        TaskBoardProject(id: project.id,
+                                         name: project.name ?? URL(fileURLWithPath: project.path).lastPathComponent,
+                                         color: project.color, group: project.group,
+                                         remote: project.path.hasPrefix("ssh://"))
+                    },
+                    agents: services.agentChoices(projectID: ""),
                     filterText: $taskFilterText,
+                    lane: $workLane,
                     selectedTaskID: Binding(
                         get: { selectedTaskID },
                         set: { id in
@@ -1605,22 +1557,39 @@ struct TaskWorkspaceView: View {
                             if let id { selection = SessionNavigation.task(id) }
                         }
                     ),
-                    projectNames: Dictionary(services.taskStore.projects.map { ($0.id, $0.name) },
-                                             uniquingKeysWith: { first, _ in first }),
-                    onOpenDraft: { openNewSession() },
-                    onCancel: { id in Task { await services.cancelTask(taskId: id) } },
-                    onStar: { id in
-                        let starred = services.taskStore.tasks.first { $0.id == id }?.starred ?? false
-                        services.sessionAction(SessionNavigation.task(id), starred ? .unpin : .pin)
-                    },
-                    onArchive: { services.toggleArchived(taskId: $0) },
-                    projects: services.projectStore.projects.map { project in
-                        TaskBoardProject(id: project.id,
-                                         name: project.name ?? URL(fileURLWithPath: project.path).lastPathComponent,
-                                         color: project.color, group: project.group,
-                                         remote: project.path.hasPrefix("ssh://"))
-                    },
-                    presetTitle: { services.presetTitle($0) }
+                    calls: WorkBoardCalls(
+                        openDraft: { openNewSession() },
+                        cancelTask: { id in Task { await services.cancelTask(taskId: id) } },
+                        starTask: { id in
+                            let starred = services.taskStore.tasks.first { $0.id == id }?.starred ?? false
+                            services.sessionAction(SessionNavigation.task(id), starred ? .unpin : .pin)
+                        },
+                        archiveTask: { services.toggleArchived(taskId: $0) },
+                        openAttention: { item in
+                            switch item.reason {
+                            case .memoryNeedsYou: services.openMemory(projectID: item.task.projectID)
+                            case .skillProposalNeedsYou:
+                                services.openMemory(projectID: item.task.projectID, tab: .skills)
+                            default: return false
+                            }
+                            return true
+                        },
+                        openDreams: { dream in
+                            services.openMemory(projectID: dream.projectID,
+                                                tab: MemoryTab.allCases.first { $0.kind == dream.kind })
+                        },
+                        openWiki: { services.openWiki(projectID: $0) },
+                        continueTask: { id in await services.continueAfterRestart(taskID: id) },
+                        presetTitle: { services.presetTitle($0) },
+                        // 2026-11-17: 交办 picks a configuration that can start, and a model.
+                        targets: { projectID in
+                            services.sessionConfigurations(projectID: projectID)
+                                .filter { $0.blockedReasons.isEmpty }
+                                .map { RerunTarget(id: $0.id, title: $0.title, agent: $0.agent,
+                                                   models: $0.options.models, harness: $0.harness) }
+                        },
+                        loadTargets: { await services.loadSessionConfigurations(projectID: $0) }
+                    )
                 )
                 .task {
                     for project in services.projectStore.projects {
@@ -1705,16 +1674,6 @@ struct TaskWorkspaceView: View {
         }
     }
 
-    private var visibleTasks: [TaskStore.TaskEntry] {
-        let scoped = services.taskStore.tasks.filter { scopedProjectID == nil || $0.projectID == scopedProjectID }
-        let query = taskFilterText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return scoped }
-        return scoped.filter {
-            $0.title.localizedCaseInsensitiveContains(query)
-                || $0.status.localizedCaseInsensitiveContains(query)
-        }
-    }
-
     /// N4: a task the host runs as a structured session gets the live page —
     /// the whole column is the conversation, no terminal (Q25). Anything else
     /// keeps the presentation below.
@@ -1747,7 +1706,11 @@ struct TaskWorkspaceView: View {
                 }
                     .id("live.\(task.id)")
                     // The model and effort pickers read the project's catalog.
-                    .task(id: task.projectID) { await services.loadSessionConfigurations(projectID: task.projectID) }
+                    .task(id: task.projectID) {
+                        await services.loadSessionConfigurations(projectID: task.projectID)
+                        // 目检 1209a V4 b: the info card's 分支 row for a session in the project folder.
+                        if task.worktreePath == nil { await services.loadBranches(projectID: task.projectID) }
+                    }
             case false?:
                 legacyTaskBody(task)
             case nil:

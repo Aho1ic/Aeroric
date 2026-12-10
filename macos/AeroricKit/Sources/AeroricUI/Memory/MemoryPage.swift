@@ -1400,14 +1400,10 @@ struct SkillEditSheet: View {
             CapsuleField(placeholder: "一句话：做什么、什么时候用", text: $description)
             CapsuleSlider(selection: $global, groupTitle: "作用域", mode: .titleOnly,
                           segments: [.init(value: false, title: "本项目"), .init(value: true, title: "所有项目")])
-            TextEditor(text: $text)
-                .font(AeroricType.mono(AeroricType.code))
-                .scrollIndicators(.never)
-                .scrollContentBackground(.hidden)
+            SteadyTextEditor(text: $text, fontSize: AeroricType.code, monospaced: true, identifier: "memory.skill.body")
                 .padding(AeroricSpace.m)
                 .frame(height: 260)
                 .background(AeroricRadius.shape(AeroricRadius.m).fill(AeroricColor.layer1))
-                .accessibilityIdentifier("memory.skill.body")
             HStack {
                 Spacer()
                 Button("取消", action: onCancel)

@@ -91,6 +91,17 @@ pub(super) fn install_with(
                                 "上下文令牌无效或会话已结束",
                             );
                         };
+                        // A session that may only look is offered none of these
+                        // tools, and opens nothing if it calls one anyway.
+                        if super::looks_only(&live, &$task) {
+                            if $method == wire::CONTEXT_AVAILABLE_METHOD {
+                                return ok(&request, json!({"available": false}));
+                            }
+                            if $method == wire::CONTEXT_OPEN_METHOD {
+                                let text = "这个会话是只读的，不能操作浏览器";
+                                return ok(&request, json!({"text": text, "refused": true}));
+                            }
+                        }
                         let value: Value = $body;
                         ok(&request, value)
                     }

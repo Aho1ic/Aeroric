@@ -335,6 +335,32 @@ async fn agent_configuration_entry_pins_the_task_to_that_configuration() {
     assert_eq!(launches[0].selected_model.as_deref(), Some("mapped-model"));
 }
 
+/// 目检 1204a: 审查回环 on the new-session page — the task holds the
+/// review settings before its first turn starts, and the receipt says so.
+#[tokio::test]
+async fn a_review_loop_asked_for_holds_from_the_first_turn() {
+    let fixture = Fixture::start().await;
+    let mut request = fixture.request().await;
+    request.review = true;
+    request.fingerprint = aeroric_core::tasks::submissions::fingerprint(&request);
+    let receipt: SubmissionReceipt =
+        serde_json::from_value(success(fixture.call("task.run", json!(request)).await)).unwrap();
+    assert_eq!(receipt.state, SubmissionState::Accepted, "{receipt:?}");
+    assert!(receipt
+        .options
+        .iter()
+        .any(|o| o.option == "review" && o.applied));
+    let got = success(
+        fixture
+            .call("task.get", json!({"taskId": request.submission_id}))
+            .await,
+    );
+    let settings = &got["task"][aeroric_protocol::review::SETTINGS_FIELD];
+    assert_eq!(settings["enabled"], true, "{got}");
+    assert_eq!(settings["reviewer"], "auto", "{got}");
+    assert_eq!(fixture.executor.launches.lock().unwrap().len(), 1);
+}
+
 #[tokio::test]
 async fn lost_reply_and_concurrent_retries_do_not_create_another_run() {
     let fixture = Arc::new(Fixture::start().await);
@@ -389,21 +415,13 @@ async fn option_refusal_stale_version_conflicts_and_missing_lookup_are_distinct(
     request.attachments = vec!["/synthetic/never-read".into()];
     request.worktree = Some("/synthetic/never-created".into());
     request.team = true;
-    request.review = true;
     request.evolution = true;
     request.recipe_id = Some("fixture".into());
     request.fingerprint = aeroric_core::tasks::submissions::fingerprint(&request);
     let receipt: SubmissionReceipt =
         serde_json::from_value(success(fixture.call("task.run", json!(request)).await)).unwrap();
     assert_eq!(receipt.state, SubmissionState::RejectedBeforeSideEffect);
-    for option in [
-        "附件",
-        "工作目录",
-        "团队协作",
-        "独立审查",
-        "任务工具进化",
-        "工作配方",
-    ] {
+    for option in ["附件", "工作目录", "团队协作", "任务工具进化", "工作配方"] {
         assert!(receipt.reasons.iter().any(|reason| reason.contains(option)));
     }
     assert!(fixture.executor.launches.lock().unwrap().is_empty());

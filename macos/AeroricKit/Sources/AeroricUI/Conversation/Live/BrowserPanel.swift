@@ -242,7 +242,7 @@ public struct BrowserPanel: View {
                     screen(workspace)
                     controls(workspace)
                 } else {
-                    Text("Agent 还没有打开浏览器。它用 browser_open 打开网页后，画面会出现在这里。")
+                    Text("Agent 打开网页后，画面会出现在这里。")
                         .font(.system(size: AeroricType.secondary))
                         .foregroundStyle(AeroricColor.textSecondary)
                 }
@@ -276,7 +276,7 @@ public struct BrowserPanel: View {
     private var disabled: some View {
         VStack(alignment: .leading, spacing: AeroricSpace.m) {
             Text("这个项目没有开启浏览器操作").font(.system(size: AeroricType.body, weight: .semibold))
-            Text("开启后，这个项目的新会话会多出浏览器工具：Agent 用 Aeroric 自己的无头浏览器查网页、填表，画面显示在这里，不会动你的鼠标和前台窗口。第一次访问一个站点要你授权；提交、发送、付款、登录每次都要你批准。")
+            Text("开启后，新会话里的 Agent 能在后台查网页、填表。新站点和提交、付款、登录仍要你批准。")
                 .font(.system(size: AeroricType.secondary))
                 .foregroundStyle(AeroricColor.textSecondary)
             Button("为这个项目开启浏览器操作") { Task { await store.setEnabled(true) } }

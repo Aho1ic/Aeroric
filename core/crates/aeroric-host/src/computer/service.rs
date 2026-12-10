@@ -370,6 +370,35 @@ impl Computers {
         }
     }
 
+    /// 和浏览器一样：给的 id 不是这个任务的操作时，等这个任务唯一一个在等批准的操作。
+    fn op_to_wait(&self, task_id: &str, given: Option<&str>) -> Result<String, String> {
+        let ops = self.ops.lock();
+        if let Some(id) = given.filter(|id| ops.get(*id).is_some_and(|o| o.task_id == task_id)) {
+            return Ok(id.to_string());
+        }
+        let pending: Vec<&String> = ops
+            .values()
+            .filter(|o| o.task_id == task_id && o.result.lock().is_none())
+            .map(|o| &o.id)
+            .collect();
+        match pending.as_slice() {
+            [only] => Ok((*only).clone()),
+            [] => Err(match given {
+                Some(_) => "没有这个操作，也没有在等用户批准的操作（可能已经结束了）".into(),
+                None => "现在没有在等用户批准的操作".into(),
+            }),
+            several => Err(format!(
+                "有 {} 个操作在等用户批准，请给出 operationId：{}",
+                several.len(),
+                several
+                    .iter()
+                    .map(|s| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join("、")
+            )),
+        }
+    }
+
     /// 等一个操作结束，最多 `limit_ms`；没结束就返回 `awaiting_user`。
     pub async fn wait_op(&self, id: &str, limit_ms: u64) -> Value {
         let Some(op) = self.ops.lock().get(id).cloned() else {
@@ -384,7 +413,9 @@ impl Computers {
             if tokio::time::timeout_at(deadline, finished).await.is_err() {
                 return match op.result.lock().clone() {
                     Some(result) => result,
-                    None => awaiting(id, "在等用户批准；请调用 computer_wait {for: \"operation\", operationId} 继续等，不要重复发起"),
+                    None => awaiting(id, &format!(
+                        "在等用户批准；请调用 computer_wait {{for: \"operation\", operationId: \"{id}\"}} 继续等，不要重复发起"
+                    )),
                 };
             }
         }
@@ -1272,12 +1303,18 @@ impl Computers {
         }
     }
 
-    pub async fn wait(&self, what: &str, value: Option<&str>, timeout_ms: u64) -> Value {
+    pub async fn wait(
+        &self,
+        task_id: &str,
+        what: &str,
+        value: Option<&str>,
+        timeout_ms: u64,
+    ) -> Value {
         let limit = Duration::from_millis(timeout_ms.clamp(100, 30_000));
         match what {
-            "operation" => match value {
-                Some(id) => self.wait_op(id, self.slice()).await,
-                None => refused("要给出 operationId"),
+            "operation" => match self.op_to_wait(task_id, value) {
+                Ok(id) => self.wait_op(&id, self.slice()).await,
+                Err(why) => refused(why),
             },
             "ms" => {
                 tokio::time::sleep(limit).await;

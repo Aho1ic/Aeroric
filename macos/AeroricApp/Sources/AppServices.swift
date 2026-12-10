@@ -90,10 +90,9 @@ final class AppServices {
     var memoryPendingCount = 0
     /// B6 second batch → A19: dream proposals waiting, one row per scope.
     var dreamNeeds: [AttentionQueue.DreamRow] = []
-    /// 2026-11-15: todos whose session ended, waiting for the user's acceptance.
-    var todoReview = 0
-    /// 待办第二批: Agent proposals waiting for the user.
-    var todoProposals = 0
+    /// 2026-12-10: every todo, for the 任务 badge (要你处理 counts the ones
+    /// waiting for acceptance, Agent proposals and failed hand-outs).
+    var todoList: [LiveTodo] = []
     /// B5-3b → A19: source task id → a skill proposal waiting for the user.
     var skillNeeds: [String: AttentionQueue.CheckFailure] = [:]
     /// C2 (2026-11-20): project Wikis a memory withdrawal has not reached yet.
@@ -412,9 +411,17 @@ final class AppServices {
         return forwarded
     }
 
-    enum ProjectError: Error {
+    enum ProjectError: LocalizedError {
         case notConnected
         case malformedReply
+
+        /// 2026-12-10: was "ProjectError error 0" on screen.
+        var errorDescription: String? {
+            switch self {
+            case .notConnected: "还没连上 Aeroric 宿主，稍后会自动再试"
+            case .malformedReply: "宿主的回复格式不对"
+            }
+        }
     }
 
     /// UI-test hygiene (G41): XCUITest's `terminate()` hard-kills the app
@@ -1110,7 +1117,7 @@ extension AppServices: WorkspaceStateProviding {
                 id: section.sidebarID,
                 title: section.title,
                 systemImage: section.systemImage,
-                badge: section == .tasks ? openTaskCount : section == .attention ? attentionCount
+                badge: section == .tasks ? attentionCount
                     : section == .memory ? (memoryPendingCount > 0 ? memoryPendingCount : nil) : nil,
                 group: section.group
             )
@@ -1348,12 +1355,17 @@ extension AppServices: WorkspaceStateProviding {
         return String(describing: error)
     }
 
-    /// A19 badge: how many tasks need the user; nil renders no zero.
+    /// A19 badge: how many things need the user — the 要你处理 lane of the
+    /// 任务 page (2026-12-10); nil renders no zero.
     var attentionCount: Int? {
-        let count = AttentionQueue.items(taskStore.tasks, checkFailures: checkFailures, reviews: reviewNeeds,
-                                         delegations: delegationNeeds, boards: boardNeeds, memories: memoryNeeds,
-                                         skills: skillNeeds, deliveries: deliveryNeeds, retries: retryNeeds, nowMs: UInt64(Date().timeIntervalSince1970 * 1000)).count
-            + dreamNeeds.count + wikiBacklog.count + (todoReview + todoProposals > 0 ? 1 : 0)
+        let attention = AttentionQueue.items(taskStore.tasks, checkFailures: checkFailures, reviews: reviewNeeds,
+                                             delegations: delegationNeeds, boards: boardNeeds, memories: memoryNeeds,
+                                             skills: skillNeeds, deliveries: deliveryNeeds, retries: retryNeeds,
+                                             nowMs: UInt64(Date().timeIntervalSince1970 * 1000))
+        // The page's own list is fresher while it is open.
+        let todos = todoStore.todos.isEmpty ? todoList : todoStore.todos
+        let count = WorkBoard.badge(WorkBoard.lanes(tasks: taskStore.tasks, attention: attention, dreams: dreamNeeds,
+                                                    wiki: wikiBacklog, todos: todos))
         return count > 0 ? count : nil
     }
 
@@ -1568,20 +1580,6 @@ extension AppServices: WorkspaceStateProviding {
         }
     }
 
-    /// Trailing badge for the task row: how many tasks are live right now.
-    /// `nil` when there are none, so the row renders no zero.
-    ///
-    /// "Live" is the protocol's own active set — `pending`, `running`,
-    /// `input_required`, `detached` (`ProtocolModels.swift:16`,
-    /// `TaskStatus::is_active` on the core side). Never a locally invented
-    /// status list: the wire vocabulary is the authority and the client
-    /// mirrors it.
-    private var openTaskCount: Int? {
-        let live: Set<String> = ["pending", "running", "input_required", "detached"]
-        let count = taskStore.tasks.filter { live.contains($0.status) }.count
-        return count > 0 ? count : nil
-    }
-
     /// Why the status bar has no counts yet; nil once the mirror is loaded
     /// (the counts speak for themselves then).
     var statusContext: String? {
@@ -1634,6 +1632,14 @@ extension AppServices: SettingsStateProviding {
     }
     var settingsGitClient: GitSettingsClient? {
         attachedConnection.map { GitSettingsClient(connection: $0) }
+    }
+    var settingsToolActions: (any ToolActions)? { sessionsClient }
+    var settingsProjects: [SettingsProject] {
+        taskStore.projects.filter { !$0.path.hasPrefix("ssh://") }.map { SettingsProject(id: $0.id, name: $0.name) }
+    }
+    /// The fullest catalogue read so far: configurations are the user's, not a project's.
+    var settingsConfigurations: [SessionConfiguration] {
+        projectConfigurations.values.max { $0.count < $1.count } ?? []
     }
     var settingsStorageUsage: (@MainActor () async throws -> StorageUsage)? {
         guard let connection = attachedConnection else { return nil }

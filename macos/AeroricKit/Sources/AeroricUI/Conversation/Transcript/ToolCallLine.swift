@@ -15,10 +15,7 @@ struct ToolCallLine: View {
             Button { expanded.toggle() } label: {
                 HStack(spacing: AeroricSpace.m) {
                     StatusDot(call.state.activity, label: stateLabel)
-                    Image(systemName: call.symbol)
-                        .font(.system(size: 12))
-                        .foregroundStyle(AeroricColor.textSecondary)
-                        .frame(width: 16)
+                    GlyphIcon(call.glyph, size: 16)
                     ShimmerText(text: call.name, active: call.state == .running)
                     if !call.summary.isEmpty {
                         Text(call.summary)
@@ -120,11 +117,10 @@ struct ToolGroupLine: View {
                 HStack(spacing: AeroricSpace.m) {
                     StatusDot(.done, label: "完成")
                     HStack(spacing: AeroricSpace.xs) {
-                        ForEach(Array(Set(calls.map(\.symbol))).sorted().prefix(4), id: \.self) {
-                            Image(systemName: $0).font(.system(size: 11))
+                        ForEach(Array(Set(calls.map(\.glyph))).sorted { $0.rawValue < $1.rawValue }.prefix(4), id: \.self) {
+                            GlyphIcon($0, size: 15)
                         }
                     }
-                    .foregroundStyle(AeroricColor.textSecondary)
                     Text(calls.allSatisfy { $0.symbol == "terminal" } ? "已执行 \(calls.count) 个指令" : "已调用 \(calls.count) 个工具")
                         .font(.system(size: AeroricType.secondary))
                         .foregroundStyle(AeroricColor.textSecondary)

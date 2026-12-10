@@ -28,20 +28,49 @@ public struct ComposerCard<Footer: View>: View {
     let onSendAfterTurn: (() -> Void)?
     /// R1-3a: how a steer differs for this family ("Claude 会作为下一轮发出").
     let steerNote: String?
+    /// Words that call Aeroric's built-in features, shown in one colour.
+    let builtins: Set<String>
     let footer: () -> Footer
-    @FocusState private var focused: Bool
+    @State private var focused = false
+    /// Whether the box shows nothing, letters being composed included.
+    @State private var blank: Bool?
+    /// The lines the box's text takes (`SteadyTextEditor.onLines`).
+    @State private var lines: Int?
     @Environment(\.colorSchemeContrast) private var contrast
     /// 1123: what was typed and not handed to `text` yet. Typing with an
     /// input method lagged on the new-session page: every keystroke (each
     /// composing step too) went through the window's whole state and saved
     /// every draft. The editor edits this copy; `text` gets it once typing
     /// pauses, and before anything reads it to send.
+    ///
+    /// 2026-12-09: 150 ms was too short. A word picked, the hand-over redrew
+    /// the window (every session in the sidebar, or the whole transcript)
+    /// while the next word was being typed, and its candidates showed about
+    /// a second late. Now it waits for a pause, leaving the box, or a change
+    /// the page shows at once (`handsOverNow`); and what it redraws is the
+    /// composer's own page (`NewSessionDraftStore`, `ComposerScope`).
     @State private var typed: String?
     @State private var push: Task<Void, Never>?
     /// The last value handed over, so its own echo is not taken for an
     /// outside change.
     @State private var pushed: String?
-    static var pushDelay: Duration { .milliseconds(150) }
+    /// With the draft out of the window's state (2026-12-09) a hand-over
+    /// redraws only the page around the box; a short pause is enough.
+    static var pushDelay: Duration { .milliseconds(600) }
+
+    /// What the page around the box reads at once: empty or not (the send
+    /// button, stop), and a `/` command, `@` task or `#` role being typed
+    /// (their suggestion lists).
+    static func handsOverNow(from old: String, to new: String) -> Bool {
+        func blank(_ text: String) -> Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        func suggests(_ text: String) -> Bool {
+            if text.hasPrefix("/") { return true }
+            guard let end = text.last, !end.isWhitespace,
+                  let word = text.split(whereSeparator: { $0.isWhitespace }).last else { return false }
+            return word.hasPrefix("@") || word.hasPrefix("#")
+        }
+        return blank(old) != blank(new) || suggests(old) || suggests(new)
+    }
 
     private var shown: String { typed ?? text }
 
@@ -49,6 +78,10 @@ public struct ComposerCard<Footer: View>: View {
         Binding(get: { typed ?? text }, set: { value in
             typed = value
             push?.cancel()
+            if Self.handsOverNow(from: text, to: value) {
+                flush()
+                return
+            }
             push = Task { @MainActor in
                 try? await Task.sleep(for: Self.pushDelay)
                 guard !Task.isCancelled else { return }
@@ -70,12 +103,13 @@ public struct ComposerCard<Footer: View>: View {
     }
 
     private func send() {
+        SteadyTextEditor.finishComposing()
         flush()
         onSend()
     }
 
     private func sendAfterTurn(_ action: @escaping () -> Void) -> () -> Void {
-        { flush(); action() }
+        { SteadyTextEditor.finishComposing(); flush(); action() }
     }
 
     public static var maxLines: Int { 12 }
@@ -84,7 +118,7 @@ public struct ComposerCard<Footer: View>: View {
                 minLines: Int = 1, isEditable: Bool = true, acceptsAttachments: Bool = false,
                 sendState: ComposerSendState, identifierPrefix: String, focusRequest: Int = 0,
                 onSend: @escaping () -> Void, onStop: @escaping () -> Void = {},
-                onSendAfterTurn: (() -> Void)? = nil, steerNote: String? = nil,
+                onSendAfterTurn: (() -> Void)? = nil, steerNote: String? = nil, builtins: Set<String> = [],
                 @ViewBuilder footer: @escaping () -> Footer) {
         _text = text
         _attachments = attachments
@@ -99,6 +133,7 @@ public struct ComposerCard<Footer: View>: View {
         self.onStop = onStop
         self.onSendAfterTurn = onSendAfterTurn
         self.steerNote = steerNote
+        self.builtins = builtins
         self.footer = footer
     }
 
@@ -130,7 +165,6 @@ public struct ComposerCard<Footer: View>: View {
             guard acceptsAttachments, isEditable else { return false }
             return SessionAttachmentReferences.append(urls, to: &attachments)
         }
-        .onChange(of: focusRequest) { _, _ in focused = true }
         // Set from outside (sent and cleared, a command picked): that wins.
         .onChange(of: text) { _, new in
             guard typed != nil, new != pushed else { return }
@@ -144,10 +178,11 @@ public struct ComposerCard<Footer: View>: View {
     /// The hidden Text sizes the card (wrapping, 12-line cap); the editor
     /// overlays it and scrolls once the text is longer than that.
     private var editor: some View {
-        let text = shown
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).count
-        let padding = String(repeating: "\n", count: max(0, minLines - lines))
-        return Text(text.isEmpty ? " " + padding : text + padding + " ")
+        let empty = blank ?? shown.isEmpty
+        let counted = lines ?? shown.split(separator: "\n", omittingEmptySubsequences: false).count
+        let rows = min(max(counted, minLines, 1), Self.maxLines)
+        // Blank lines in the box's font: as tall as the text would be.
+        return Text(String(repeating: "\n", count: rows - 1) + " ")
             .font(font)
             .lineLimit(Self.maxLines)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -156,7 +191,7 @@ public struct ComposerCard<Footer: View>: View {
             .accessibilityHidden(true)
             .overlay(alignment: .topLeading) {
                 ZStack(alignment: .topLeading) {
-                    if text.isEmpty {
+                    if empty {
                         Text(placeholder)
                             .font(font)
                             .foregroundStyle(AeroricColor.textTertiary)
@@ -164,21 +199,27 @@ public struct ComposerCard<Footer: View>: View {
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
                     }
-                    TextEditor(text: editing)
-                        .font(font)
-                        .scrollContentBackground(.hidden)
-                        .scrollIndicators(.never)
-                        .focused($focused)
+                    // 2026-12-08: not `TextEditor`, which wiped what an
+                    // input method was composing (see `SteadyTextEditor`).
+                    SteadyTextEditor(
+                        text: editing, fontSize: 14, isEditable: isEditable, focusRequest: focusRequest,
+                        label: placeholder, identifier: "\(identifierPrefix).prompt",
+                        onDisplay: { shown in
+                            if blank != shown.isEmpty { blank = shown.isEmpty }
+                        },
+                        onLines: { if lines != $0 { lines = $0 } },
+                        onFocus: { inside in
+                            focused = inside
+                            if !inside { flush() }
+                        },
                         // CU 2026-11-03: the text view took ⌥↩ as a line break
                         // before the menu's shortcut saw it.
-                        .onKeyPress(.return, phases: .down) { press in
-                            guard press.modifiers == .option, let onSendAfterTurn, canSend else { return .ignored }
+                        onOptionReturn: {
+                            guard let onSendAfterTurn, canSend else { return false }
                             sendAfterTurn(onSendAfterTurn)()
-                            return .handled
-                        }
-                        .disabled(!isEditable)
-                        .accessibilityLabel(placeholder)
-                        .accessibilityIdentifier("\(identifierPrefix).prompt")
+                            return true
+                        },
+                        builtins: builtins)
                 }
             }
     }
@@ -257,7 +298,7 @@ public struct ComposerCard<Footer: View>: View {
     /// R1-2b: steer now (the send button) or wait for this turn to end.
     private func sendMode(_ afterTurn: @escaping () -> Void) -> some View {
         Menu {
-            Button(steerNote.map { "立即插话（\($0)）  ⌘↩" } ?? "立即插话  ⌘↩", action: onSend)
+            Button(steerNote.map { "立即插话（\($0)）  ⌘↩" } ?? "立即插话  ⌘↩", action: send)
             Button("这轮结束后再发  ⌥↩", action: afterTurn)
         } label: {
             Image(systemName: "chevron.down")

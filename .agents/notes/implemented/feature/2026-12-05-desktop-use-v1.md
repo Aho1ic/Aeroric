@@ -43,7 +43,7 @@ P0 桌面 spike（任务 `12-05-bcu-desktop-spike`，报告在它的 `research/p
   7. 每次拉起 cua-driver 都关遥测和更新检查（`DO_NOT_TRACK=1`、`CUA_TELEMETRY=0`、`CUA_DRIVER_RS_UPDATE_CHECK=0`），状态目录放 Aeroric 数据目录。
   8. 目标 App 在前台（用户在用）时不发动作；锁屏时暂停。
 - **构建**：cua-driver 按 `scripts/cua-driver-ref.txt` 钉死的 commit 在构建机上编好缓存（`scripts/native/build-cua-driver.sh`），`native:build` 只拷贝；证书由 `scripts/native/make-signing-cert.sh` 建在专用钥匙串文件里。
-- **项目开关**“桌面操作”默认关；不开时不启动 helper，不出工具。
+- **项目开关**“桌面操作”默认关（2026-12-08 改为默认开，见笔记 `2026-12-08-session-card-sprites-and-tools`）；不开时不启动 helper，不出工具。
 - **光标浮层**（owner 2026-12-05：默认留着，能关）：全机一个开关，关掉时 `<data>/computer/no-overlay` 存在；宿主每次启动 driver 时读，“电脑”面板里切换（`computer.overlaySet`），环境变量 `AERORIC_COMPUTER_NO_OVERLAY=1` 强制关。用标记文件而不是数据库，是因为 `HelperPort` 在存储打开之前就建好了，读文件不用多一条接线。
 - **“电脑”面板只看不操作**：画面是目标窗口每两秒一张的截图。用户要动手直接切到那个 App（这时 Agent 自动暂停，不变量 8），不在面板里转发输入；这和浏览器不同，浏览器是无头的，用户只能在面板里操作。
 - **截图给 Agent**：`computer_observe` 的截图和浏览器一样以 base64 字符串放在结果的 `image` 字段，MCP 一侧统一附成 image 内容。

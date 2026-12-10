@@ -27,7 +27,7 @@ struct BoardPanelSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: AeroricSpace.s) {
-            CheckpointSectionLabel(title: model.shared ? "黑板 · 主会话的" : "黑板")
+            PanelLead(title: model.shared ? "黑板 · 主会话的" : "黑板")
             ForEach(BoardText.ordered(model.board.entries)) { entry in
                 row(entry)
             }

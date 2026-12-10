@@ -191,10 +191,19 @@ public struct CapsulePicker<MenuContent: View>: View {
             .background(Capsule(style: .continuous).fill(hovered ? AeroricColor.hover : .clear))
             .contentShape(Capsule(style: .continuous))
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
+        .labelledMenuStyle()
         .fixedSize()
         .onHover { hovered = $0 }
+    }
+}
+
+public extension View {
+    /// A menu drawn exactly as its label. 2026-12-10: `.borderlessButton`
+    /// keeps only the label's first image and its text, so a trailing
+    /// chevron (the only image when there was no icon) jumped to the front
+    /// of the capsule, and with an icon it was dropped.
+    func labelledMenuStyle() -> some View {
+        menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
     }
 }
 

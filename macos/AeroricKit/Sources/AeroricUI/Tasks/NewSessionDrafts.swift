@@ -19,8 +19,10 @@ public struct SessionCapabilities: Equatable, Sendable {
     /// to the host, so it is not among the not-yet-wired `enabledNames`.
     public var clarify = false
     public init() {}
+    /// 目检 1204a: `review` (审查回环) is wired too: the task starts with
+    /// its review loop on.
     public var enabledNames: [String] {
-        [(team, "团队协作"), (review, "独立审查"), (evolution, "任务工具进化")]
+        [(team, "团队协作"), (evolution, "任务工具进化")]
             .compactMap { $0.0 ? $0.1 : nil }
     }
 }
@@ -226,7 +228,7 @@ public struct NewSessionDraft: Equatable, Sendable {
                                 configurations: [SessionConfiguration],
                                 projectExists: Bool) -> [String] {
         var reasons: [String] = []
-        if scope.projectID == nil { reasons.append("请从项目入口明确选择工作目录；不会自动选择首项目。") }
+        if scope.projectID == nil { reasons.append(TaskDraft.noProjectMessage) }
         else if !projectExists { reasons.append("原项目不可用；草稿已保留，请核对原目标。") }
         guard let configuration = configurations.first(where: {
             $0.id == configurationID && $0.version == configurationVersion && $0.agent == task.agent
@@ -315,6 +317,23 @@ private struct SuccessfulSessionPreferences: Equatable, Sendable {
         permissionAgent = draft.permissionAgent
     }
 
+    /// Harness, Agent config, model, effort and permission only. The host's
+    /// version of an entry differs by project (the project is part of it), so
+    /// a page that already holds the same entry keeps its own version; the
+    /// page brings any other up to date (`NewSessionDraft.refresh`).
+    /// Review 1209b V2 c: a choice carried from another project read as
+    /// "Magpie（已更新，需重选）".
+    func restoreWhoAndHow(into draft: inout NewSessionDraft) {
+        let ownVersion = draft.configurationID == configurationID ? draft.configurationVersion : nil
+        draft.task.agent = agent
+        draft.restorePresentationIdentity(harness: harness, permissionAgent: permissionAgent)
+        draft.task.model = model
+        draft.task.effort = effort
+        draft.task.permissionMode = permissionMode
+        draft.configurationID = configurationID
+        draft.configurationVersion = ownVersion ?? configurationVersion
+    }
+
     func restoreChoices(into draft: inout NewSessionDraft) {
         draft.task.agent = agent
         draft.restorePresentationIdentity(harness: harness, permissionAgent: permissionAgent)
@@ -329,6 +348,18 @@ private struct SuccessfulSessionPreferences: Equatable, Sendable {
 }
 
 private extension NewSessionDraft {
+    /// Harness, Agent config and its version, model, effort and permission.
+    mutating func takeWhoAndHow(from other: NewSessionDraft) {
+        task.agent = other.task.agent
+        harnessIdentity = other.harnessIdentity
+        task.model = other.task.model
+        task.effort = other.task.effort
+        task.permissionMode = other.task.permissionMode
+        permissionAgent = other.permissionAgent
+        configurationID = other.configurationID
+        configurationVersion = other.configurationVersion
+    }
+
     mutating func restorePresentationIdentity(harness: String, permissionAgent: String?) {
         harnessIdentity = harness
         // A retained form choice, never an execution approval or credential.
@@ -379,7 +410,8 @@ public struct NewSessionMemo: Codable, Equatable, Sendable {
 public struct NewSessionMemos: Codable, Equatable, Sendable {
     /// Unsent pages, by project id ("" for the global page).
     public var drafts: [String: NewSessionMemo] = [:]
-    /// The last started session's choices, by project id.
+    /// The last started session's choices, by project id; "" holds the
+    /// latest choice made on any page (2026-12-09).
     public var preferences: [String: NewSessionMemo] = [:]
     public init() {}
 }
@@ -390,22 +422,58 @@ public struct NewSessionDraftBook: Equatable, Sendable {
     /// makes, not only when a session starts, so the next new session, a
     /// return to the page and a restart all open with them.
     private var successfulPreferences: [String: SuccessfulSessionPreferences] = [:]
+    /// 2026-12-09 (user): who runs the session and how (harness, Agent
+    /// config, model, effort, permission) follows the latest choice made on
+    /// any new-session page. Picking another project or making a new one
+    /// keeps it; a project's own memory and the defaults only fill a page
+    /// when nothing was chosen yet. (A scenario recipe and the capability
+    /// switches stay per project.)
+    private var latestPreferences: SuccessfulSessionPreferences?
+    /// Bumped on every change of those choices; a page that saw an older
+    /// one takes the latest when it is opened again.
+    private var choiceSerial = 0
+    private var seenSerial: [SessionDraftScope: Int] = [:]
     /// Pages opened but not touched yet: a restart's saved page replaces them
     /// (the page can open before the saved pages are read back).
     private var untouched: Set<SessionDraftScope> = []
     public init() {}
 
     public mutating func open(_ scope: SessionDraftScope) {
-        guard drafts[scope] == nil else { return }
-        var next = NewSessionDraft()
-        if let projectID = scope.projectID, let previous = successfulPreferences[projectID] {
-            previous.restoreChoices(into: &next)
+        guard var next = drafts[scope] else {
+            var next = NewSessionDraft()
+            if let own = scope.projectID.flatMap({ successfulPreferences[$0] }) { own.restoreChoices(into: &next) }
+            latestPreferences?.restoreWhoAndHow(into: &next)
+            drafts[scope] = next
+            seenSerial[scope] = choiceSerial
+            untouched.insert(scope)
+            return
         }
+        guard let latestPreferences, seenSerial[scope, default: -1] < choiceSerial, next.isEditable else { return }
+        latestPreferences.restoreWhoAndHow(into: &next)
         drafts[scope] = next
-        untouched.insert(scope)
+        seenSerial[scope] = choiceSerial
     }
 
     public subscript(scope: SessionDraftScope) -> NewSessionDraft? { drafts[scope] }
+
+    /// A page still being edited counts once it has an Agent config; a sent
+    /// one always does.
+    private mutating func remember(_ draft: NewSessionDraft, in scope: SessionDraftScope, sent: Bool = false) {
+        guard sent || draft.configurationID != nil else { return }
+        if let projectID = scope.projectID { successfulPreferences[projectID] = SuccessfulSessionPreferences(draft) }
+        var carried = draft
+        carried.recipeID = nil
+        carried.capabilities = SessionCapabilities()
+        latestPreferences = SuccessfulSessionPreferences(carried)
+    }
+
+    /// Who runs it and how, as `latestPreferences` carries it. Not the
+    /// entry's version: that is the project's copy of the same choice, and a
+    /// page moving to it is not a new choice.
+    private static func whoAndHow(_ draft: NewSessionDraft) -> [String?] {
+        [draft.task.agent, draft.selectedHarness, draft.task.model, draft.task.effort, draft.task.permissionMode,
+         draft.permissionAgent, draft.configurationID]
+    }
 
     /// Pages being edited (or that failed before sending) and the last choices.
     /// A page that is sending or whose outcome is unknown is left out: bringing
@@ -423,43 +491,80 @@ public struct NewSessionDraftBook: Equatable, Sendable {
             preferences.restoreChoices(into: &draft)
             memos.preferences[projectID] = NewSessionMemo(draft)
         }
+        if let latestPreferences {
+            var draft = NewSessionDraft()
+            latestPreferences.restoreChoices(into: &draft)
+            memos.preferences[""] = NewSessionMemo(draft)
+        }
         return memos
     }
 
     /// Bring back what `memos` kept; what this run already holds wins.
     public mutating func restore(_ memos: NewSessionMemos) {
-        for (projectID, memo) in memos.preferences where successfulPreferences[projectID] == nil {
+        for (projectID, memo) in memos.preferences where !projectID.isEmpty && successfulPreferences[projectID] == nil {
             successfulPreferences[projectID] = SuccessfulSessionPreferences(memo.draft())
+        }
+        if latestPreferences == nil, let latest = memos.preferences[""] {
+            latestPreferences = SuccessfulSessionPreferences(latest.draft())
+            // Pages brought back below hold choices from before it.
+            choiceSerial += 1
         }
         for (key, memo) in memos.drafts {
             let scope: SessionDraftScope = key.isEmpty ? .global : .project(key)
             if drafts[scope] == nil || untouched.contains(scope) {
-                drafts[scope] = memo.draft()
+                var draft = memo.draft()
+                latestPreferences?.restoreWhoAndHow(into: &draft)
+                drafts[scope] = draft
+                seenSerial[scope] = choiceSerial
                 untouched.remove(scope)
             }
         }
         // A page opened before this, with nothing of its own saved, takes the
-        // project's restored choices.
+        // project's restored choices and the latest who-and-how.
         for scope in untouched {
-            guard let projectID = scope.projectID, let previous = successfulPreferences[projectID],
-                  var draft = drafts[scope] else { continue }
-            previous.restoreChoices(into: &draft)
+            guard var draft = drafts[scope] else { continue }
+            if let own = scope.projectID.flatMap({ successfulPreferences[$0] }) { own.restoreChoices(into: &draft) }
+            latestPreferences?.restoreWhoAndHow(into: &draft)
             drafts[scope] = draft
+            seenSerial[scope] = choiceSerial
         }
     }
 
     public mutating func edit(_ scope: SessionDraftScope, _ update: (inout NewSessionDraft) -> Void) {
+        let before = drafts[scope]
         open(scope)
         guard var value = drafts[scope], value.isEditable else { return }
         let previous = value
         update(&value)
+        let existed = before != nil
+        // Review 1210a: a page opened before the latest choice writes back
+        // the whole draft it still holds (the configuration's version brought
+        // up to date, say), carrying its old Harness and model. `open` above
+        // has just given it the latest choice; a write that chose nothing new
+        // against what the page held keeps it. Taking the old one made it the
+        // latest choice on every page.
+        if let before, before != previous, Self.whoAndHow(value) == Self.whoAndHow(before) {
+            value.takeWhoAndHow(from: previous)
+        }
+        // Review 1209c: a page with no draft of its own (the one just sent,
+        // or one not opened yet) fills the placeholder with the defaults and
+        // writes it back. That is not the person's choice (taking it made the
+        // defaults the latest choice on every page); only the words typed
+        // there are kept (CU 2026-10-31).
+        if !existed, value.submissionID == NewSessionDraft.placeholderID {
+            var words = previous
+            words.task.prompt = value.task.prompt
+            value = words
+        }
         value.keepIdentity(of: previous)
         if value != previous {
             value.renewAfterKnownFailure()
             untouched.remove(scope)
-            if let projectID = scope.projectID, value.configurationID != nil {
-                successfulPreferences[projectID] = SuccessfulSessionPreferences(value)
+            if Self.whoAndHow(value) != Self.whoAndHow(previous), value.configurationID != nil {
+                choiceSerial += 1
+                seenSerial[scope] = choiceSerial
             }
+            remember(value, in: scope)
         }
         drafts[scope] = value
     }
@@ -483,7 +588,7 @@ public struct NewSessionDraftBook: Equatable, Sendable {
     public mutating func acknowledge(_ scope: SessionDraftScope, submissionID: String) -> Bool {
         guard let sent = drafts[scope], sent.submissionID == submissionID,
               sent.submission == .sending else { return false }
-        if let projectID = scope.projectID { successfulPreferences[projectID] = SuccessfulSessionPreferences(sent) }
+        remember(sent, in: scope, sent: true)
         drafts.removeValue(forKey: scope)
         return true
     }
@@ -494,7 +599,7 @@ public struct NewSessionDraftBook: Equatable, Sendable {
     public mutating func reconcileAccepted(_ scope: SessionDraftScope, submissionID: String) -> Bool {
         guard let sent = drafts[scope], sent.submissionID == submissionID,
               case .unknown = sent.submission else { return false }
-        if let projectID = scope.projectID { successfulPreferences[projectID] = SuccessfulSessionPreferences(sent) }
+        remember(sent, in: scope, sent: true)
         drafts.removeValue(forKey: scope)
         return true
     }

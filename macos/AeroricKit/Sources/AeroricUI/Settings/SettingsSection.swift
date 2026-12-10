@@ -66,6 +66,10 @@ public protocol SettingsStateProviding: AnyObject {
     var settingsStorageUsage: (@MainActor () async throws -> StorageUsage)? { get }
     /// 2026-11-24 Git 与工作副本 (`gitSettings.*`, `copies.list`); nil says 未连接宿主.
     var settingsGitClient: GitSettingsClient? { get }
+    /// 2026-12-08 浏览器与电脑, and each configuration's model.
+    var settingsToolActions: (any ToolActions)? { get }
+    var settingsProjects: [SettingsProject] { get }
+    var settingsConfigurations: [SessionConfiguration] { get }
 }
 
 /// Main-window pages a settings row can send the person to.
@@ -88,4 +92,7 @@ public extension SettingsStateProviding {
     var settingsRemote: RemoteStore? { nil }
     var settingsStorageUsage: (@MainActor () async throws -> StorageUsage)? { nil }
     var settingsGitClient: GitSettingsClient? { nil }
+    var settingsToolActions: (any ToolActions)? { nil }
+    var settingsProjects: [SettingsProject] { [] }
+    var settingsConfigurations: [SessionConfiguration] { [] }
 }

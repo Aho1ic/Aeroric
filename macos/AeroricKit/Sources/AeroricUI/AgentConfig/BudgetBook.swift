@@ -187,35 +187,21 @@ struct BudgetSection: View {
     }
 }
 
-/// E6: 暂停所有 Agent in the sidebar footer. Pausing asks first; resuming
-/// does not.
-struct PauseAllButton: View {
+/// E6: 暂停所有 Agent. 2026-12-09: the sidebar footer no longer offers to
+/// pause (the user asked for the button to go); while paused (by a budget, or
+/// before this change) it still says so and offers to resume.
+struct ResumeAllButton: View {
     let book: BudgetBook
-    @State private var asking = false
 
     var body: some View {
-        Group {
-            if book.budget.paused {
-                Button { Task { await book.setPaused(false) } } label: {
-                    Label("已暂停 · 恢复", systemImage: "play.circle")
-                }
-                .buttonStyle(AeroricCapsuleButtonStyle(.tinted, compact: true))
-                .help("恢复所有 Agent")
-            } else {
-                Button { asking = true } label: {
-                    Image(systemName: "pause.circle")
-                }
-                .buttonStyle(AeroricCapsuleButtonStyle(.ghost, compact: true))
-                .help("暂停所有 Agent")
+        if book.budget.paused {
+            Button { Task { await book.setPaused(false) } } label: {
+                Label("已暂停 · 恢复", systemImage: "play.circle")
             }
-        }
-        .fixedSize()
-        .accessibilityIdentifier("sidebar.pause-all")
-        .confirmationDialog(BudgetText.pauseQuestion, isPresented: $asking) {
-            Button("暂停", role: .destructive) { Task { await book.setPaused(true) } }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text(BudgetText.pauseDetail)
+            .buttonStyle(AeroricCapsuleButtonStyle(.tinted, compact: true))
+            .help("恢复所有 Agent")
+            .fixedSize()
+            .accessibilityIdentifier("sidebar.resume-all")
         }
     }
 }

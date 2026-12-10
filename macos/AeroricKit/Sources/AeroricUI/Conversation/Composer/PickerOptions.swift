@@ -13,6 +13,9 @@ public struct PickerOption: Identifiable, Equatable, Sendable {
     public var disabledReason: String?
     /// A short note on the same line, right-aligned (2026-10-29: options stay one line).
     public var trailing: String? = nil
+    /// 2026-12-10: drawn instead of `systemImage` — a configuration's
+    /// harness logo, or the model mark.
+    public var mark: PickerMark? = nil
 
     public init(id: String, title: String, detail: String? = nil, systemImage: String? = nil,
                 selected: Bool = false, disabledReason: String? = nil) {
@@ -25,6 +28,14 @@ public struct PickerOption: Identifiable, Equatable, Sendable {
     }
 
     public var isEnabled: Bool { disabledReason == nil }
+}
+
+/// An icon of Aeroric's own for a picker row or capsule.
+public enum PickerMark: Equatable, Sendable {
+    /// The harness's logo (Claude Code, Codex, omp, DSH…).
+    case harness(String?)
+    /// A model: `ModelMark`.
+    case model
 }
 
 public struct PickerSection: Identifiable, Equatable, Sendable {
@@ -88,9 +99,12 @@ public enum ComposerPickerOptions {
             // entries into the CLI's own login and gateway configurations.
             let rows = configurations.filter { $0.harness == harness }
             func option(_ configuration: SessionConfiguration, _ detail: String) -> PickerOption {
-                PickerOption(id: "\(configuration.id)@\(configuration.version)", title: configuration.title,
-                             detail: detail, systemImage: AgentGlyph.symbol(for: configuration.agent),
-                             selected: configuration == selected, disabledReason: configuration.blockedReasons.first)
+                var row = PickerOption(id: "\(configuration.id)@\(configuration.version)", title: configuration.title,
+                                       detail: detail, systemImage: AgentGlyph.symbol(for: configuration.agent),
+                                       selected: configuration == selected,
+                                       disabledReason: configuration.blockedReasons.first)
+                row.mark = .harness(configuration.harness)
+                return row
             }
             let builtIn = rows.filter { !NewSessionLayout.isAgentConfig($0) }
                 .map { option($0, remote ? "使用远程机器自己的账号" : "使用本机 CLI 自己的登录") }
@@ -160,6 +174,7 @@ public enum ComposerPickerOptions {
         let option = { (model: String) in
             var row = PickerOption(id: idPrefix + model, title: model, systemImage: "cpu", selected: selected(model))
             row.trailing = configuration.modelNotes[model]
+            row.mark = .model
             return row
         }
         let connections = configuration.modelConnections

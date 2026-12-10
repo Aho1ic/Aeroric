@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import QuickLook
+import Observation
 import AeroricProtocol
 
 /// Session page for a structured (native) Agent session (ADR-043, N4): the
@@ -12,18 +13,27 @@ public struct LiveSessionView: View {
     let facts: LiveSessionFacts
     /// Scroll to this approval card when it changes (a clicked notification).
     let focusApproval: String?
-    @State private var draft = ""
+    /// 2026-12-09: what is being typed lives in its own observable object,
+    /// read only inside `ComposerScope`: typing redraws the composer and its
+    /// suggestion lists, never the transcript above.
+    @State private var typing = LiveComposerDraft()
+    private var draft: String {
+        get { typing.text }
+        nonmutating set { typing.text = newValue }
+    }
     /// 浏览器操作 v1：对外动作审批卡的“动作前”截图，按卡片 id。
     @State private var browserPreviews: [String: NSImage] = [:]
     /// E12: tasks picked with "@" for the next message.
-    @State private var references: [TaskMention.Option] = []
+    private var references: [TaskMention.Option] {
+        get { typing.references }
+        nonmutating set { typing.references = newValue }
+    }
     @Environment(AgentUpgradeBook.self) private var upgrades: AgentUpgradeBook?
+    @Environment(BuiltinSkillBook.self) private var skillBook: BuiltinSkillBook?
     /// Q-R4: PDF excerpts handed over while the preview covered this page.
     @Environment(ComposerInbox.self) private var inbox: ComposerInbox?
-    @State private var infoCollapsed: Bool
-    @AppStorage(SessionInfoLayout.widthKey) private var infoWidth = Double(SessionInfoLayout.defaultWidth)
-    @State private var dragStartWidth: Double?
-    @State private var infoPopover = false
+    /// 2026-12-08: 会话信息 is a card, closed until asked for in each session.
+    @State private var showsInfo = false
     @State private var confirmEnd = false
     @State private var confirmFullAccess = false
     @State private var modelPickerRequest = 0
@@ -47,14 +57,12 @@ public struct LiveSessionView: View {
     @State private var expandedTurns: Set<String> = []
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    static let infoCollapsedKey = "aeroric.session.infoCollapsed"
     private static let bottomID = "live.bottom"
 
     public init(store: LiveSessionStore, facts: LiveSessionFacts, focusApproval: String? = nil) {
         _store = State(initialValue: store)
         self.facts = facts
         self.focusApproval = focusApproval
-        _infoCollapsed = State(initialValue: UserDefaults.standard.bool(forKey: Self.infoCollapsedKey))
     }
 
     private var historyItems: [TranscriptItem] { store.historyItems }
@@ -164,12 +172,7 @@ public struct LiveSessionView: View {
     }
 
     public var body: some View {
-        GeometryReader { outer in
-            let showsColumn = SessionInfoLayout.showsColumn(
-                collapsed: infoCollapsed, centreWidth: outer.size.width, columnWidth: infoWidth
-            )
-            HStack(spacing: 0) {
-                conversation
+            conversation
                     .overlay(alignment: .top) {
                         VStack(spacing: AeroricSpace.xs) {
                             if let upgrades { AgentUpdateCapsule(book: upgrades, family: store.family) }
@@ -186,26 +189,7 @@ public struct LiveSessionView: View {
                     .onPreferenceChange(TopCapsulesHeightKey.self) { height in
                         if topCapsulesHeight != height { topCapsulesHeight = height }
                     }
-                if showsColumn {
-                    infoResizeHandle
-                    VStack(spacing: 0) {
-                        HStack { Spacer(); moreMenu }
-                            .padding(.horizontal, AeroricSpace.m)
-                            .padding(.top, AeroricSpace.m)
-                        SessionInfoCard(state: store.state, model: store.model, facts: facts,
-                                        collapsed: $infoCollapsed, asColumn: true, taskID: store.taskID)
-                    }
-                    .frame(width: SessionInfoLayout.clampWidth(infoWidth))
-                    .frame(maxHeight: .infinity)
-                    .background(AeroricColor.layer1)
-                }
-            }
-            .overlay(alignment: .topTrailing) {
-                if !showsColumn {
-                    foldedInfo(fits: SessionInfoLayout.showsColumn(
-                        collapsed: false, centreWidth: outer.size.width, columnWidth: infoWidth))
-                }
-            }
+            .overlay(alignment: .topTrailing) { infoCorner }
             .overlay(alignment: .topLeading) {
                 VStack(alignment: .leading, spacing: 0) {
                     copyBadge
@@ -213,8 +197,6 @@ public struct LiveSessionView: View {
                     downgradeBadge
                 }
             }
-        }
-        .onChange(of: infoCollapsed) { _, value in UserDefaults.standard.set(value, forKey: Self.infoCollapsedKey) }
         .task(id: store.taskID) { await store.run() }
         .onChange(of: inbox?.count(for: store.taskID) ?? 0, initial: true) { _, count in
             guard count > 0, let inbox else { return }
@@ -291,49 +273,52 @@ public struct LiveSessionView: View {
         }
     }
 
-    /// Info folded into a button (by the user, or because the window is narrow).
-    /// `fits`: the column has room — folded by the user, a click unfolds it;
-    /// otherwise the click opens the popover (2026-11-05: it used to only
-    /// unfold, which shows nothing in a narrow window).
-    private func foldedInfo(fits: Bool) -> some View {
-        HStack(alignment: .top, spacing: AeroricSpace.s) {
-            Button {
-                if infoCollapsed && fits { infoCollapsed = false } else { infoPopover = true }
-            } label: {
-                Label("会话信息", systemImage: "info.circle").font(.system(size: AeroricType.secondary, weight: .medium))
-            }
-            .buttonStyle(AeroricCapsuleButtonStyle(.ghost, compact: true))
-            .popover(isPresented: $infoPopover, arrowEdge: .bottom) {
-                SessionInfoCard(state: store.state, model: store.model, facts: facts, collapsed: .constant(false),
-                                taskID: store.taskID)
-            }
-            .accessibilityIdentifier("session.info.open")
-            moreMenu
-        }
-        // They float over the conversation: an opaque capsule keeps the text
-        // scrolling under them out of sight (2026-11-05).
-        .padding(.horizontal, AeroricSpace.xs)
-        .background(Capsule(style: .continuous).fill(AeroricColor.canvas)
-            .shadow(color: AeroricColor.shadow, radius: 4, y: 1))
-        .padding(AeroricSpace.m)
+    private var mood: SpriteMood {
+        if !store.pending.isEmpty || store.model?.questions.isEmpty == false { return .asking }
+        if store.turnActive { return .thinking }
+        return facts.lastTurnFailed ? .worried : historyTurns.isEmpty ? .calm : .happy
     }
 
-    /// Drag the column's left edge; 260–340 points, remembered.
-    private var infoResizeHandle: some View {
-        Rectangle()
-            .fill(AeroricColor.separator1)
-            .frame(width: 1)
-            .padding(.horizontal, 3)
-            .contentShape(Rectangle())
-            .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
-            .gesture(DragGesture(minimumDistance: 1)
-                .onChanged { value in
-                    let start = dragStartWidth ?? infoWidth
-                    dragStartWidth = start
-                    infoWidth = Double(SessionInfoLayout.clampWidth(CGFloat(start) - value.translation.width))
+    /// The 会话信息 button and 更多, and the card they open.
+    private var infoCorner: some View {
+        VStack(alignment: .trailing, spacing: 0) {
+            HStack(spacing: AeroricSpace.s) {
+                Button { withAnimation(infoMotion) { showsInfo.toggle() } } label: {
+                    HStack(spacing: AeroricSpace.s) {
+                        Sprite(SpriteKind(agent: facts.agent), mood, size: 20)
+                        Text("会话信息").font(.system(size: AeroricType.secondary, weight: .medium))
+                    }
                 }
-                .onEnded { _ in dragStartWidth = nil })
-            .accessibilityLabel("调整会话信息宽度")
+                .buttonStyle(AeroricCapsuleButtonStyle(.ghost, compact: true))
+                .accessibilityAddTraits(showsInfo ? .isSelected : [])
+                .accessibilityIdentifier("session.info.open")
+                moreMenu
+            }
+            // They float over the conversation: an opaque capsule keeps the text
+            // scrolling under them out of sight (2026-11-05).
+            .padding(.horizontal, AeroricSpace.xs)
+            .background(Capsule(style: .continuous).fill(AeroricColor.canvas)
+                .shadow(color: AeroricColor.shadow, radius: 4, y: 1))
+            if showsInfo {
+                SessionInfoCard(state: store.state, model: store.model, facts: facts, mood: mood, taskID: store.taskID) {
+                    withAnimation(infoMotion) { showsInfo = false }
+                }
+                .padding(.top, AeroricSpace.m)
+                // Clear of the composer.
+                .padding(.bottom, 130)
+                .transition(reduceMotion ? .opacity : .scale(scale: 0.92, anchor: .topTrailing).combined(with: .opacity))
+            }
+        }
+        .padding(AeroricSpace.m)
+        // 目检 1209a: the card covered a new approval's buttons; it steps aside.
+        .onChange(of: store.pending.map(\.id)) { old, new in
+            guard showsInfo, new.contains(where: { !old.contains($0) }) else { return }
+            withAnimation(infoMotion) { showsInfo = false }
+        }
+    }
+
+    private var infoMotion: Animation? {
+        reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.82)
     }
 
     private var conversation: some View {
@@ -358,10 +343,18 @@ public struct LiveSessionView: View {
                         }
                         if historyItems.isEmpty && liveItems.isEmpty && store.pending.isEmpty && openingPrompt == nil
                             && store.historyError == nil {
-                            AeroricEmptyState(systemImage: store.loading ? "hourglass" : "text.bubble",
-                                              title: store.loading ? "正在打开会话…" : "发一条消息开始",
-                                              message: nil)
-                                .padding(.top, 60)
+                            VStack(spacing: AeroricSpace.l) {
+                                if store.loading {
+                                    RibbonLoader(size: 64)
+                                } else {
+                                    Sprite(SpriteKind(agent: facts.agent), .calm, size: 96, lively: true)
+                                }
+                                Text(store.loading ? "正在打开会话…" : "发一条消息开始")
+                                    .font(.system(size: AeroricType.headline, weight: .semibold))
+                                    .foregroundStyle(AeroricColor.textSecondary)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 60)
                         }
                         let turns = historyTurns
                         ForEach(turns) { turn in
@@ -371,6 +364,7 @@ public struct LiveSessionView: View {
                                 expanded: Binding(get: { expandedTurns.contains(turn.id) },
                                                   set: { if $0 { expandedTurns.insert(turn.id) } else { expandedTurns.remove(turn.id) } }),
                                 row: { item in historyRow(item, offset: 0, column: column) },
+                                sprite: SpriteKind(agent: facts.agent),
                                 ledger: ledgerControls(for: turn))
                             .id(turn.id)
                             // R5-2: the turn's reruns, side by side under it.
@@ -398,7 +392,8 @@ public struct LiveSessionView: View {
                             case let .tools(id, tools): LiveToolGroup(id: id, tools: tools)
                             case let .work(id, items):
                                 LiveWorkRow(id: id, items: items,
-                                            active: store.turnActive && row.id == rows.last?.id)
+                                            active: store.turnActive && row.id == rows.last?.id,
+                                            agent: facts.agent)
                             }
                         }
                         ForEach(store.pending, id: \.id) { request in
@@ -412,7 +407,7 @@ public struct LiveSessionView: View {
                             .id("question.\(question.id)")
                         }
                         if store.turnActive {
-                            ProgressView().controlSize(.small).accessibilityIdentifier("session.live.working")
+                            WorkingLine(kind: SpriteKind(agent: facts.agent), items: liveItems)
                         }
                         }
                         Color.clear.frame(height: 1).id(Self.bottomID)
@@ -471,7 +466,16 @@ public struct LiveSessionView: View {
     @ViewBuilder private func historyRow(_ item: TranscriptItem, offset: Int, column: CGFloat) -> some View {
         switch item {
         case let .message(_, role, content):
-            MessageBubble(role: role, content: content, columnWidth: column)
+            if role == "user", let delivery = store.model?.landedDelivery(forHistoryText: TranscriptTurns.text(of: item)) {
+                VStack(alignment: .trailing, spacing: AeroricSpace.xs) {
+                    MessageBubble(role: role, content: content, columnWidth: column)
+                    UserEchoLabel(delivery: delivery, steer: .none, withdraw: { _ in }, edit: { _ in })
+                        .padding(.trailing, AeroricSpace.s)
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            } else {
+                MessageBubble(role: role, content: content, columnWidth: column)
+            }
         case let .tool(call):
             ToolCallLine(call: call, index: offset)
         case let .toolGroup(_, calls):
@@ -704,7 +708,7 @@ public struct LiveSessionView: View {
                         .glassSurface(.floatingCard, in: AeroricRadius.shape(AeroricRadius.l))
                         .accessibilityIdentifier("session.live.resume-blocked")
                 } else {
-                    composer
+                    ComposerScope { composer }
                 }
                 statsBar
             }
@@ -821,11 +825,12 @@ public struct LiveSessionView: View {
         if !mentionSuggestions.isEmpty { mentionList }
         if !references.isEmpty { referenceChips }
         ComposerCard(
-            text: $draft, placeholder: store.turnActive ? "补充说明会发给正在进行的这一轮…" : "继续对话，输入 / 使用命令，@ 引用任务",
+            text: Binding(get: { typing.text }, set: { typing.text = $0 }), placeholder: store.turnActive ? "补充说明会发给正在进行的这一轮…" : "继续对话，输入 / 使用命令，@ 引用任务",
             isEditable: store.state != nil, sendState: sendState, identifierPrefix: "session.live",
             onSend: { send() }, onStop: { Task { await store.interrupt() } },
             onSendAfterTurn: store.turnActive ? { send(afterTurn: true) } : nil,
-            steerNote: store.capabilities.entry("steer").flatMap { $0.state == "degraded" ? $0.note : nil }
+            steerNote: store.capabilities.entry("steer").flatMap { $0.state == "degraded" ? $0.note : nil },
+            builtins: skillBook?.callWords ?? []
         ) {
             HStack(spacing: AeroricSpace.xs) {
                 modelPicker
@@ -1101,4 +1106,18 @@ private struct RememberedCard: View {
         .glassSurface(.floatingCard, in: Capsule(style: .continuous))
         .accessibilityIdentifier("session.live.remembered")
     }
+}
+
+/// 2026-12-09: the live page's draft and picked references.
+@Observable @MainActor
+final class LiveComposerDraft {
+    var text = ""
+    var references: [TaskMention.Option] = []
+}
+
+/// Evaluates `content` as its own view: what it reads (the draft) redraws
+/// it alone, not the page that holds it.
+struct ComposerScope<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    var body: some View { content() }
 }

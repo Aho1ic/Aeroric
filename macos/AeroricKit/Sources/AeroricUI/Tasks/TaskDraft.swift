@@ -59,6 +59,8 @@ public struct TaskDraft: Equatable, Sendable {
     /// The empty-prompt reason. The send button already says it by being
     /// disabled, so the new-session page does not print it (2026-10-27).
     public static let emptyPromptMessage = "提示词不能为空"
+    /// No project picked yet; the page's "选择项目" capsule already says so.
+    public static let noProjectMessage = "请从项目入口明确选择工作目录；不会自动选择首项目。"
 
     /// 草稿校验：prompt 非空、agent 非空且在宿主提供的选项内、model/effort
     /// 若给值也须在选项内。错误按字段返回（逐字段提示，不合并）。

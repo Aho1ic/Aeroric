@@ -368,14 +368,10 @@ public struct WikiPage: View {
             Text("第一行 # 是标题，## 是小节。改过的标题和小节以后重新编译也不会被覆盖，来源有更新时会开 issue。")
                 .font(.system(size: AeroricType.caption))
                 .foregroundStyle(AeroricColor.textTertiary)
-            TextEditor(text: $draft)
-                .font(AeroricType.mono(AeroricType.code))
-                .scrollIndicators(.never)
-                .scrollContentBackground(.hidden)
+            SteadyTextEditor(text: $draft, fontSize: AeroricType.code, monospaced: true, identifier: "wiki.editor")
                 .padding(AeroricSpace.m)
                 .frame(height: 420)
                 .background(AeroricRadius.shape(AeroricRadius.m).fill(AeroricColor.layer1))
-                .accessibilityIdentifier("wiki.editor")
             HStack {
                 Spacer()
                 Button("取消") { editing = false }

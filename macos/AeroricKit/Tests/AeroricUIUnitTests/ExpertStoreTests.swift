@@ -37,6 +37,19 @@ final class ExpertStoreTests: XCTestCase {
         XCTAssertEqual(choice.map(ExpertText.models), [nil])
     }
 
+    /// Review 1209b V4 b: two configurations named "Magpie" read alike.
+    func testTheMenuSaysWhoseConfigurationItIs() {
+        let list = [
+            LiveExpertChoice(configurationId: "via-codex-m", title: "Magpie", agent: "codex"),
+            LiveExpertChoice(configurationId: "codex", title: "Codex", agent: "codex"),
+            LiveExpertChoice(configurationId: "via-claude-m", title: "Magpie", agent: "claude"),
+        ]
+        XCTAssertEqual(ExpertText.groups(list).map(\.agent), ["codex", "claude"])
+        XCTAssertEqual(ExpertText.groups(list)[0].choices.map(\.configurationId), ["via-codex-m", "codex"])
+        XCTAssertEqual(ExpertText.title(list[2], among: list), "Magpie · Claude Code")
+        XCTAssertEqual(ExpertText.title(list[1], among: list), "Codex")
+    }
+
     func testSettingAModelMakesItTheExpertAndClearingTakesItAway() async {
         let host = Host()
         let choices = self.choices

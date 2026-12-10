@@ -408,6 +408,14 @@ public struct CentralResourcePreview: View {
                 set: { book.setDraft($0, for: target) })
     }
     public var body: some View {
+        if target.kind == .web, let url = URL(string: target.path) {
+            InAppWebPage(url: url)
+        } else {
+            fileBody
+        }
+    }
+
+    private var fileBody: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
@@ -464,11 +472,8 @@ public struct CentralResourcePreview: View {
                             .font(AeroricType.mono(AeroricType.caption)).padding(12)
                     }
                     if editable {
-                        TextEditor(text: draft)
-                            .font(AeroricType.mono(AeroricType.code))
-                            .scrollContentBackground(.hidden)
+                        SteadyTextEditor(text: draft, fontSize: AeroricType.code, monospaced: true, identifier: "preview.editor")
                             .padding(8)
-                            .accessibilityIdentifier("preview.editor")
                     } else {
                         sourceLines
                     }

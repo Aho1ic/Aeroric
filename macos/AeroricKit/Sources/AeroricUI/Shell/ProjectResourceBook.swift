@@ -5,8 +5,11 @@ import Observation
 public enum ResourceListSection: String, Hashable, Sendable { case files, git }
 public enum ResourcePreviewKind: String, Hashable, Sendable, Codable {
     case file, stagedDiff, unstagedDiff, untracked
+    /// 2026-12-10: a web page opened from a session; `path` is its address.
+    case web
     public var label: String {
         switch self {
+        case .web: "网页"
         case .file: "只读文件"
         case .stagedDiff: "已暂存 diff"
         case .unstagedDiff: "未暂存 diff"
@@ -496,6 +499,15 @@ public final class ProjectResourceBook {
     public func loadPreview(_ target: ResourcePreviewTarget, projectPath: String,
                             reader: (any ProjectResourceReading)?) async {
         guard !Task.isCancelled, scene(target.projectID).target == target else { return }
+        // A page loads in its own web view; nothing to read here.
+        if target.kind == .web {
+            edit(target.projectID) {
+                $0.previewRequest = nil
+                $0.previewText = nil; $0.previewLines = []; $0.previewMedia = nil
+                $0.previewState = .loaded
+            }
+            return
+        }
         if isDeleted(target) {
             // Nothing on disk to read: the draft is the content (B4-21).
             edit(target.projectID) { value in

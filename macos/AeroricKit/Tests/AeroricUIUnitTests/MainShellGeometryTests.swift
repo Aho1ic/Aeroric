@@ -70,18 +70,16 @@ final class MainShellGeometryTests: XCTestCase {
     /// F: the widths the user checks on a 13" Air and a 27" display
     /// (window width minus the 6pt sidebar handle).
     func testCheckedWindowWidths() {
-        for (window, centre, infoColumn): (CGFloat, CGFloat, Bool) in [
-            (1280, 694, false),
-            (1470, 884, false),
-            (1728, 1142, true),
-            (2560, 1974, true),
+        for (window, centre): (CGFloat, CGFloat) in [
+            (1280, 694),
+            (1470, 884),
+            (1728, 1142),
+            (2560, 1974),
         ] {
             let budget = NativePanelGeometry.mainShellBudget(
                 totalWidth: window - shell.handleWidth, preferredSidebarWidth: 260)
             XCTAssertEqual(budget.inspectorWidth, 320, "window \(window)")
             XCTAssertEqual(budget.workspaceWidth, centre, "window \(window)")
-            XCTAssertEqual(SessionInfoLayout.showsColumn(collapsed: false, centreWidth: centre), infoColumn,
-                           "window \(window): the info column yields before the conversation drops under 600")
         }
     }
 

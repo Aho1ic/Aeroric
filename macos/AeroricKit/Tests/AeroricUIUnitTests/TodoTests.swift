@@ -10,7 +10,15 @@ private final class FakeTodoService: TodoService {
     /// B2-7: how long a save takes (nanoseconds).
     var pause: UInt64 = 0
 
-    func list() async throws -> [LiveTodo] { todos }
+    /// 2026-12-10: a read that fails, and whether that is "not there yet".
+    var listError: Error?
+    var notReady = false
+
+    func list() async throws -> [LiveTodo] {
+        if let listError { throw listError }
+        return todos
+    }
+    func isNotReady(_ error: Error) -> Bool { notReady }
     func save(_ todo: LiveTodo) async throws -> LiveTodo {
         if pause > 0 { try await Task.sleep(nanoseconds: pause) }
         if let refuse { throw NSError(domain: "x", code: 1, userInfo: [NSLocalizedDescriptionKey: refuse]) }
@@ -290,4 +298,27 @@ final class TodoSecondBatchTests: XCTestCase {
         XCTAssertEqual(service.calls.filter { $0 == "save 加测试" }.count, 2)
     }
 
+    /// 2026-12-10: the 任务 page reads at launch, before the host is up —
+    /// no "读取待办失败"; a real failure shows and the next good read clears it.
+    func testAReadBeforeTheHostIsUpShowsNothingAndAGoodReadClearsAFailure() async {
+        let service = FakeTodoService()
+        service.todos = [LiveTodo(id: "a", projectId: "p", title: "x")]
+        let store = TodoStore(service: service)
+        service.listError = NSError(domain: "x", code: 0)
+        service.notReady = true
+        await store.reload()
+        XCTAssertNil(store.errorText)
+        XCTAssertFalse(store.loaded)
+        service.notReady = false
+        await store.reload()
+        XCTAssertNotNil(store.errorText)
+        service.listError = nil
+        await store.reload()
+        XCTAssertNil(store.errorText, "the failed read is gone once a read works")
+        XCTAssertTrue(store.loaded)
+        XCTAssertEqual(store.todos.map(\.id), ["a"])
+        store.errorText = "保存失败：x"
+        await store.reload()
+        XCTAssertEqual(store.errorText, "保存失败：x", "a read does not take away another failure")
+    }
 }

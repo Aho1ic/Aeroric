@@ -57,6 +57,7 @@ final class ApprovedSessionDraftTests: XCTestCase {
         XCTAssertEqual(next.capabilities.enabledNames, ["团队协作", "任务工具进化"])
         XCTAssertEqual(next.task.permissionMode, "fixture-permission")
         XCTAssertNotEqual(next.submissionID, sent.submissionID)
+        // 2026-12-09: b takes a's latest harness and model, never its recipe or switches.
         XCTAssertNil(book[.project("b")]?.recipeID)
         XCTAssertEqual(book[.project("b")]?.capabilities.enabledNames, [])
     }
@@ -117,9 +118,11 @@ final class ApprovedSessionDraftTests: XCTestCase {
         draft.capabilities.evolution = true
         draft.task.attachmentPaths = ["/fixture/a"]
         let reasons = draft.blockingReasons(scope: .project("a"), configurations: [], projectExists: true)
-        for name in ["团队协作", "独立审查", "任务工具进化", "附件"] {
+        for name in ["团队协作", "任务工具进化", "附件"] {
             XCTAssertTrue(reasons.contains { $0.contains(name) })
         }
+        // 目检 1204a: the review loop is wired, so it blocks nothing.
+        XCTAssertFalse(reasons.contains { $0.contains("审查") })
     }
 
     func testProfileVersionAndUnsupportedModelNeverSilentlyFallback() {

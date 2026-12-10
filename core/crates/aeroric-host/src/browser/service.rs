@@ -928,6 +928,37 @@ impl Browsers {
         self.wait_op(&id, self.slice()).await
     }
 
+    /// `browser_wait {for: "operation"}` 等哪个操作：给的 id 是这个任务的就等它；
+    /// 没给或给错（目检 1209b：Agent 拿了工具调用自己的 operationId）时，等这个
+    /// 任务唯一一个还在等用户批准的操作。
+    fn op_to_wait(&self, task_id: &str, given: Option<&str>) -> Result<String, String> {
+        let ops = self.ops.lock();
+        if let Some(id) = given.filter(|id| ops.get(*id).is_some_and(|o| o.task_id == task_id)) {
+            return Ok(id.to_string());
+        }
+        let pending: Vec<&String> = ops
+            .values()
+            .filter(|o| o.task_id == task_id && o.result().is_none())
+            .map(|o| &o.id)
+            .collect();
+        match pending.as_slice() {
+            [only] => Ok((*only).clone()),
+            [] => Err(match given {
+                Some(_) => "没有这个操作，也没有在等用户批准的操作（可能已经结束了）".into(),
+                None => "现在没有在等用户批准的操作".into(),
+            }),
+            several => Err(format!(
+                "有 {} 个操作在等用户批准，请给出 operationId：{}",
+                several.len(),
+                several
+                    .iter()
+                    .map(|s| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join("、")
+            )),
+        }
+    }
+
     /// 等一个操作结束，最多 `limit_ms`；没结束就返回 `awaiting_user`。
     pub async fn wait_op(&self, id: &str, limit_ms: u64) -> Value {
         let Some(op) = self.ops.lock().get(id).cloned() else {
@@ -942,7 +973,9 @@ impl Browsers {
             if tokio::time::timeout_at(deadline, finished).await.is_err() {
                 return match op.result() {
                     Some(result) => result,
-                    None => awaiting(id, "在等用户批准；请调用 browser_wait {for: \"operation\", operationId} 继续等，不要重复发起"),
+                    None => awaiting(id, &format!(
+                        "在等用户批准；请调用 browser_wait {{for: \"operation\", operationId: \"{id}\"}} 继续等，不要重复发起"
+                    )),
                 };
             }
         }
@@ -958,9 +991,9 @@ impl Browsers {
     ) -> Value {
         let limit = Duration::from_millis(timeout_ms.clamp(100, 30_000));
         match what {
-            "operation" => match value {
-                Some(id) => self.wait_op(id, self.slice()).await,
-                None => refused("要给出 operationId"),
+            "operation" => match self.op_to_wait(task_id, value) {
+                Ok(id) => self.wait_op(&id, self.slice()).await,
+                Err(why) => refused(why),
             },
             "load" | "text" => {
                 let ws = self.ws(task_id, project_id);

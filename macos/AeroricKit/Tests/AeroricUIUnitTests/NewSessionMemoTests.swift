@@ -113,6 +113,114 @@ final class NewSessionMemoTests: XCTestCase {
         XCTAssertEqual(sent[.project("p1")]?.task.prompt, "")
     }
 
+    /// 2026-12-09 (user): what was picked by hand on a new-session page is
+    /// never replaced by a project's memory or the defaults: another
+    /// project, a new one, a page opened before, and after a restart.
+    func testTheLatestChoiceByHandWinsEverywhere() throws {
+        var book = NewSessionDraftBook()
+        book.edit(.project("old")) {
+            $0.switchHarness("codex", configurations: [self.entry("codex", "codex")])
+            $0.task.model = "gpt-6.2-sol"
+            $0.recipeID = "old-recipe"
+        }
+        book.edit(.project("p1")) {
+            $0.switchHarness("claude", configurations: [self.entry("claude", "claude")])
+            $0.task.model = "glm-5"
+            $0.task.effort = "high"
+        }
+        book.open(.project("new"))
+        XCTAssertEqual(book[.project("new")]?.selectedHarness, "claude")
+        XCTAssertEqual(book[.project("new")]?.task.model, "glm-5")
+        XCTAssertEqual(book[.project("new")]?.task.effort, "high")
+        book.open(.global)
+        XCTAssertEqual(book[.global]?.selectedHarness, "claude", "the page without a project too")
+        book.open(.project("old"))
+        XCTAssertEqual(book[.project("old")]?.selectedHarness, "claude", "a page opened before takes it too")
+        XCTAssertEqual(book[.project("old")]?.recipeID, "old-recipe", "a recipe stays with its project")
+        book.edit(.project("new")) { $0.task.prompt = "hi" }
+        book.edit(.project("new")) { $0.task.model = "gpt-6" }
+        book.open(.project("p1"))
+        XCTAssertEqual(book[.project("p1")]?.task.model, "gpt-6", "the newest pick, wherever it was made")
+
+        let memos = try JSONDecoder().decode(NewSessionMemos.self, from: JSONEncoder().encode(book.memos))
+        var next = NewSessionDraftBook()
+        next.open(.project("later"))
+        next.restore(memos)
+        XCTAssertEqual(next[.project("later")]?.selectedHarness, "claude", "and after a restart")
+        XCTAssertEqual(next[.project("later")]?.task.model, "gpt-6")
+        XCTAssertEqual(next[.project("new")]?.task.prompt, "hi", "a saved page keeps its words")
+    }
+
+    /// Review 1209b V2 c: the host's version of an entry names the project, so
+    /// going back to a project must not bring another project's version.
+    func testEachProjectKeepsItsOwnVersionOfTheSameChoice() {
+        var book = NewSessionDraftBook()
+        book.edit(.project("p1")) {
+            $0.switchHarness("claude", configurations: [self.entry("magpie", "claude", version: "p1v")])
+            $0.task.model = "glm-5"
+        }
+        book.open(.project("p2"))
+        XCTAssertEqual(book[.project("p2")]?.configurationID, "magpie")
+        // The page brings it to p2's version; that is not a new choice.
+        book.edit(.project("p2")) { $0.refresh(from: [self.entry("magpie", "claude", version: "p2v")]) }
+        XCTAssertEqual(book[.project("p2")]?.configurationVersion, "p2v")
+        book.open(.project("p1"))
+        XCTAssertEqual(book[.project("p1")]?.configurationVersion, "p1v", "p1 keeps its own version")
+        XCTAssertEqual(book[.project("p1")]?.task.model, "glm-5")
+
+        book.edit(.project("p2")) { $0.task.model = "gpt-6" }
+        book.open(.project("p1"))
+        XCTAssertEqual(book[.project("p1")]?.task.model, "gpt-6", "a real change still carries over")
+        XCTAssertEqual(book[.project("p1")]?.configurationVersion, "p1v")
+    }
+
+    /// Review 1209c: after a send, the page left on screen fills the
+    /// placeholder with the defaults; that must not become the latest choice.
+    func testThePageLeftAfterASendDoesNotChooseForYou() throws {
+        var book = NewSessionDraftBook()
+        book.edit(.project("p1")) {
+            $0.switchHarness("claude", configurations: [self.entry("magpie", "claude")])
+            $0.task.model = "glm-5"
+            $0.task.prompt = "go"
+        }
+        let sent = try XCTUnwrap(book.begin(.project("p1")))
+        XCTAssertTrue(book.acknowledge(.project("p1"), submissionID: sent.submissionID))
+        var stray = NewSessionDraft.placeholder
+        stray.switchHarness("codex", configurations: [entry("codex", "codex")])
+        book.edit(.project("p1")) { $0 = stray }
+        XCTAssertEqual(book[.project("p1")]?.selectedHarness, "claude", "the next page keeps the choice")
+        book.open(.project("p2"))
+        XCTAssertEqual(book[.project("p2")]?.selectedHarness, "claude")
+        XCTAssertEqual(book[.project("p2")]?.task.model, "glm-5")
+    }
+
+    /// Review 1210a: the page without a project, opened before, wrote back
+    /// what it still held (only its version moved) right after it was given
+    /// the latest choice, and its old Harness became the latest everywhere.
+    func testAPageWritingBackWhatItHeldKeepsTheLatestChoice() throws {
+        var book = NewSessionDraftBook()
+        book.edit(.global) { $0.switchHarness("omp", configurations: [self.entry("magpie-omp", "omp")]) }
+        let held = try XCTUnwrap(book[.global])
+        book.edit(.project("p1")) {
+            $0.switchHarness("codex", configurations: [self.entry("magpie-codex", "codex")])
+            $0.task.effort = "high"
+        }
+        var stale = held
+        stale.configurationVersion = "2"
+        book.edit(.global) { $0 = stale }
+        XCTAssertEqual(book[.global]?.selectedHarness, "codex")
+        book.open(.project("p2"))
+        XCTAssertEqual(book[.project("p2")]?.selectedHarness, "codex", "the latest stays the one chosen by hand")
+        XCTAssertEqual(book[.project("p2")]?.task.effort, "high")
+
+        // A real choice made on such a page still counts.
+        var chosen = try XCTUnwrap(book[.project("p1")])
+        book.edit(.project("p2")) { $0.switchHarness("claude", configurations: [self.entry("magpie-claude", "claude")]) }
+        chosen.switchHarness("omp", configurations: [entry("magpie-omp", "omp")])
+        book.edit(.project("p1")) { $0 = chosen }
+        XCTAssertEqual(book[.project("p1")]?.selectedHarness, "omp")
+    }
+
     func testANewerVersionOfTheChosenEntryIsTakenQuietly() {
         var draft = NewSessionDraft()
         draft.switchHarness("codex", configurations: [entry("agent-config:x", "codex")])

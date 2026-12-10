@@ -348,15 +348,10 @@ fn branch_return(live: &Live, request: &Request) -> Frame {
     let title = context_title(&record);
     let title = title.trim_end_matches("（侧支）").to_string();
     // R2-3a: the parent's files now, which the branch's conclusion rests on.
-    let basis =
-        live.record(&parent).and_then(|(parent_record, project)| {
-            match working_directory(&parent_record, &project)? {
-                aeroric_core::tasks::executor::WorkingDirectory::Local { path } => {
-                    staleness::snapshot(std::path::Path::new(&path), &p.task_id)
-                }
-                _ => None,
-            }
-        });
+    let basis = live
+        .record(&parent)
+        .and_then(|(project, parent_record)| local_directory(&project, &parent_record))
+        .and_then(|cwd| staleness::snapshot(&cwd, &p.task_id));
     let result = cp_wire::BranchResult {
         task_id: p.task_id.clone(),
         title,
@@ -951,8 +946,16 @@ fn task_directory(live: &Live, task_id: &str) -> Option<std::path::PathBuf> {
     if let Some(cwd) = live.executor.task_cwd(task_id) {
         return Some(cwd);
     }
-    let (record, project) = live.record(task_id)?;
-    match working_directory(&record, &project)? {
+    let (project, record) = live.record(task_id)?;
+    local_directory(&project, &record)
+}
+
+/// 目检 1204a: where a task works on this Mac, from its project and its own
+/// record — in that order, the order `Live::record` gives them. The two call
+/// sites had them the wrong way round, so a manual 通过 pinned no tree and
+/// went stale at once, and a side branch brought back no basis.
+fn local_directory(project: &Record, record: &Record) -> Option<std::path::PathBuf> {
+    match working_directory(record, project)? {
         aeroric_core::tasks::executor::WorkingDirectory::Local { path } => Some(path.into()),
         _ => None,
     }
@@ -1743,6 +1746,15 @@ fn configure(live: &Live, request: &Request) -> Frame {
         // No open session: the record carries it into the next resume.
         None => ok(request, json!({})),
     }
+}
+
+/// 2026-12-08: browser and desktop tools are on by default, so a session that
+/// may only look (a reviewer, a discussion member, plan mode) gets none.
+fn looks_only(live: &Live, task_id: &str) -> bool {
+    live.record(task_id).is_some_and(|(_, record)| {
+        read_only_role(&record)
+            || record.get("permissionMode").and_then(Value::as_str) == Some("plan")
+    })
 }
 
 /// B1-1: a discussion member, a reviewer, or a delegate started read-only.
@@ -2616,6 +2628,28 @@ mod read_only_role_tests {
 
     fn record(fields: Value) -> Record {
         Record(fields.as_object().unwrap().clone())
+    }
+
+    /// 目检 1204a: a task's folder comes from its project and, when it has
+    /// one, its own worktree; a remote project has none on this Mac.
+    #[test]
+    fn a_task_works_in_its_worktree_or_its_projects_folder() {
+        let project = record(json!({"id": "p1", "path": "/repo"}));
+        let plain = record(json!({"id": "t1"}));
+        let isolated = record(json!({"id": "t2", "worktreePath": "/repo-wt/t2"}));
+        assert_eq!(
+            local_directory(&project, &plain),
+            Some(std::path::PathBuf::from("/repo"))
+        );
+        assert_eq!(
+            local_directory(&project, &isolated),
+            Some(std::path::PathBuf::from("/repo-wt/t2"))
+        );
+        let remote = record(json!({
+            "id": "p2", "path": "ssh:c1:/srv/app",
+            "location": {"kind": "ssh", "connectionId": "c1", "remotePath": "/srv/app"}
+        }));
+        assert_eq!(local_directory(&remote, &plain), None);
     }
 
     /// B1-1: discussion members and reviewers are read-only whatever their

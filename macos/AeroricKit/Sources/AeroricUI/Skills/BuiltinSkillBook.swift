@@ -105,6 +105,17 @@ public final class BuiltinSkillBook {
                                shadowed: item.shadowedBy.contains(harness))
     }
 
+    /// 2026-12-09: every way a built-in skill is called in a message, for the
+    /// composer to colour them alike (the known skills, and the recipes'
+    /// skills before the list is read).
+    public var callWords: Set<String> {
+        Self.callWords(Set(items.map(\.id)).union(ScenarioCatalog.recipes.compactMap(\.skill)))
+    }
+
+    nonisolated public static func callWords(_ skills: Set<String>) -> Set<String> {
+        Set(skills.flatMap { ["$\($0)", "/\($0)", "/aeroric:\($0)"] })
+    }
+
     /// Codex mentions a skill with `$`; a direct Claude Code session has the
     /// skills in the `aeroric` plugin; elsewhere a skill is `/name`.
     nonisolated public static func invocation(skill: String, harness: String, direct: Bool, shadowed: Bool) -> String {

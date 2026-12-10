@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Overhaul M1 navigation column: glass sidebar with codeg-style navigation
@@ -486,6 +487,14 @@ public struct ProjectSidebar: View {
             renameText = project.title
             renamingProject = project
         }
+        // 2026-12-10 (user): the folder's full path on the clipboard.
+        if let path = project.path.map(Self.absolutePath), !path.isEmpty {
+            Button("复制绝对路径", systemImage: "doc.on.doc") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(path, forType: .string)
+            }
+            .help(path)
+        }
         tagMenu(project, isProject: true, projectID: project.id)
         if linkedBook != nil, !project.id.isEmpty {
             let count = linkedBook?.folders(of: project.id).count ?? 0
@@ -542,6 +551,15 @@ public struct ProjectSidebar: View {
         }
         Divider()
         Button("从 Aeroric 移除工作区…", systemImage: "trash", role: .destructive) { removingProject = project }
+    }
+
+    /// A project's path as a path: a remote one (`ssh://<connection>/home`)
+    /// gives its folder on that machine.
+    static func absolutePath(_ path: String) -> String {
+        guard path.hasPrefix("ssh://") else { return path }
+        let rest = path.dropFirst("ssh://".count)
+        guard let slash = rest.firstIndex(of: "/") else { return "/" }
+        return String(rest[slash...])
     }
 
     /// A session row with its ⋯ menu beside the status dot (shown on hover).
@@ -622,7 +640,7 @@ public struct ProjectSidebar: View {
             .buttonStyle(AeroricCapsuleButtonStyle(.ghost, compact: true))
             .help("设置（⌘,）")
             .accessibilityIdentifier("sidebar.settings")
-            if let budgetBook { PauseAllButton(book: budgetBook) }
+            if let budgetBook { ResumeAllButton(book: budgetBook) }
             Spacer(minLength: AeroricSpace.xs)
             if let phase {
                 ConnectionIndicator(phase: phase, text: phaseText)
@@ -945,7 +963,9 @@ private struct SessionRow: View {
                     .font(.system(size: AeroricType.caption).monospacedDigit())
                     .foregroundStyle(AeroricColor.textTertiary)
             }
-            SessionStatusDot(status: item.status)
+            // 2026-12-10 (user): a finished session shows no green check
+            // in the sidebar; only what still moves or needs you is marked.
+            SessionStatusDot(status: item.status, marksDone: false)
         }
         .help("\(item.title) · \(SessionStatusDot.label(item.status))")
     }
@@ -1134,7 +1154,13 @@ struct SessionManagerSheet: View {
 /// `StatusDot`; the label is the accessibility value and tooltip.
 public struct SessionStatusDot: View {
     let status: String?
-    public init(status: String?) { self.status = status }
+    /// The small check for `done`; off in the sidebar, which leaves the
+    /// slot empty (the tooltip and VoiceOver still say 已完成).
+    let marksDone: Bool
+    public init(status: String?, marksDone: Bool = true) {
+        self.status = status
+        self.marksDone = marksDone
+    }
 
     /// 2026-10-28: one quiet glyph per state instead of the same flat dot —
     /// a spinning ring while it runs, a soft halo when it needs you or failed,
@@ -1148,6 +1174,8 @@ public struct SessionStatusDot: View {
                 halo(AeroricColor.warning)
             case "failed":
                 halo(AeroricColor.danger)
+            case "done" where !marksDone:
+                Color.clear
             case "done":
                 Image(systemName: "checkmark")
                     .font(.system(size: 8, weight: .bold))

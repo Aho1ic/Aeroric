@@ -6,13 +6,13 @@ import AeroricProtocol
 final class NativeSubmissionClientTests: XCTestCase {
     private var request: NativeTaskSubmission { submission() }
 
-    private func submission(clarify: Bool = false) -> NativeTaskSubmission {
+    private func submission(clarify: Bool = false, review: Bool = false) -> NativeTaskSubmission {
         NativeTaskSubmission(
             submissionId: "fixture-submission", projectId: "fixture-project",
             configurationId: "custom-fixture", configurationVersion: "fixture-v1",
             agent: "custom-fixture", prompt: "目标：保留\n原文 / \\\"",
             permissionMode: "ask", permissionAgent: "custom-fixture", selectedModel: "fixture/model",
-            clarify: clarify
+            review: review, clarify: clarify
         )
     }
 
@@ -27,7 +27,7 @@ final class NativeSubmissionClientTests: XCTestCase {
             "reasons": .array([]), "options": .array([
                 ("configuration", true), ("model", true), ("effort", false), ("permission", true),
                 ("attachments", false), ("worktree", false), ("recipe", false),
-                ("team", false), ("review", false), ("evolution", false),
+                ("team", false), ("review", request.review), ("evolution", false),
                 ("clarify", request.clarify),
             ].map { .object(["option": .string($0.0), "applied": .bool($0.1)]) }),
         ], uniquingKeysWith: { _, new in new }))
@@ -87,6 +87,19 @@ final class NativeSubmissionClientTests: XCTestCase {
             flipped["options"] = .array(options)
             XCTAssertThrowsError(try WorkspaceClient.decodeSubmissionReceipt(.object(flipped), request: request))
         }
+    }
+
+    /// 目检 1204a: a review loop asked for is reported applied, and a receipt
+    /// that dropped it is not accepted.
+    func testAcceptedReceiptCarriesTheReviewLoop() throws {
+        let request = submission(review: true)
+        XCTAssertEqual(try WorkspaceClient.decodeSubmissionReceipt(accepted(request), request: request).state,
+                       "accepted")
+        var dropped = accepted(request).fields
+        var options = try XCTUnwrap(dropped["options"]?.arrayValue)
+        options[8] = .object(["option": .string("review"), "applied": .bool(false)])
+        dropped["options"] = .array(options)
+        XCTAssertThrowsError(try WorkspaceClient.decodeSubmissionReceipt(.object(dropped), request: request))
     }
 
     func testMissingReceiptRemainsUnknownAndWrongLookupNeverClearsInput() throws {

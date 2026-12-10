@@ -120,6 +120,10 @@ struct HostLiveSessionActions: LiveSessionActions {
         try await client().acceptClarification(taskId: taskID, acceptance: acceptance, constraints: constraints)
     }
 
+    func reviewCard(taskID: String) async throws -> LiveReviewCard? {
+        try await client().review(taskId: taskID).card
+    }
+
     func reviewPaused(taskID: String) async throws -> Bool {
         try await client().review(taskId: taskID).settings?.paused ?? false
     }
@@ -345,7 +349,9 @@ extension AppServices {
         var facts = LiveSessionFacts(
             agent: task.agent, configurationTitle: pinned?.title ?? configurations.first?.title,
             presetTitle: pinned?.title,
-            workingDirectory: task.worktreePath ?? projectPath, branch: task.worktreeBranch,
+            workingDirectory: task.worktreePath ?? projectPath,
+            // A session in the project folder works on the folder's branch.
+            branch: task.worktreeBranch ?? (task.worktreePath == nil ? branchLists[task.projectID]?.current : nil),
             startedAt: task.createdAtMs.map { Date(timeIntervalSince1970: Double($0) / 1000) },
             additions: task.additions, deletions: task.deletions, models: models, efforts: efforts,
             downgradeBadge: downgrades[task.id].map(AgentConfigText.downgradeBadge),
@@ -474,14 +480,10 @@ extension AppServices {
             if rows != dreamNeeds { dreamNeeds = rows }
             dreamCount = rows.reduce(0) { $0 + $1.count }
         }
-        // 2026-11-15: todos waiting for acceptance, and (第二批) Agent
-        // proposals, one row in 需要我处理.
+        // 2026-11-15 → 2026-12-10: todos, for the 任务 badge (要你处理).
         if let reply = try? await client.memoryCall("todo.list", [:]) {
             let todos = (reply["todos"]?.arrayValue ?? []).compactMap(LiveTodo.decode)
-            let review = todos.filter { $0.state == "assigned" && $0.progress == "review" }.count
-            let proposals = todos.filter(\.isProposed).count
-            if review != todoReview { todoReview = review }
-            if proposals != todoProposals { todoProposals = proposals }
+            if todos != todoList { todoList = todos }
         }
         // B5-1: memory proposals, under the session that proposed them;
         // B5-3b skill proposals, under the session their experience came
@@ -909,6 +911,11 @@ struct HostTodoService: TodoService {
         let reply = try await call("todo.check", ["id": .string(id)])
         guard let todo = reply["todo"].flatMap(LiveTodo.decode) else { throw Incomplete() }
         return todo
+    }
+
+    func isNotReady(_ error: Error) -> Bool {
+        if case .notConnected? = error as? AppServices.ProjectError { return true }
+        return false
     }
 
     private struct Incomplete: LocalizedError {
