@@ -99,6 +99,17 @@ public struct LiveDelegationCard: Equatable, Sendable {
     /// Still something to do on its card: running, unsent, needing the user,
     /// or a criterion left for the user to settle.
     public var wantsUser: Bool { isOpen || canSend || needsUser || awaitsAcceptance }
+
+    /// 目检 1211c: the cards a reopened page shows for `task`, oldest first:
+    /// those that still want the user, and the newest one even when it is
+    /// done. Without the newest, a delegation that succeeded and was sent
+    /// vanished while an older failed one stayed, so the task read as failed.
+    public static func shownOnOpen(_ cards: [LiveDelegationCard], task: String) -> [LiveDelegationCard] {
+        let own = cards.filter { $0.parentTaskId == task }
+        let newest = own.max { $0.createdMs < $1.createdMs }?.delegationId
+        return own.filter { $0.wantsUser || $0.delegationId == newest }
+            .sorted { $0.createdMs < $1.createdMs }
+    }
     /// B3: a stale pass is not counted.
     public var passedCount: Int { acceptance.filter { $0.state == "passed" && !$0.stale }.count }
 }

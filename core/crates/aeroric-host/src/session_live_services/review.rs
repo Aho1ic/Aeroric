@@ -134,6 +134,15 @@ fn config_label(
     Ok(picked.label.unwrap_or_else(|| config_id.to_string()))
 }
 
+/// 目检 1211b: "Magpie · gpt-6.2-sol" → "Magpie · Codex · gpt-6.2-sol"; two
+/// configurations may share a name, so the card names the Harness too.
+fn with_harness(label: &str, harness: &str) -> String {
+    match label.split_once(" · ") {
+        Some((name, rest)) => format!("{name} · {harness} · {rest}"),
+        None => format!("{label} · {harness}"),
+    }
+}
+
 fn settings_of(record: &Record) -> Option<ReviewSettings> {
     if record.get(REVIEW_OF_FIELD).is_some() || record.get(BRANCH_OF_FIELD).is_some() {
         return None;
@@ -209,12 +218,15 @@ impl HostReviews {
                 // one — it exists, nothing blocks it, it is this Agent's and
                 // offers the model — and names the reviewer.
                 if let Some(id) = agent_config_id {
-                    label = config_label(
-                        &project_catalog(live, project)?,
-                        agent,
-                        id,
-                        model.as_deref(),
-                    )?;
+                    label = with_harness(
+                        &config_label(
+                            &project_catalog(live, project)?,
+                            agent,
+                            id,
+                            model.as_deref(),
+                        )?,
+                        pick.label,
+                    );
                 } else if let Some(model) = model {
                     label = format!("{label} · {model}");
                 }
@@ -343,6 +355,17 @@ impl ReviewHost for HostReviews {
             label,
             same_family,
         })
+    }
+
+    /// 目检 1211c: the chosen reviewer's label as it reads now (a reused
+    /// reviewer kept the one its first loop had).
+    fn reviewer_label(&self, parent: &str) -> Option<String> {
+        let live = self.live.upgrade()?;
+        let (project, record) = live.record(parent)?;
+        let settings = settings_of(&record)?;
+        self.pick(&live, &project, &record, &settings.reviewer)
+            .ok()
+            .map(|pick| pick.label)
     }
 
     /// R1-2: comments and review requests go through the delivery queue.
@@ -698,6 +721,18 @@ mod tests {
         let offered = config_reviewers(&catalog(), &codex_only, ProtocolFamily::Claude);
         assert_eq!(offered.len(), 1);
         assert_eq!(offered[0]["agentConfigId"], "sol");
+    }
+
+    #[test]
+    fn the_reviewer_label_names_the_harness() {
+        assert_eq!(
+            with_harness("Magpie · gpt-6.2-sol", "Codex"),
+            "Magpie · Codex · gpt-6.2-sol"
+        );
+        assert_eq!(
+            with_harness("Magpie", "Claude Code"),
+            "Magpie · Claude Code"
+        );
     }
 
     #[test]

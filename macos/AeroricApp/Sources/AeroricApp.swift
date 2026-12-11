@@ -326,7 +326,7 @@ struct AeroricNativeApp: App {
         WorkspaceRootView(
             state: services,
             onCommand: WorkspaceActions.route(services),
-            initialSelection: SessionNavigation.allTasks,
+            initialSelection: SessionNavigation.globalDraft,
             // P5-03 接线：宿主 ready 后详情列切任务工作区（列表/详情/
             // 草稿/终端挂载）。侧栏选择由 shell 持有，这里按它决定渲染
             // 哪个工作面——shell 不知道行 id 的含义（INV-02 不变）。

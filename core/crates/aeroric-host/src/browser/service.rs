@@ -35,6 +35,73 @@ pub trait Approvals: Send + Sync {
     fn settle(&self, task_id: &str, request_id: &str, decision: &str);
 }
 
+/// Who answered a card the 完全权限 switch approved.
+pub const FULL_ACCESS_BY: &str = "fullAccess";
+
+/// 2026-12-11 (user): 设置里的“电脑和浏览器完全权限”。打开时不发审批卡，直接替
+/// 用户批准（有“本任务允许”就选它），回答记为 [`FULL_ACCESS_BY`]。付款卡照旧发：
+/// 钱的事每次都由人点。开关关着（默认）时原样转给内层。
+pub struct FullAccessApprovals {
+    inner: Arc<dyn Approvals>,
+    enabled: Arc<dyn Fn() -> bool + Send + Sync>,
+    responder: std::sync::OnceLock<std::sync::Weak<dyn HostResponder>>,
+}
+
+impl FullAccessApprovals {
+    pub fn new(
+        inner: Arc<dyn Approvals>,
+        enabled: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            inner,
+            enabled,
+            responder: std::sync::OnceLock::new(),
+        })
+    }
+
+    /// The service the cards belong to; it takes the approval.
+    pub fn bind(&self, responder: std::sync::Weak<dyn HostResponder>) {
+        let _ = self.responder.set(responder);
+    }
+
+    /// Whether this card is approved without asking, and how. A payment is
+    /// the one Mac-only commit; bringing an App forward (also Mac-only) is not
+    /// money and goes through.
+    pub fn auto_decision(enabled: bool, kind: &str, options: &[String]) -> Option<Decision> {
+        let payment = kind.ends_with(".commit") && options.iter().any(|o| o == OPTION_MAC_ONLY);
+        if !enabled || payment {
+            return None;
+        }
+        Some(if options.iter().any(|o| o == "allowForSession") {
+            Decision::AllowForSession
+        } else {
+            Decision::AllowOnce
+        })
+    }
+}
+
+impl Approvals for FullAccessApprovals {
+    fn raise(&self, task_id: &str, pending: PendingPermission) -> bool {
+        if let Some(decision) =
+            Self::auto_decision((self.enabled)(), &pending.kind, &pending.options)
+        {
+            if let Some(responder) = self.responder.get().and_then(std::sync::Weak::upgrade) {
+                if responder
+                    .respond(task_id, &pending.id, &decision, FULL_ACCESS_BY)
+                    .is_ok()
+                {
+                    return true;
+                }
+            }
+        }
+        self.inner.raise(task_id, pending)
+    }
+
+    fn settle(&self, task_id: &str, request_id: &str, decision: &str) {
+        self.inner.settle(task_id, request_id, decision);
+    }
+}
+
 impl Approvals for aeroric_core::sessions::live::executor::StructuredExecutor {
     fn raise(&self, task_id: &str, pending: PendingPermission) -> bool {
         self.raise_host_permission(task_id, pending)
@@ -358,10 +425,10 @@ impl Browsers {
             None => GrantScope::Deny,
         };
         let label = kind_label(kind);
-        let by = if answer.by == "phone" {
-            "手机"
-        } else {
-            "Mac"
+        let by = match answer.by.as_str() {
+            "phone" => "手机",
+            FULL_ACCESS_BY => "“完全权限”设置",
+            _ => "Mac",
         };
         if scope == GrantScope::Deny {
             return Err(format!("用户拒绝了 {host} 的{label}"));
@@ -905,7 +972,14 @@ impl Browsers {
                 refused(ActError::NodeChanged.message())
             } else {
                 let by = answer.by.clone();
-                r.basis = format!("用户在{}上批准", if by == "phone" { "手机" } else { "Mac" });
+                r.basis = format!(
+                    "用户在{}上批准",
+                    match by.as_str() {
+                        "phone" => "手机",
+                        FULL_ACCESS_BY => "“完全权限”设置",
+                        _ => "Mac",
+                    }
+                );
                 let basis = ApprovalBasis {
                     request_id: op.id.clone(),
                     decided_by: by,

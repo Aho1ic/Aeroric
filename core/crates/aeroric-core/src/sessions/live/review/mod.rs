@@ -61,6 +61,12 @@ pub trait ReviewHost: Send + Sync {
     fn fact_check(&self, _system: &str, _user: &str) -> Result<FactCheckAnswer, String> {
         Err("宿主没有接通核查".into())
     }
+    /// 目检 1211c: the label the reviewer chosen for `parent` has now. A
+    /// reused reviewer kept the label of the loop that started it, so a
+    /// card read "Magpie · gpt-6.2-sol" after labels began naming the Harness.
+    fn reviewer_label(&self, _parent: &str) -> Option<String> {
+        None
+    }
 }
 
 /// The analysis model's answer to a fact check.
@@ -138,6 +144,8 @@ struct State {
     checks_done: HashMap<String, (String, String)>,
     /// E1: what each reviewer's current turn named in its tool calls.
     opened: HashMap<String, Vec<String>>,
+    /// 目检 1211d: every saved loop has been read once since the start.
+    all_loaded: bool,
 }
 
 enum Act {
@@ -224,7 +232,8 @@ impl ReviewLoop {
     /// Loops that need the user: an "ask" answer, past the round limit, or a
     /// settled loop whose blockers were all rejected.
     pub fn attention(&self) -> Vec<(String, ReviewCard)> {
-        let state = self.state.lock();
+        let mut state = self.state.lock();
+        self.ensure_all_loaded(&mut state);
         let mut out: Vec<(String, ReviewCard)> = state
             .loops
             .iter()
@@ -237,7 +246,8 @@ impl ReviewLoop {
 
     /// M4: the loops 有事要你决定 lists ([`ReviewCard::waits_on_user`]).
     pub fn waiting(&self) -> Vec<(String, ReviewCard)> {
-        let state = self.state.lock();
+        let mut state = self.state.lock();
+        self.ensure_all_loaded(&mut state);
         let mut out: Vec<(String, ReviewCard)> = state
             .loops
             .iter()
@@ -261,10 +271,17 @@ impl ReviewLoop {
         {
             return Err(ReviewError::Busy);
         }
+        // 目检 1211a: the turn-change tracker's last diff lives in memory;
+        // after a host restart the last round's diff (kept on disk) is what
+        // a new request reviews again, e.g. after a round that saw nothing.
         let (turn, diff) = state
             .last_diff
             .get(task_id)
             .cloned()
+            .or_else(|| {
+                let l = state.loops.get(task_id)?;
+                Some((l.card.turn_id.clone(), l.diff.clone()?))
+            })
             .ok_or(ReviewError::NoChanges)?;
         let checks = state
             .checks_done
@@ -420,6 +437,11 @@ impl ReviewLoop {
         // A reviewer of an earlier loop is reused: its own history is not the
         // writer's conversation. A changed choice starts a new reviewer; within
         // one loop the reviewer stays, as it remembers its earlier findings.
+        // 目检 1211e: the loop's number among the task's reviews.
+        l.card.sequence = state
+            .loops
+            .get(task)
+            .map_or(1, |old| old.card.sequence.max(1) + 1);
         if let Some(old) = state
             .loops
             .get(task)
@@ -572,6 +594,34 @@ impl ReviewLoop {
         (acceptance, constraints)
     }
 
+    /// 目检 1211d: a loop is read from disk when its task is first asked
+    /// about; the lists of loops that wait on the user ask about no task, so
+    /// after a restart a rejected blocker dropped out of 要你处理 until its
+    /// page was opened. The first list reads every saved loop once.
+    fn ensure_all_loaded(&self, state: &mut State) {
+        if state.all_loaded {
+            return;
+        }
+        let Some(dir) = self.dir.lock().clone() else {
+            return;
+        };
+        state.all_loaded = true;
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(task) = name
+                .to_str()
+                .filter(|n| !n.starts_with('.'))
+                .and_then(|n| n.strip_suffix(".json"))
+            else {
+                continue;
+            };
+            self.ensure_loaded(state, task);
+        }
+    }
+
     fn ensure_loaded(&self, state: &mut State, task: &str) {
         if state.loops.contains_key(task) {
             return;
@@ -645,10 +695,14 @@ impl ReviewLoop {
                     reviewer,
                     prompt,
                 } => {
-                    this.state
-                        .lock()
-                        .reviewers
-                        .insert(reviewer.clone(), parent.clone());
+                    let label = host.reviewer_label(&parent);
+                    {
+                        let mut state = this.state.lock();
+                        state.reviewers.insert(reviewer.clone(), parent.clone());
+                        if let (Some(label), Some(l)) = (label, state.loops.get_mut(&parent)) {
+                            l.card.reviewer_label = label;
+                        }
+                    }
                     let result = host.prompt(&reviewer, prompt);
                     (parent, result)
                 }

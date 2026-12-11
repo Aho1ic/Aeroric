@@ -409,7 +409,8 @@ public struct CentralResourcePreview: View {
     }
     public var body: some View {
         if target.kind == .web, let url = URL(string: target.path) {
-            InAppWebPage(url: url)
+            InAppWebPage(url: url, key: InAppWebTabs.key(projectID: target.projectID, path: target.path))
+                .id(target)
         } else {
             fileBody
         }

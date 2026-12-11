@@ -390,6 +390,22 @@ public struct LiveSessionModel: Equatable, Sendable {
 
     /// CU F2: put back a delegation card the live rows no longer hold (the
     /// page reopened, or a gap reset the model).
+    /// The host's card: it replaces the one shown, and one not shown comes
+    /// in while it still wants the user.
+    public mutating func syncDelegation(_ card: LiveDelegationCard) {
+        let same = items.firstIndex {
+            if case let .delegation(id, _) = $0 { return id == card.delegationId }
+            return false
+        }
+        if let same {
+            if case let .delegation(_, shown) = items[same], shown != card {
+                items[same] = .delegation(id: card.delegationId, card)
+            }
+        } else if card.wantsUser {
+            items.append(.delegation(id: card.delegationId, card))
+        }
+    }
+
     public mutating func restoreDelegation(_ card: LiveDelegationCard) {
         let held = items.contains {
             if case let .delegation(id, _) = $0 { return id == card.delegationId }

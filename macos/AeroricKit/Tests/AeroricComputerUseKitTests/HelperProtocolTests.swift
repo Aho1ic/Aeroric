@@ -24,6 +24,8 @@ final class HelperProtocolTests: XCTestCase {
         XCTAssertTrue(args.contains("--approve-capability-manifest"))
         XCTAssertTrue(args.contains("--no-automation-prompts"))
         XCTAssertFalse(args.contains("--no-overlay"))
+        XCTAssertEqual(args.firstIndex(of: "--glide-ms").map { args[$0 + 1] }, "80")
+        XCTAssertEqual(args.firstIndex(of: "--dwell-ms").map { args[$0 + 1] }, "30")
         XCTAssertTrue(DriverLaunch.arguments(socket: "s", manifest: "m", hostBundleId: "b", overlay: false).contains("--no-overlay"))
     }
 

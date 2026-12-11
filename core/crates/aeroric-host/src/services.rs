@@ -4752,6 +4752,19 @@ fn session_history(
     // thread starts) is an empty history, like a transcript not yet written;
     // it was NotFound, a banner on every new Codex session.
     let (recorded_id, path) = aeroric_core::tasks::session_owner::current_session(&record);
+    // 2026-12-11 (user): one of the session's own subagents, read from the
+    // transcript Claude keeps beside the session's (`<session>/subagents/
+    // agent-<id>.jsonl`). Read-only, no statistics.
+    let subagent = request.params.get("subagent").and_then(Value::as_str);
+    if let Some(agent_id) = subagent {
+        if !subagent_id_ok(agent_id) {
+            return failure(id, ErrorCode::InvalidArgument, "bad subagent id");
+        }
+    }
+    let path = match (subagent, path) {
+        (Some(agent_id), Some(path)) => Some(subagent_transcript(&path, agent_id)),
+        (_, path) => path,
+    };
     // B4: a remote session's transcript lives on that machine; read its tail over SSH.
     let remote = match aeroric_core::tasks::launch_plan::working_directory(&record, &project) {
         Some(aeroric_core::tasks::WorkingDirectory::Ssh { connection_id, .. }) => {
@@ -4808,8 +4821,7 @@ fn session_history(
         .and_then(|cursor| cursor.parse::<usize>().ok());
     // 2026-10-29: the 统计栏 figures for the whole session, on the first page.
     // B4-1: they share the page's budget, so the reply still fits one frame.
-    let stats = before
-        .is_none()
+    let stats = (before.is_none() && subagent.is_none())
         .then(|| {
             use aeroric_core::sessions::transcript_stats;
             match family {
@@ -4883,6 +4895,21 @@ fn session_history(
         reply["unreadable"] = serde_json::to_value(unreadable).unwrap_or_default();
     }
     ok(&request, reply)
+}
+
+/// A subagent id as Claude writes it (`a464674575925b588`): no path parts.
+fn subagent_id_ok(agent_id: &str) -> bool {
+    !agent_id.is_empty()
+        && agent_id.len() <= 128
+        && agent_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// `<dir>/<session>.jsonl` → `<dir>/<session>/subagents/agent-<id>.jsonl`.
+fn subagent_transcript(session_path: &str, agent_id: &str) -> String {
+    let base = session_path.strip_suffix(".jsonl").unwrap_or(session_path);
+    format!("{base}/subagents/agent-{agent_id}.jsonl")
 }
 
 fn session_export(
@@ -4962,6 +4989,23 @@ fn record_millis(record: &aeroric_core::storage::Record, key: &str) -> Option<i6
         .as_i64()
         .or_else(|| value.as_f64().map(|v| v as i64))
         .or_else(|| value.as_str()?.trim().parse().ok())
+}
+
+#[cfg(test)]
+mod subagent_transcript_tests {
+    use super::{subagent_id_ok, subagent_transcript};
+
+    #[test]
+    fn a_subagent_transcript_sits_beside_the_session_and_ids_cannot_climb_out() {
+        assert_eq!(
+            subagent_transcript("/h/p/5f89.jsonl", "a4646"),
+            "/h/p/5f89/subagents/agent-a4646.jsonl"
+        );
+        assert!(subagent_id_ok("a464674575925b588"));
+        assert!(!subagent_id_ok("../x"));
+        assert!(!subagent_id_ok("a/b"));
+        assert!(!subagent_id_ok(""));
+    }
 }
 
 #[cfg(test)]

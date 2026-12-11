@@ -157,6 +157,11 @@ pub struct ReviewCard {
     /// task turned it on and the round had a blocker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fact_check: Option<FactCheck>,
+    /// 目检 1211e: which review of the task this loop is (1, 2, …). Every
+    /// loop starts at round 1, so two loops of one task both read "第 1 轮";
+    /// 0 for a loop saved before this was kept.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub sequence: u32,
 }
 
 /// E2 (2026-11-26): an analysis model checked the findings against the diff

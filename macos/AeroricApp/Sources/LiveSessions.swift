@@ -525,7 +525,7 @@ extension AppServices {
         let now = UInt64(Date().timeIntervalSince1970 * 1000)
         var nextReviews: [String: AttentionQueue.CheckFailure] = [:]
         for (task, card) in reviews {
-            nextReviews[task] = AttentionQueue.CheckFailure(summary: ReviewText.summary(card),
+            nextReviews[task] = AttentionQueue.CheckFailure(summary: ReviewText.attention(card),
                                                             atMs: reviewNeeds[task]?.atMs ?? now)
         }
         if nextReviews != reviewNeeds { reviewNeeds = nextReviews }
@@ -557,6 +557,11 @@ extension AppServices {
         statusCursor = latest
         for event in batch.events where event.event == "task-status" {
             applyStatus(event.data)
+        }
+        // 1210g: a project opened, removed or changed by another client
+        // (the CLI, a second window) reaches this sidebar too.
+        if batch.events.contains(where: { $0.event == "workspace-changed" }) {
+            await refreshWorkspace()
         }
     }
 

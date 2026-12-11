@@ -18,6 +18,9 @@ struct ToolsSettingsPane: View {
     @State private var computers: [String: LiveProjectComputer] = [:]
     @State private var opened: String?
     @State private var errorText: String?
+    /// 2026-12-11: 完全权限, and the second confirmation before turning it on.
+    @State private var fullAccess: Bool?
+    @State private var confirmingFullAccess = false
 
     /// The host keeps the machine-wide default under an empty project id.
     private static let everywhere = ""
@@ -36,6 +39,32 @@ struct ToolsSettingsPane: View {
                     }
                 }
                 if let permissions { permissionRows(permissions) }
+            }
+            SettingsCard("完全权限") {
+                SettingsRow("电脑和浏览器操作不再询问", detail: Self.fullAccessDetail(fullAccess == true)) {
+                    Toggle("电脑和浏览器操作不再询问", isOn: Binding(
+                        get: { fullAccess ?? false },
+                        set: { on in
+                            if on {
+                                confirmingFullAccess = true
+                            } else {
+                                run { fullAccess = try await $0.setAgentFullAccess(false) }
+                            }
+                        }))
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                        .disabled(actions == nil || fullAccess == nil)
+                        .accessibilityIdentifier("settings.tools.full-access")
+                }
+            }
+            .confirmationDialog("让 Agent 不经询问操作电脑和浏览器？", isPresented: $confirmingFullAccess,
+                                titleVisibility: .visible) {
+                Button("打开完全权限", role: .destructive) {
+                    run { fullAccess = try await $0.setAgentFullAccess(true) }
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text(Self.fullAccessWarning)
             }
             if !projects.isEmpty {
                 SettingsCard("按项目") {
@@ -178,7 +207,15 @@ struct ToolsSettingsPane: View {
         computerDefault = try? await actions.computerSettings(projectId: Self.everywhere).enabled
         await loadProjects()
         permissions = try? await actions.computerPermissions()
+        fullAccess = (try? await actions.agentFullAccess()) ?? false
     }
+
+    static func fullAccessDetail(_ on: Bool) -> String {
+        on ? "已打开：打开新 App、访问新站点、发送、删除、提交、置前都不再弹卡，直接执行并记在回执里。付款仍要你批准。"
+            : "默认关闭：新 App、新站点和对外动作都先问你。"
+    }
+
+    static let fullAccessWarning = "打开后，所有项目里的 Agent 都可以直接打开任何允许范围内的 App 和网站，并且发送消息、删除、提交表单、登录、把 App 置前都不再问你，只记在回执里。Agent 被网页或文件里的文字误导时，你来不及拦。付款仍会弹卡。随时可以在这里关掉。"
 
     private func loadProjects() async {
         guard let actions else { return }

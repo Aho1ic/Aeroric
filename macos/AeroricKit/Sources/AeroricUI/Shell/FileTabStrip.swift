@@ -63,7 +63,7 @@ public struct FileTabStrip: View {
     }
 }
 
-/// One rounded tab: icon, name, and a close mark that shows on hover or
+/// One capsule tab: icon, name, and a close mark that shows on hover or
 /// while selected; an unsaved tab shows a dot in its place.
 private struct FileTab: View {
     let title: String
@@ -107,14 +107,14 @@ private struct FileTab: View {
         .padding(.trailing, closable ? AeroricSpace.s : AeroricSpace.m)
         .frame(height: 28)
         .background {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            Capsule(style: .continuous)
                 .fill(selected ? AeroricColor.layer1 : (hovering ? AeroricColor.layer1.opacity(0.5) : .clear))
         }
         .overlay {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            Capsule(style: .continuous)
                 .strokeBorder(selected ? AeroricColor.separator1 : .clear, lineWidth: 1)
         }
-        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .contentShape(Capsule(style: .continuous))
         .onTapGesture(perform: onSelect)
         .onHover { hovering = $0 }
         .accessibilityElement(children: .combine)

@@ -35,7 +35,9 @@ final class ReviewTextTests: XCTestCase {
         let finding = card("settled").findings[0]
         XCTAssertEqual(ReviewText.line(finding), "client.rs:88 重试没有上限")
         XCTAssertEqual(ReviewText.severity("blocker").0, "阻断")
-        XCTAssertEqual(ReviewText.decision(finding)?.0, "驳回 · 调用方已限流")
+        XCTAssertEqual(ReviewText.decision(finding)?.0, "已驳回")
+        XCTAssertEqual(ReviewText.answer(finding), "作者答复：调用方已限流")
+        XCTAssertNil(ReviewText.answer(card("settled").findings[1]))
         XCTAssertNil(ReviewText.decision(card("settled").findings[1]))
         XCTAssertEqual(ReviewText.summary(card("escalated", decisions: ["ask", "adopt"])),
                        "第 2 轮 · 需要你处理 · 2 条 · 1 条需要你定")
@@ -62,7 +64,7 @@ final class ReviewTextTests: XCTestCase {
             "models": .array([.string("42/deepseek-flash"), .string("42/deepseek-pro")]), "sameFamily": .bool(true),
         ]))!
         XCTAssertEqual(magpie.models, ["42/deepseek-flash", "42/deepseek-pro"])
-        XCTAssertEqual(ReviewPanelModel.configurationTitle(magpie), "Magpie（同族）")
+        XCTAssertEqual(ReviewPanelModel.configurationTitle(magpie), "Magpie · Claude Code（同族）")
         let choice = ReviewPanelModel.choice(magpie)
         XCTAssertEqual(choice, .named(agent: "claude", configID: "magpie", model: "42/deepseek-flash"))
         XCTAssertEqual(choice.json, .object(["agent": .string("claude"), "agentConfigId": .string("magpie"),
@@ -70,7 +72,7 @@ final class ReviewTextTests: XCTestCase {
 
         var model = ReviewPanelModel(settings: LiveReviewSettings(enabled: true, reviewer: choice))
         model.configurations = [magpie]
-        XCTAssertEqual(model.reviewerTitle, "Magpie · 42/deepseek-flash")
+        XCTAssertEqual(model.reviewerTitle, "Magpie · Claude Code · 42/deepseek-flash")
         XCTAssertFalse(model.reviewerUnavailable)
         // The configuration is gone (or blocked): the picker and the hint say so.
         model.configurations = []
@@ -246,5 +248,50 @@ final class ReviewTextTests: XCTestCase {
         var finding = LiveReviewFinding(id: "r1", severity: "blocker", text: "用了浮点")
         finding.rule = "money"
         XCTAssertEqual(ReviewText.notes(finding), ["依据规则：money"])
+    }
+
+    /// 目检 1211b: two loops' cards both read "第 1 轮"; the file tells them apart.
+    func testTheTitleNamesWhatItReviewed() {
+        var card = LiveReviewCard(reviewId: "rv-1", state: "passed")
+        XCTAssertEqual(ReviewText.title(card), "审查 · 第 1 轮")
+        card.coverage = LiveReviewCoverage(state: "complete", files: [.init(path: "review-1210i/stats.py", state: "reviewed")])
+        XCTAssertEqual(ReviewText.title(card), "审查 · 第 1 轮 · stats.py")
+        card.coverage = LiveReviewCoverage(state: "partial", files: [
+            .init(path: "a.rs", state: "reviewed"), .init(path: "b.rs", state: "missed"),
+            .init(path: ".env", state: "excluded"),
+        ])
+        XCTAssertEqual(ReviewText.title(card), "审查 · 第 1 轮 · 2 个文件")
+        card.sequence = 3
+        XCTAssertEqual(ReviewText.title(card), "第 3 次审查 · 第 1 轮 · 2 个文件")
+        card.coverage = nil
+        XCTAssertEqual(ReviewText.title(card), "第 3 次审查 · 第 1 轮")
+    }
+
+    /// 目检 1211e: the writer's JSON answer reads as a list in the transcript.
+    func testAWritersJSONAnswerReadsAsAList() {
+        let bare = #"{"responses":[{"id":"r1","decision":"reject","reason":"测试要求的改动。"},{"id":"r2","decision":"adopt"}]}"#
+        XCTAssertEqual(ReviewText.readableAnswer(bare), "答复审查意见：\n\n- r1 · 驳回：测试要求的改动。\n- r2 · 采纳")
+        let fenced = "改好了。\n```json\n{\"responses\":[{\"id\":\"r1\",\"decision\":\"ask\",\"reason\":\"要你定\"}]}\n```"
+        XCTAssertEqual(ReviewText.readableAnswer(fenced), "改好了。\n答复审查意见：\n\n- r1 · 请你定：要你定")
+        XCTAssertNil(ReviewText.readableAnswer("{\"a\":1}"))
+        XCTAssertNil(ReviewText.readableAnswer("就是普通的回答。"))
+        XCTAssertNil(ReviewText.readableAnswer("```json\n{\"responses\":[]}\n```"))
+    }
+
+    /// 目检 1211c: the 要你处理 quote says what was stopped, not only the state.
+    func testTheAttentionQuoteLeadsWithTheGravestFinding() {
+        var card = LiveReviewCard(reviewId: "rv-1", state: "waitingSend", findings: [
+            LiveReviewFinding(id: "r2", severity: "minor", text: "命名"),
+            LiveReviewFinding(id: "r1", severity: "blocker",
+                              text: "算术平均值应将总和除以元素个数。当前 mean([2, 4]) 返回 6.0。",
+                              file: "review-1210i/stats.py", line: 3),
+        ])
+        XCTAssertEqual(ReviewText.attention(card),
+                       "阻断 · stats.py：算术平均值应将总和除以元素个数。\n第 1 轮 · 已暂停，等你发出 · 2 条")
+        card.findings = []
+        card.state = "passed"
+        card.coverage = LiveReviewCoverage(state: "complete", files: [.init(path: "a/stats.py", state: "reviewed")])
+        XCTAssertEqual(ReviewText.attention(card), "stats.py · 第 1 轮 · 通过")
+        XCTAssertEqual(ReviewText.firstSentence(String(repeating: "长", count: 80)).count, 60)
     }
 }

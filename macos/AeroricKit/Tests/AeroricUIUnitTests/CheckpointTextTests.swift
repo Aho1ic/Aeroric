@@ -36,8 +36,12 @@ final class CheckpointTextTests: XCTestCase {
         XCTAssertEqual(CheckpointPanelText.header(nil), "正在读取检查点…")
         XCTAssertEqual(CheckpointPanelText.header(LiveCheckpoint(taskId: "t1")), "检查点 · 尚未开始")
         let header = CheckpointPanelText.header(checkpoint())
-        XCTAssertTrue(header.hasPrefix("检查点 · 回合 2 结束 · "), header)
+        XCTAssertTrue(header.hasPrefix("检查点 · 第 2 回合结束 · "), header)
         XCTAssertFalse(header.contains("\n"))
+        // No English month names, whatever the system language.
+        let now = Date(timeIntervalSince1970: 1_796_900_000)
+        XCTAssertEqual(CheckpointPanelText.time(now.addingTimeInterval(-86_400 * 30), now: now).contains("月"), true)
+        XCTAssertTrue(CheckpointPanelText.time(now.addingTimeInterval(-86_400), now: now).hasPrefix("昨天 "))
     }
 
     func testConsentsDecodeAndReadLikeTheBrief() {

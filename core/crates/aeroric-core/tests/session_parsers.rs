@@ -523,3 +523,21 @@ fn a_failed_codex_call_stays_failed_in_history() {
         .collect();
     assert_eq!(flags, [("c1", true), ("c2", false)]);
 }
+
+/// 2026-12-11: a background task's report that Claude starts a turn on is not
+/// something the person typed; after a 402 two of them showed as messages.
+#[test]
+fn a_claude_task_notification_is_not_a_message_from_the_person() {
+    let lines = [
+        r#"{"type":"user","message":{"role":"user","content":"先看项目"}}"#,
+        r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"API Error: 402"}]}}"#,
+        r#"{"type":"user","origin":{"kind":"task-notification"},"message":{"role":"user","content":"<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n</task-notification>"}}"#,
+        r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"<task-notification>\n<task-id>a2</task-id>\n</task-notification>"}]}}"#,
+        r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"API Error: 402"}]}}"#,
+    ];
+    let messages = parse_claude_session(&lines);
+    let users: Vec<_> = messages.iter().filter(|m| m.role == "user").collect();
+    assert_eq!(users.len(), 1);
+    assert!(matches!(&users[0].content[0], SessionContent::Text { text } if text == "先看项目"));
+    assert_eq!(messages.len(), 3);
+}

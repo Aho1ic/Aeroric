@@ -348,6 +348,10 @@ public enum DelegationText {
         case "interrupted": own = ("已中断", AeroricColor.warning)
         default: own = (card.state, AeroricColor.textSecondary)
         }
+        // 目检 1210i: a green 已回报 beside a failed criterion read as done.
+        if card.state == "reported", card.acceptance.contains(where: { $0.state == "failed" && !$0.stale }) {
+            return ("已回报 · 验收未过", AeroricColor.warning)
+        }
         guard !card.isOpen, let (word, tint) = delivery(card) else { return own }
         return ("\(own.0) · \(word)", card.state == "reported" ? tint : own.1)
     }
@@ -468,7 +472,17 @@ public enum DelegationText {
     }
 
     static func firstLine(_ text: String) -> String {
-        text.split(whereSeparator: \.isNewline).first.map(String.init) ?? text
+        let line = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? text
+        return plain(line)
+    }
+
+    /// 目检 1211b: the folded line read `[notes.md](/Users/…)`; a link keeps
+    /// its text and code marks go.
+    static func plain(_ line: String) -> String {
+        var out = line.replacingOccurrences(of: #"\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
+        out = out.replacingOccurrences(of: "`", with: "")
+        out = out.replacingOccurrences(of: "**", with: "")
+        return out
     }
 
     /// The progress page's one-line summary of a delegation.

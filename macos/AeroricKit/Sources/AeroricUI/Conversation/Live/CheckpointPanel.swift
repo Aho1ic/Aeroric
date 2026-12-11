@@ -70,10 +70,7 @@ public struct CheckpointPanel: View {
     public var body: some View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: AeroricSpace.m) {
-                Text(CheckpointPanelText.header(checkpoint))
-                    .font(.system(size: AeroricType.caption))
-                    .foregroundStyle(AeroricColor.textSecondary)
-                    .lineLimit(1)
+                checkpointHeader
                 if let errorText {
                     CheckpointRow(symbol: "exclamationmark.triangle", text: errorText, highlight: AeroricColor.danger) {
                         EmptyView()
@@ -218,6 +215,36 @@ public struct CheckpointPanel: View {
         }
     }
 
+    /// Flag, 检查点, a turn tag, and the time on the right.
+    private var checkpointHeader: some View {
+        let parts = CheckpointPanelText.parts(checkpoint)
+        return HStack(spacing: AeroricSpace.s) {
+            Image(systemName: "flag.checkered")
+                .font(.system(size: AeroricType.caption))
+                .foregroundStyle(AeroricColor.textTertiary)
+            Text(parts.title)
+                .font(.system(size: AeroricType.caption, weight: .medium))
+                .foregroundStyle(AeroricColor.textSecondary)
+            if let turn = parts.turn {
+                Text(turn)
+                    .font(.system(size: AeroricType.caption - 1).monospacedDigit())
+                    .foregroundStyle(AeroricColor.textSecondary)
+                    .padding(.horizontal, 7)
+                    .frame(height: 18)
+                    .background(AeroricColor.layer2, in: Capsule(style: .continuous))
+            }
+            Spacer(minLength: AeroricSpace.xs)
+            if let time = parts.time {
+                Text(time)
+                    .font(.system(size: AeroricType.caption).monospacedDigit())
+                    .foregroundStyle(AeroricColor.textTertiary)
+            }
+        }
+        .lineLimit(1)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(CheckpointPanelText.header(checkpoint))
+    }
+
     private func addConstraint() {
         let text = constraint.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
@@ -227,15 +254,40 @@ public struct CheckpointPanel: View {
 }
 
 public enum CheckpointPanelText {
-    /// "检查点 · 回合 7 结束 · 10:42", or why there is none yet.
+    /// "检查点 · 第 7 回合结束 · 10:42", or why there is none yet; the
+    /// accessibility label of the header row.
     public static func header(_ checkpoint: LiveCheckpoint?, now: Date = Date()) -> String {
-        guard let checkpoint else { return "正在读取检查点…" }
-        guard checkpoint.updatedMs > 0 else { return "检查点 · 尚未开始" }
+        let parts = parts(checkpoint, now: now)
+        return [parts.title, parts.turn, parts.time].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// 1211 (user): the header as a title, a turn tag and a time, so the row
+    /// reads at a glance instead of "Dec 9, 2026 at 15:44" run into the text.
+    public static func parts(_ checkpoint: LiveCheckpoint?, now: Date = Date())
+        -> (title: String, turn: String?, time: String?) {
+        guard let checkpoint else { return ("正在读取检查点…", nil, nil) }
+        guard checkpoint.updatedMs > 0 else { return ("检查点", "尚未开始", nil) }
         let date = Date(timeIntervalSince1970: TimeInterval(checkpoint.updatedMs) / 1000)
-        let time = Calendar.current.isDate(date, inSameDayAs: now)
-            ? date.formatted(date: .omitted, time: .shortened)
-            : date.formatted(date: .abbreviated, time: .shortened)
-        return "检查点 · 回合 \(checkpoint.turn) 结束 · \(time)"
+        return ("检查点", "第 \(checkpoint.turn) 回合结束", time(date, now: now))
+    }
+
+    /// "15:44" today, "昨天 15:44", "12月9日 15:44" this year, else with the year.
+    public static func time(_ date: Date, now: Date = Date()) -> String {
+        let calendar = Calendar.current
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        if calendar.isDate(date, inSameDayAs: now) {
+            formatter.dateFormat = "HH:mm"
+            return formatter.string(from: date)
+        }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+           calendar.isDate(date, inSameDayAs: yesterday) {
+            formatter.dateFormat = "HH:mm"
+            return "昨天 " + formatter.string(from: date)
+        }
+        let sameYear = calendar.component(.year, from: date) == calendar.component(.year, from: now)
+        formatter.dateFormat = sameYear ? "M月d日 HH:mm" : "yyyy年M月d日 HH:mm"
+        return formatter.string(from: date)
     }
 }
 

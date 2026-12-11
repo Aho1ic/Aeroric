@@ -46,7 +46,10 @@ public struct DelegationPanelModel: Equatable, Sendable {
         case .same?: return "同族"
         case .other?: return "另一族"
         case let .named(name, configID?, model)?:
-            let title = configurations.first { $0.agentConfigId == configID && $0.agent == name }?.title
+            // 目检 1211a: name the Harness, as the menu does; two
+            // configurations may share a name.
+            let title = configurations.first { $0.agentConfigId == configID && $0.agent == name }
+                .map { "\($0.title) · \(AgentGlyph.displayName(for: $0.agent))" }
                 ?? "配置 \(configID)（现在不能用）"
             return model.map { "\(title) · \($0)" } ?? title
         case let .named(name, nil, _)?: return DelegationText.agentLabel(name)
@@ -71,6 +74,8 @@ public struct DelegationPanelModel: Equatable, Sendable {
 public enum DelegationPanelAction: Equatable, Sendable {
     case start(LiveDelegationContract)
     case open(String)
+    /// 2026-12-11 (user): read one of the harness's own subagents.
+    case openNative(LiveSubagent)
     /// R2-3b: open the child on 改动 · 相对原目录.
     case bringBack(String)
     case saveRole(LiveDelegationRole)
@@ -138,8 +143,17 @@ struct DelegationPanelSection: View {
                 // H5: no stop button — the harness gives no structured way to stop one.
                 groupLabel(DelegationText.nativeGroup)
                 ForEach(model.native, id: \.id) { agent in
-                    CheckpointRow(symbol: "cpu", text: DelegationText.native(agent)) { EmptyView() }
-                        .accessibilityIdentifier("progress.delegation.native")
+                    Button { onAction(.openNative(agent)) } label: {
+                        CheckpointRow(symbol: "cpu", text: DelegationText.native(agent)) {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: AeroricType.caption))
+                                .foregroundStyle(AeroricColor.textTertiary)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("查看这个子代理做了什么")
+                    .accessibilityIdentifier("progress.delegation.native")
                 }
                 if model.delegateOf == nil && !model.delegations.isEmpty {
                     groupLabel(DelegationText.delegatedGroup)

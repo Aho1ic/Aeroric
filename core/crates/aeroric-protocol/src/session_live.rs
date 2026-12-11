@@ -804,6 +804,7 @@ pub fn fixture_updates() -> Vec<SessionUpdate> {
                 coverage: None,
                 compare: None,
                 fact_check: None,
+                sequence: 0,
             },
         },
         K::Delegation {

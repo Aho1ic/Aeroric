@@ -54,6 +54,8 @@ pub enum PreferenceUpdate {
     /// 2026-11-14: continue unattended sessions a host restart cut (absent
     /// means off).
     ResumeAfterRestart(bool),
+    /// 2026-12-11: 电脑和浏览器完全权限 (absent means off).
+    AgentFullAccess(bool),
     /// A05: one project's auto checks after a turn (absent means both off).
     AutoCheck {
         project_id: String,
@@ -77,6 +79,7 @@ impl PreferenceUpdate {
             Self::KeepAwakeWhileRunning(value) => ("keep_awake_while_running", Value::Bool(value)),
             Self::ReleaseIdleAgents(value) => (RELEASE_IDLE_AGENTS_KEY, Value::Bool(value)),
             Self::ResumeAfterRestart(value) => (RESUME_AFTER_RESTART_KEY, Value::Bool(value)),
+            Self::AgentFullAccess(value) => (AGENT_FULL_ACCESS_KEY, Value::Bool(value)),
             Self::AutoCleanup(value) => (
                 "auto_cleanup_settings",
                 serde_json::to_value(normalize_auto_cleanup_settings(value))
@@ -188,6 +191,18 @@ pub const RESUME_AFTER_RESTART_KEY: &str = "resume_after_restart";
 pub fn resume_after_restart(fields: Option<&Map<String, Value>>) -> bool {
     fields
         .and_then(|fields| fields.get(RESUME_AFTER_RESTART_KEY))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+/// 2026-12-11 (user): the Agent's 电脑 and 浏览器 run without approval
+/// cards. Off unless the person turned it on (and confirmed).
+pub const AGENT_FULL_ACCESS_KEY: &str = "computer_browser_full_access";
+
+/// Anything missing or malformed reads as off.
+pub fn agent_full_access(fields: Option<&Map<String, Value>>) -> bool {
+    fields
+        .and_then(|fields| fields.get(AGENT_FULL_ACCESS_KEY))
         .and_then(Value::as_bool)
         .unwrap_or(false)
 }

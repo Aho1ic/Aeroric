@@ -652,6 +652,7 @@ impl HostServices {
             crate::adapter_services::register_adapter_services(&mut set, Arc::clone(&adapters));
             crate::adapter_services::register_session_control_services(&mut set, adapters);
         }
+        announce_workspace_changes(&mut set, &log);
         Arc::new(Self {
             token,
             log,
@@ -659,6 +660,47 @@ impl HostServices {
             approvals,
             capabilities,
         })
+    }
+}
+
+/// Methods that change the project list or a project's entry.
+pub const WORKSPACE_CHANGES: &[&str] = &[
+    "project.open",
+    "project.open_ssh",
+    "project.remove",
+    "project.update_meta",
+    "project.link_folder",
+    "project.unlink_folder",
+    "project.save_projects",
+];
+
+/// The event a window re-reads the project list on.
+pub const WORKSPACE_CHANGED: &str = "workspace-changed";
+
+/// 1210g: a project opened from the CLI (or any other client) never reached
+/// the open window's sidebar, which re-read the list only after its own
+/// actions. Each change that succeeds now goes into the event log as
+/// `workspace-changed`, which every window already reads.
+fn announce_workspace_changes(set: &mut ServiceSet, log: &Arc<EventLog>) {
+    for &method in WORKSPACE_CHANGES {
+        let Some(handler) = set.take(method) else {
+            continue;
+        };
+        let log = Arc::clone(log);
+        set.register(
+            method,
+            Arc::new(move |request, call| {
+                let handler = Arc::clone(&handler);
+                let log = Arc::clone(&log);
+                Box::pin(async move {
+                    let frame = handler(request, call).await;
+                    if matches!(frame, Frame::Success(_)) {
+                        log.append(WORKSPACE_CHANGED, serde_json::json!({ "method": method }));
+                    }
+                    frame
+                })
+            }),
+        );
     }
 }
 
@@ -794,6 +836,50 @@ mod tests {
             matches!(&second, Frame::Success(s) if s.id == "1"),
             "{second:?}"
         );
+    }
+
+    /// 1210g: a project change that succeeds goes into the event log for
+    /// every window; a refused one and a read do not.
+    #[tokio::test]
+    async fn a_workspace_change_is_announced_in_the_event_log() {
+        let mut set = ServiceSet::new();
+        set.register(
+            "project.open",
+            Arc::new(|request: Request, _call| {
+                Box::pin(async move {
+                    if request.params.get("refuse").is_some() {
+                        failure(request.id, ErrorCode::InvalidArgument, "no")
+                    } else {
+                        crate::services::ok(&request, json!({}))
+                    }
+                })
+            }),
+        );
+        set.register(
+            "project.list",
+            Arc::new(|request: Request, _call| {
+                Box::pin(async move { crate::services::ok(&request, json!({})) })
+            }),
+        );
+        let log = Arc::new(EventLog::default());
+        announce_workspace_changes(&mut set, &log);
+        let services = Arc::new(set);
+        let call = Arc::new(CallContext {
+            services: Arc::clone(&services),
+            connection: Arc::new(tokio::sync::Mutex::new(Connection::new())),
+        });
+        let run = |method: &str, params: serde_json::Value| {
+            let handler = services.methods.get(method).cloned().unwrap();
+            handler(request("1", method, &params), Arc::clone(&call))
+        };
+        run("project.list", json!({})).await;
+        run("project.open", json!({ "refuse": true })).await;
+        assert_eq!(log.latest_seq(), 0);
+        run("project.open", json!({ "path": "/p" })).await;
+        let (events, _, _) = log.since(0);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].event, WORKSPACE_CHANGED);
+        assert_eq!(events[0].data["method"], "project.open");
     }
 
     #[tokio::test]

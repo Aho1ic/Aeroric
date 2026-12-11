@@ -17,7 +17,8 @@ public struct ContentBlock: View {
         case let .text(text):
             // 2026-10-28: one native text view per message, so a selection
             // can span paragraphs and code blocks (SelectableMarkdown).
-            SelectableMarkdown(text: text, size: AeroricType.conversation)
+            // 目检 1211e: a writer's JSON answer to review findings reads as a list.
+            SelectableMarkdown(text: ReviewText.readableAnswer(text) ?? text, size: AeroricType.conversation)
         case let .thinking(thinking):
             FlatDisclosureRow(symbol: "brain", title: "思考", summary: Self.summary(thinking),
                               expanded: $expanded, identifier: "session.content.thinking-toggle") {

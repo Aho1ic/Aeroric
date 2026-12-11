@@ -35,7 +35,8 @@ public struct ReviewPanelModel: Equatable, Sendable {
             guard let config = configurations.first(where: { $0.agentConfigId == configID && $0.agent == agent }) else {
                 return "配置 \(configID) · 现在不能用"
             }
-            return model.map { "\(config.title) · \($0)" } ?? config.title
+            let title = "\(config.title) · \(AgentGlyph.displayName(for: config.agent))"
+            return model.map { "\(title) · \($0)" } ?? title
         case let .named(agent, nil, model):
             let label = candidates.first { $0.agent == agent }?.label ?? agent
             return model.map { "\(label) · \($0)" } ?? label
@@ -59,8 +60,11 @@ public struct ReviewPanelModel: Equatable, Sendable {
         + "删掉的意见留在审查卡上，可以逐条看依据。"
 
     /// 2026-11-22: a configuration's entry in the picker.
+    /// 目检 1210i: two configurations may share a name (a Magpie for Codex
+    /// and one for Claude Code), so the Harness is always named.
     public static func configurationTitle(_ config: LiveReviewerConfiguration) -> String {
-        config.sameFamily ? "\(config.title)（同族）" : config.title
+        let title = "\(config.title) · \(AgentGlyph.displayName(for: config.agent))"
+        return config.sameFamily ? "\(title)（同族）" : title
     }
 
     /// 2026-11-22: picking a configuration (and one of its models; its
@@ -221,23 +225,27 @@ struct ReviewPanelSection: View {
                     .help("按文件路径匹配的审查规则；只有命中改动文件的规则会交给审查者")
                     .accessibilityIdentifier("progress.review.rules")
                     if showsRules {
-                        VStack(alignment: .leading, spacing: 2) {
+                        // 1211 (user): one rule per row — name and severity
+                        // on top, the files it covers below in small mono —
+                        // instead of a wall of "id · 级别 · globs" lines.
+                        VStack(alignment: .leading, spacing: AeroricSpace.s) {
                             if let hint = model.rulesHint {
                                 Text(hint)
+                                    .font(.system(size: AeroricType.caption))
                                     .foregroundStyle(rules.state == "invalid" ? AeroricColor.warning : AeroricColor.textTertiary)
-                                    .lineLimit(2)
+                                    .fixedSize(horizontal: false, vertical: true)
                                     .textSelection(.enabled)
                             }
-                            ForEach(rules.rules) { rule in
-                                Text(ReviewPanelModel.ruleLine(rule))
-                                    .foregroundStyle(rule.disabled ? AeroricColor.textTertiary : AeroricColor.textSecondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                    .help(rule.text)
+                            VStack(alignment: .leading, spacing: 0) {
+                                ForEach(Array(rules.rules.enumerated()), id: \.element.id) { index, rule in
+                                    if index > 0 { HairlineDivider() }
+                                    ruleRow(rule)
+                                }
                             }
+                            .padding(.horizontal, AeroricSpace.m)
+                            .background(AeroricColor.layer2.opacity(0.5),
+                                        in: RoundedRectangle(cornerRadius: AeroricRadius.s, style: .continuous))
                         }
-                        .font(.system(size: AeroricType.caption))
-                        .padding(.leading, AeroricSpace.l)
                     }
                 }
                 if let card = model.card {
@@ -257,6 +265,37 @@ struct ReviewPanelSection: View {
                 }
             }
         }
+    }
+
+    private func ruleRow(_ rule: LiveReviewRules.Rule) -> some View {
+        let (label, tint) = ReviewText.severity(rule.severity)
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: AeroricSpace.xs) {
+                Text(rule.id)
+                    .font(.system(size: AeroricType.caption, weight: .medium))
+                    .strikethrough(rule.disabled)
+                    .foregroundStyle(rule.disabled ? AeroricColor.textTertiary : AeroricColor.text)
+                    .lineLimit(1)
+                if rule.source == "project" {
+                    Text("项目").font(.system(size: AeroricType.caption - 1)).foregroundStyle(AeroricColor.textTertiary)
+                }
+                Spacer(minLength: AeroricSpace.xs)
+                Text(rule.disabled ? "已关闭" : label)
+                    .font(.system(size: AeroricType.caption - 1, weight: .medium))
+                    .foregroundStyle(rule.disabled ? AeroricColor.textTertiary : tint)
+                    .padding(.horizontal, 6)
+                    .frame(height: 16)
+                    .background((rule.disabled ? AeroricColor.layer2 : tint.opacity(0.14)), in: Capsule(style: .continuous))
+            }
+            Text(rule.paths.joined(separator: "  "))
+                .font(AeroricType.mono(AeroricType.caption - 1))
+                .foregroundStyle(AeroricColor.textTertiary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .padding(.vertical, AeroricSpace.xs + 1)
+        .help("\(ReviewPanelModel.ruleLine(rule))\n\(rule.text)")
+        .accessibilityElement(children: .combine)
     }
 
     private func switchRow(_ title: String, symbol: String, isOn: Bool, help: String, id: String,

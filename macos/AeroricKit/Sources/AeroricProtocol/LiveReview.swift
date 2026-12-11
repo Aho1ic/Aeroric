@@ -20,6 +20,8 @@ public struct LiveReviewCard: Equatable, Sendable {
     public var compare: LiveRoundCompare?
     /// E2 (2026-11-26): the fact check of this round's findings.
     public var factCheck: LiveFactCheck?
+    /// 目检 1211e: which review of the task this is; 0 when unknown.
+    public var sequence: Int = 0
 
     public init(reviewId: String, round: Int = 1, state: String, turnId: String = "", reviewerTaskId: String? = nil,
                 reviewerLabel: String = "", sameFamily: Bool = false, findings: [LiveReviewFinding] = [],
@@ -258,6 +260,7 @@ extension LiveReviewCard {
         card.coverage = f["coverage"].flatMap(LiveReviewCoverage.decode)
         card.compare = f["compare"].flatMap(LiveRoundCompare.decode)
         card.factCheck = f["factCheck"].flatMap(LiveFactCheck.decode)
+        card.sequence = f["sequence"]?.numberText.flatMap { Int($0) } ?? 0
         return card
     }
 }

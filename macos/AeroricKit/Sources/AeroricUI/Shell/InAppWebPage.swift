@@ -8,9 +8,15 @@ import WebKit
 /// cookies past the tab or sees the person's browser sign-ins; no script
 /// bridge into the app. Links inside it stay in it; a page asking for a new
 /// window opens in the same tab.
+///
+/// 2026-12-11 (user): the page lives in `InAppWebTabs` until its tab is
+/// closed, so switching to another tab and back shows it as it was instead
+/// of loading it again.
 struct InAppWebPage: View {
     let url: URL
-    @State private var page = WebPageState()
+    /// Which tab this is; the page is kept under this key.
+    let key: String
+    private var page: WebPageState { InAppWebTabs.shared.state(for: key) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -60,7 +66,7 @@ struct InAppWebPage: View {
                 }
             }
             Divider()
-            WebPageView(url: url, page: page)
+            WebPageView(url: url, key: key)
         }
         .accessibilityIdentifier("web.page")
     }
@@ -80,16 +86,36 @@ final class WebPageState {
     @ObservationIgnored var observations: [NSKeyValueObservation] = []
 }
 
-private struct WebPageView: NSViewRepresentable {
-    let url: URL
-    let page: WebPageState
+/// Web views of open tabs, kept while the tab is open (2026-12-11). A
+/// view taken off screen keeps its page, scroll position and history; it is
+/// let go only when its tab closes.
+@MainActor
+public final class InAppWebTabs {
+    public static let shared = InAppWebTabs()
+    private var states: [String: WebPageState] = [:]
+    private var views: [String: WKWebView] = [:]
+    private var coordinators: [String: WebPageCoordinator] = [:]
 
-    func makeNSView(context: Context) -> WKWebView {
+    /// The key a tab's page is kept under.
+    public nonisolated static func key(projectID: String, path: String) -> String { "\(projectID)\n\(path)" }
+
+    func state(for key: String) -> WebPageState {
+        if let state = states[key] { return state }
+        let state = WebPageState()
+        states[key] = state
+        return state
+    }
+
+    /// The tab's web view, made and loaded on first use.
+    func view(for key: String, url: URL) -> WKWebView {
+        if let view = views[key] { return view }
+        let page = state(for: key)
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         let view = WKWebView(frame: .zero, configuration: configuration)
-        view.navigationDelegate = context.coordinator
-        view.uiDelegate = context.coordinator
+        let coordinator = WebPageCoordinator()
+        view.navigationDelegate = coordinator
+        view.uiDelegate = coordinator
         view.allowsBackForwardNavigationGestures = true
         view.setAccessibilityIdentifier("web.view")
         page.view = view
@@ -113,33 +139,88 @@ private struct WebPageView: NSViewRepresentable {
             view.observe(\.url) { web, _ in update(web) },
         ]
         view.load(URLRequest(url: url))
+        views[key] = view
+        coordinators[key] = coordinator
         return view
     }
 
-    func updateNSView(_ view: WKWebView, context: Context) {}
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
-        /// Only web addresses load here; anything else (mailto:, an app's
-        /// own scheme) goes to the system.
-        func webView(_ webView: WKWebView,
-                     decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
-            guard let url = navigationAction.request.url else { return .cancel }
-            switch url.scheme?.lowercased() {
-            case "http", "https", "about", "blob", "data":
-                return .allow
-            default:
-                if url.scheme?.lowercased() == "mailto" { NSWorkspace.shared.open(url) }
-                return .cancel
-            }
+    /// The tab closed: stop the page and let it go.
+    public func close(_ key: String) {
+        if let view = views.removeValue(forKey: key) {
+            view.stopLoading()
+            view.removeFromSuperview()
         }
+        states.removeValue(forKey: key)?.observations = []
+        coordinators.removeValue(forKey: key)
+    }
+}
 
-        /// A link asking for a new window opens in this tab.
-        func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
-                     for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-            if navigationAction.targetFrame == nil { webView.load(navigationAction.request) }
-            return nil
+private struct WebPageView: NSViewRepresentable {
+    let url: URL
+    let key: String
+
+    /// Hosts the kept web view so SwiftUI can take the host away without
+    /// touching the page.
+    func makeNSView(context: Context) -> WebHostView {
+        let host = WebHostView()
+        attach(to: host)
+        return host
+    }
+
+    func updateNSView(_ host: WebHostView, context: Context) {
+        if host.subviews.first !== InAppWebTabs.shared.view(for: key, url: url) { attach(to: host) }
+    }
+
+    private func attach(to host: WebHostView) {
+        let view = InAppWebTabs.shared.view(for: key, url: url)
+        host.subviews.forEach { $0.removeFromSuperview() }
+        view.removeFromSuperview()
+        // The page keeps its last size until the host has a real one, so a
+        // tab coming back is not laid out at zero width first (目检 1210i:
+        // the text shifted a little after switching back).
+        host.addSubview(view)
+        host.needsLayout = true
+    }
+}
+
+/// Sizes the web view to itself, but never to an empty frame.
+final class WebHostView: NSView {
+    override func layout() {
+        super.layout()
+        fit()
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        fit()
+    }
+
+    private func fit() {
+        guard bounds.width > 1, bounds.height > 1, let page = subviews.first else { return }
+        if page.frame != bounds { page.frame = bounds }
+    }
+}
+
+@MainActor
+final class WebPageCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+    /// Only web addresses load here; anything else (mailto:, an app's
+    /// own scheme) goes to the system.
+    func webView(_ webView: WKWebView,
+                 decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
+        guard let url = navigationAction.request.url else { return .cancel }
+        switch url.scheme?.lowercased() {
+        case "http", "https", "about", "blob", "data":
+            return .allow
+        default:
+            if url.scheme?.lowercased() == "mailto" { NSWorkspace.shared.open(url) }
+            return .cancel
         }
+    }
+
+    /// A link asking for a new window opens in this tab.
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if navigationAction.targetFrame == nil { webView.load(navigationAction.request) }
+        return nil
     }
 }

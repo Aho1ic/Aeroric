@@ -32,6 +32,16 @@ final class ArtifactPanelTests: XCTestCase {
         XCTAssertEqual(ArtifactText.versionLine(version(3, withdrawn: true)), "第 3 版 · 已撤回")
     }
 
+    /// 目检 1210i: Markdown and plain text wrap; code keeps its lines.
+    func testProseWrapsAndCodeDoesNot() {
+        XCTAssertTrue(ArtifactText.isProse("report.md · 第 1 版"))
+        XCTAssertTrue(ArtifactText.isProse("notes.TXT · 第 2 版"))
+        XCTAssertFalse(ArtifactText.isProse("stats.py · 第 1 版"))
+        XCTAssertFalse(ArtifactText.isProse("Makefile · 第 1 版"))
+        XCTAssertEqual(String(ArtifactText.inlineMarkdown("`mean(values)` returns\nthe mean").characters),
+                       "mean(values) returns\nthe mean")
+    }
+
     func testTwoVersionsCompareLineByLineAndLongSameRunsFold() {
         let same = (1...20).map { "line \($0)" }
         let older = (same + ["old tail"]).joined(separator: "\n")

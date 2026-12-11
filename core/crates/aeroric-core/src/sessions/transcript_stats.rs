@@ -739,8 +739,12 @@ pub fn claude(lines: &[String]) -> Option<TranscriptStats> {
                         if let Some(turn) = stats.turns.last_mut() {
                             turn.interrupted = true;
                         }
-                    } else if value["isMeta"] != true {
-                        // A later turn began: the cut one was stopped.
+                    } else if value["isMeta"] != true
+                        && !super::claude::is_task_notification(&value, message)
+                    {
+                        // A later turn began: the cut one was stopped. A
+                        // background task's report is not one: Claude goes on
+                        // by itself, and history folds it into this turn.
                         if worked && waiting {
                             if let Some(turn) = stats.turns.last_mut() {
                                 turn.interrupted |= !turn.failed;

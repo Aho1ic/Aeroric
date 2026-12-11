@@ -33,6 +33,11 @@ pub const CONTENT_BOUNDARY: &str =
 
 const OPTION_MAC_ONLY: &str = "macOnly";
 
+/// 动作发出后先等这么久再读回（2026-12-11 前是固定 400 ms）。
+const SETTLE_MS: u64 = 120;
+/// 读回没看到变化时，再等这么久读一次。
+const SETTLE_RETRY_MS: u64 = 250;
+
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -422,10 +427,10 @@ impl Computers {
     }
 
     fn by_label(by: &str) -> &'static str {
-        if by == "phone" {
-            "手机"
-        } else {
-            "Mac"
+        match by {
+            "phone" => "手机",
+            crate::browser::service::FULL_ACCESS_BY => "“完全权限”设置",
+            _ => "Mac",
         }
     }
 
@@ -1077,7 +1082,9 @@ impl Computers {
         match outcome {
             Outcome::Done(_) => {
                 let _serial = serial;
-                tokio::time::sleep(Duration::from_millis(400)).await;
+                // 2026-12-11 (user: clicks were slow): a short settle, not a
+                // fixed 400 ms; `finish_action` reads again if nothing moved yet.
+                tokio::time::sleep(Duration::from_millis(SETTLE_MS)).await;
                 self.finish_action(
                     ws,
                     &engine,
@@ -1118,15 +1125,41 @@ impl Computers {
     ) -> Value {
         // 读回用和“动作前”同样的 query，两棵树才可比。
         let query = before.as_ref().and_then(|(q, _)| q.clone());
-        let after = engine
-            .observe(target.pid, target.window_id, query.as_deref(), false)
-            .await
-            .ok();
-        let changed = match (&before, &after) {
+        let read = || engine.observe(target.pid, target.window_id, query.as_deref(), false);
+        let differs = |after: &Option<super::engine::Observed>| match (&before, after) {
             (Some((_, b)), Some(a)) => *b != a.tree,
             _ => false,
         };
+        let mut after = read().await.ok();
+        if !differs(&after) {
+            // A slower window: one more look before calling it unknown.
+            tokio::time::sleep(Duration::from_millis(SETTLE_RETRY_MS)).await;
+            after = read().await.ok();
+        }
+        let changed = differs(&after);
         ws.contract.lock().after_action();
+        // 2026-12-11 (user): the read-back is the next observation. Its refs
+        // are live, so the Agent can act again without a computer_observe
+        // round trip of its own.
+        let fresh = after.as_ref().map(|a| {
+            {
+                let mut c = ws.contract.lock();
+                c.record_snapshot(Snapshot {
+                    id: a.snapshot_id.clone(),
+                    pid: target.pid,
+                    window_id: target.window_id,
+                    revision: a.revision,
+                    generation: 0,
+                    rows: rows_of(&a.tree),
+                });
+                c.workspace_mut().window_title = Some(a.window_title.clone());
+            }
+            *ws.last_tree.lock() = Some((query.clone(), a.tree.clone()));
+            format!(
+                "\n窗口：{}\n快照：{}（元素引用写成 {}:<行号>；下一步可以直接用）\n{CONTENT_BOUNDARY}\n<<<窗口内容\n{}\n窗口内容>>>\n",
+                a.window_title, a.snapshot_id, a.snapshot_id, a.tree
+            )
+        });
         r.layer = if changed {
             ReceiptLayer::Confirmed
         } else {
@@ -1148,11 +1181,18 @@ impl Computers {
         } else {
             "读回没看到窗口变化（状态不明：可能没生效，也可能变化不在这个窗口里），请 computer_observe 看看"
         };
-        text(format!(
-            "已{}{}；{readback}。旧的元素引用都已失效，下一步先 computer_observe。",
-            planned.label,
-            note.unwrap_or("")
-        ))
+        match fresh {
+            Some(tree) => text(format!(
+                "已{}{}；{readback}。旧的元素引用都已失效，下面是动作后的窗口。{tree}",
+                planned.label,
+                note.unwrap_or("")
+            )),
+            None => text(format!(
+                "已{}{}；{readback}。旧的元素引用都已失效，下一步先 computer_observe。",
+                planned.label,
+                note.unwrap_or("")
+            )),
+        }
     }
 
     /// 后台做不到：发置前卡片（只能在 Mac 上批），批准后用临时 driver 在前台执行这一次。

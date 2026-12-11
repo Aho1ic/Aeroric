@@ -99,8 +99,6 @@ public struct ProjectSidebar: View {
     private var projectItems: [SidebarItem] { items.filter { $0.group == .projects } }
     private var importItems: [SidebarItem] { items.filter { $0.group == .imports } }
     @State private var importsExpanded = true
-    private var archivedItems: [SidebarItem] { items.filter { $0.group == .archived } }
-    @State private var archivedExpanded = false
     private var shell: NativePanelGeometry.MainShell { NativePanelGeometry.mainShell }
 
     public var body: some View {
@@ -228,7 +226,6 @@ public struct ProjectSidebar: View {
                             }
                         }
                         if !visibleImports.isEmpty { importsGroup }
-                        if !archivedItems.isEmpty { archivedGroup }
                     }
                     .padding(.horizontal, AeroricSpace.m)
                     .padding(.bottom, AeroricSpace.m)
@@ -413,18 +410,6 @@ public struct ProjectSidebar: View {
                 }
                 .help(item.path.map { "\(item.title)\n\($0)" } ?? item.title)
                 .accessibilityIdentifier("sidebar.item.\(item.id)")
-            }
-        }
-    }
-
-    /// Archived sessions, collapsed by default; 取消归档 puts a row back.
-    @ViewBuilder private var archivedGroup: some View {
-        collapsibleHeader("已归档 · \(archivedItems.count)", expanded: $archivedExpanded,
-                          identifier: "sidebar.group.archived")
-        if archivedExpanded {
-            ForEach(archivedItems) { item in
-                sessionTreeRow(item, archived: true)
-                    .opacity(0.75)
             }
         }
     }
@@ -642,7 +627,8 @@ public struct ProjectSidebar: View {
             .accessibilityIdentifier("sidebar.settings")
             if let budgetBook { ResumeAllButton(book: budgetBook) }
             Spacer(minLength: AeroricSpace.xs)
-            if let phase {
+            // Connected is the normal state and says nothing; only trouble shows.
+            if let phase, DetailState.resolve(phase) != .empty {
                 ConnectionIndicator(phase: phase, text: phaseText)
             }
         }

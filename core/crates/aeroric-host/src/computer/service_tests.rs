@@ -454,6 +454,48 @@ async fn refs_die_after_any_action() {
     assert_eq!(r.params.text_len, Some(2));
 }
 
+/// 2026-12-11: the read-back after an action is the next observation; its
+/// refs work at once, so a run of steps needs no computer_observe between.
+#[tokio::test]
+async fn the_read_back_hands_over_fresh_refs() {
+    let f = fixture();
+    let snap = opened(&f).await;
+    let typed =
+        f.c.act(
+            "t",
+            "p",
+            ActParams {
+                action: Some(ComputerActKind::Type),
+                element: Some(format!("{snap}:3")),
+                text: Some("你好".into()),
+                ..ActParams::default()
+            },
+        )
+        .await;
+    let text = typed["text"].as_str().unwrap();
+    assert!(text.contains("下面是动作后的窗口"), "{typed}");
+    let fresh = text
+        .split("快照：")
+        .nth(1)
+        .and_then(|rest| rest.split('（').next())
+        .unwrap()
+        .to_string();
+    assert_ne!(fresh, snap);
+    assert!(text.contains("AXButton \"格式\""), "{typed}");
+    let again =
+        f.c.act(
+            "t",
+            "p",
+            ActParams {
+                action: Some(ComputerActKind::Click),
+                element: Some(format!("{fresh}:6")),
+                ..ActParams::default()
+            },
+        )
+        .await;
+    assert_ne!(again["refused"], true, "{again}");
+}
+
 #[tokio::test]
 async fn typing_into_a_password_field_is_recorded_without_content() {
     let f = fixture();

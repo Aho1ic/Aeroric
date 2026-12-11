@@ -20,7 +20,7 @@ struct ReviewCard: View {
         VStack(alignment: .leading, spacing: AeroricSpace.s) {
             HStack(spacing: AeroricSpace.m) {
                 Image(systemName: "eye.trianglebadge.exclamationmark").foregroundStyle(AeroricColor.textSecondary)
-                Text("审查 · 第 \(card.round) 轮")
+                Text(ReviewText.title(card))
                     .font(.system(size: AeroricType.body, weight: .medium))
                     .lineLimit(1)
                     .fixedSize()
@@ -198,22 +198,38 @@ struct ReviewCard: View {
                 HStack(spacing: AeroricSpace.m) {
                     let (word, tint) = ReviewText.severity(finding.severity)
                     CheckpointBadge(text: word, tint: tint)
+                    // 目检 1211e: two lines, so the fix the finding asks
+                    // for is read without opening it.
                     Text(ReviewText.line(finding))
                         .font(.system(size: AeroricType.secondary))
                         .foregroundStyle(AeroricColor.text)
-                        .lineLimit(1)
+                        .lineLimit(2)
                         .truncationMode(.tail)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if let (answer, tint) = ReviewText.decision(finding) {
                         CheckpointBadge(text: answer, tint: tint)
                     }
                 }
                 .padding(.horizontal, AeroricSpace.l)
-                .frame(height: 30)
-                .background(Capsule(style: .continuous).fill(AeroricColor.layer2))
-                .contentShape(Capsule(style: .continuous))
+                .padding(.vertical, 6)
+                .frame(minHeight: 30)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(AeroricColor.layer2))
+                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
             .buttonStyle(.plain)
+            .help(open ? "收起" : "点开看完整意见")
+            if !open, let answer = ReviewText.answer(finding) {
+                Text(answer)
+                    .font(.system(size: AeroricType.caption))
+                    .foregroundStyle(AeroricColor.textSecondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, AeroricSpace.l)
+                    .padding(.top, 2)
+            }
             if open {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(finding.text).textSelection(.enabled)
@@ -227,8 +243,8 @@ struct ReviewCard: View {
                     ForEach(ReviewText.notes(finding), id: \.self) { note in
                         Text(note).foregroundStyle(AeroricColor.textTertiary)
                     }
-                    if let reason = finding.reason {
-                        Text("答复：\(reason)").foregroundStyle(AeroricColor.textSecondary).textSelection(.enabled)
+                    if let answer = ReviewText.answer(finding) {
+                        Text(answer).foregroundStyle(AeroricColor.textSecondary).textSelection(.enabled)
                     }
                 }
                 .font(.system(size: AeroricType.caption))
@@ -245,6 +261,19 @@ public enum ReviewText {
     /// the way back (目检 1204a V7 e).
     public static func showsPause(_ card: LiveReviewCard, paused: Bool) -> Bool {
         card.isOpen || paused
+    }
+
+    /// 目检 1211b: two loops both read "第 1 轮"; the file it looks at tells
+    /// them apart. "审查 · 第 1 轮 · stats.py", or "· 3 个文件".
+    public static func title(_ card: LiveReviewCard) -> String {
+        // 目检 1211e: from the second review on, which one it is.
+        let base = card.sequence > 1 ? "第 \(card.sequence) 次审查 · 第 \(card.round) 轮" : "审查 · 第 \(card.round) 轮"
+        let files = card.coverage?.files.filter { $0.state != "excluded" } ?? []
+        switch files.count {
+        case 0: return base
+        case 1: return "\(base) · \((files[0].path as NSString).lastPathComponent)"
+        default: return "\(base) · \(files.count) 个文件"
+        }
     }
 
     public static func reviewer(_ card: LiveReviewCard) -> String {
@@ -280,15 +309,52 @@ public enum ReviewText {
         switch finding.decision {
         case "adopt": return ("已采纳", AeroricColor.success)
         case "reject":
-            return (finding.reason.map { "驳回 · \(short($0))" } ?? "已驳回", AeroricColor.textSecondary)
+            return ("已驳回", AeroricColor.textSecondary)
         case "ask": return ("需要你定", AeroricColor.accent)
         default: return nil
         }
     }
 
-    /// A badge keeps one short line; the full reason shows when the row opens.
-    static func short(_ text: String) -> String {
-        text.count > 12 ? String(text.prefix(12)) + "…" : text
+    /// 目检 1211e: the writer answers findings with a JSON block
+    /// (`{"responses":[{"id","decision","reason"}]}`), which the transcript
+    /// showed raw above the review card that already says the same. The
+    /// block reads as a short list instead; any other text is left as it is.
+    public static func readableAnswer(_ text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var range: Range<String.Index>?
+        if trimmed.hasPrefix("{"), trimmed.hasSuffix("}") {
+            range = text.range(of: trimmed)
+        } else if let open = text.range(of: "```json"),
+                  let close = text.range(of: "```", range: open.upperBound..<text.endIndex) {
+            range = open.lowerBound..<close.upperBound
+        }
+        guard let range else { return nil }
+        var json = String(text[range])
+        if json.hasPrefix("```") {
+            json = json.replacingOccurrences(of: "```json", with: "").replacingOccurrences(of: "```", with: "")
+        }
+        guard let data = json.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let responses = object["responses"] as? [[String: Any]], !responses.isEmpty,
+              responses.allSatisfy({ $0["decision"] is String }) else { return nil }
+        let lines = responses.map { response -> String in
+            let decision = response["decision"] as? String ?? ""
+            let word = ["adopt": "采纳", "reject": "驳回", "ask": "请你定"][decision] ?? decision
+            let id = (response["id"] as? String) ?? (response["id"] as? Int).map(String.init) ?? "?"
+            let reason = (response["reason"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return "- \(id) · \(word)" + (reason.map { $0.isEmpty ? "" : "：\($0)" } ?? "")
+        }
+        let list = "答复审查意见：\n\n" + lines.joined(separator: "\n")
+        return text.replacingCharacters(in: range, with: list).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// 目检 1211d: the writer's answer, on its own line under a closed row.
+    /// It used to share the row's one line with the finding, cut to twelve
+    /// characters, so neither could be read.
+    public static func answer(_ finding: LiveReviewFinding) -> String? {
+        guard let reason = finding.reason?.trimmingCharacters(in: .whitespacesAndNewlines), !reason.isEmpty
+        else { return nil }
+        return "作者答复：\(reason)"
     }
 
     /// "client.rs:88 重试没有上限", with "（3 条相同）" when others were folded in.
@@ -387,6 +453,31 @@ public enum ReviewText {
         default: end = file.state
         }
         return "\(file.path) · \(end)"
+    }
+
+    /// 目检 1211c: the 要你处理 card's quote. Its title is the writer's long
+    /// session name, so the quote leads with what was stopped — the gravest
+    /// finding, its file, its first sentence — then the round and state.
+    public static func attention(_ card: LiveReviewCard) -> String {
+        let rank = ["blocker": 0, "major": 1, "minor": 2]
+        guard let top = card.findings.min(by: { (rank[$0.severity] ?? 3) < (rank[$1.severity] ?? 3) }) else {
+            let title = self.title(card)
+            let file = title.components(separatedBy: " · ").dropFirst(2).first
+            return [file, summary(card)].compactMap { $0 }.joined(separator: " · ")
+        }
+        var head = severity(top.severity).0
+        if let file = top.file, !file.isEmpty { head += " · \((file as NSString).lastPathComponent)" }
+        return "\(head)：\(firstSentence(top.text))\n\(summary(card))"
+    }
+
+    /// Up to the first full stop, at most 60 characters.
+    static func firstSentence(_ text: String) -> String {
+        let flat = text.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces)
+        var sentence = flat
+        if let stop = flat.firstIndex(where: { "。！？".contains($0) }) {
+            sentence = String(flat[...stop])
+        }
+        return sentence.count > 60 ? String(sentence.prefix(59)) + "…" : sentence
     }
 
     /// The progress page's one-line summary of the latest loop.

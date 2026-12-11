@@ -64,7 +64,7 @@ final class DelegationTextTests: XCTestCase {
         XCTAssertEqual(first.json, .object(["agent": .string("codex"), "agentConfigId": .string("magpie"),
                                             "model": .string("gpt-6.2-sol")]))
         XCTAssertEqual(model.agentTitle(DelegationPanelModel.pick(magpie, model: "gpt-6.2-mini"), hasRole: false),
-                       "Magpie · gpt-6.2-mini")
+                       "Magpie · Codex · gpt-6.2-mini")
         XCTAssertEqual(model.agentTitle(.named(agent: "claude", agentConfigId: "gone", model: nil), hasRole: false),
                        "配置 gone（现在不能用）")
         XCTAssertEqual(model.agentTitle(.named(agent: "codex"), hasRole: false), DelegationText.agentLabel("codex"))
@@ -84,7 +84,14 @@ final class DelegationTextTests: XCTestCase {
         XCTAssertEqual(DelegationText.contract(card), "Codex · 隔离 · 只读 · 会话发起")
         XCTAssertEqual(DelegationText.state(card).0, "已回报")
         XCTAssertEqual(DelegationText.summary(card), "委派 · 调研员 · 已回报 · 验收 1/1")
+        // 目检 1210i: a failed criterion turns the badge from green 已回报.
+        var failed = card
+        failed.acceptance = [LiveDelegationAcceptance(id: "a1", text: "给出示例", state: "failed")]
+        XCTAssertEqual(DelegationText.state(failed).0, "已回报 · 验收未过")
         XCTAssertEqual(DelegationText.firstLine(card.result ?? ""), "结论")
+        // 目检 1211b: a link keeps its text; code marks go.
+        XCTAssertEqual(DelegationText.firstLine("已完成，仅新增 [notes.md](/Users/x/notes.md)。`test -f` 通过"),
+                       "已完成，仅新增 notes.md。test -f 通过")
         XCTAssertEqual(DelegationText.footnote(card), "没有可核对的证据 · 没有验收条款，建议继续拆分")
         XCTAssertTrue(card.canSend)
         card.state = "overBudget"
@@ -264,5 +271,47 @@ final class DelegationTextTests: XCTestCase {
         XCTAssertEqual(WorkPlanText.draftWorkspace(nil, roleWorkspace: "copy"), "按角色：在副本里写")
         XCTAssertEqual(WorkPlanText.draftWorkspace("shared", roleWorkspace: "readOnly"), "共享可写")
         XCTAssertEqual(WorkPlanText.draftWorkspace("readOnly", roleWorkspace: nil), "只读")
+    }
+
+    /// 目检 1211a: a card read from the host (the session's process was
+    /// released, so no update came) shows while it wants the user, and an
+    /// update replaces the one shown.
+    func testACardReadFromTheHostShowsAndUpdates() {
+        var model = LiveSessionModel(state: LiveSessionState(
+            taskId: "t", live: false, structured: true, family: "codex", sessionId: "th", turnActive: false,
+            pending: [], plan: [], model: "gpt-5", permission: "ask", effort: nil, contextUsed: nil,
+            contextLimit: nil, inputTokens: nil, outputTokens: nil, latestSeq: 0))
+        var card = LiveDelegationCard(
+            delegationId: "dg-1", childTaskId: "c", origin: "user", harnessLabel: "Codex",
+            contract: LiveDelegationContract(instruction: "写", contextMode: "brief", permission: "full_access",
+                                             workspace: "shared"),
+            state: "reported", result: "好了",
+            acceptance: [LiveDelegationAcceptance(id: "a1", text: "有文件", state: "passed")])
+        model.syncDelegation(card)
+        XCTAssertEqual(model.items.count, 1)
+        card.result = "好了，三条"
+        model.syncDelegation(card)
+        XCTAssertEqual(model.items.count, 1)
+        if case let .delegation(_, shown) = model.items[0] { XCTAssertEqual(shown.result, "好了，三条") } else { XCTFail() }
+        var done = card
+        done.delegationId = "dg-2"
+        done.sent = true
+        model.syncDelegation(done)
+        XCTAssertEqual(model.items.count, 1, "a card that wants nothing more stays out")
+    }
+
+    /// 目检 1211c: an older failed card and a newer one that was sent; a
+    /// reopened page shows both, oldest first, not only the failed one.
+    func testAReopenedPageShowsTheNewestCardEvenWhenDone() {
+        let failed = LiveDelegationCard(delegationId: "dg-old", parentTaskId: "t", state: "failed", createdMs: 1)
+        let sent = LiveDelegationCard(delegationId: "dg-new", parentTaskId: "t", state: "reported",
+                                      createdMs: 3, result: "好了", sent: true)
+        let quiet = LiveDelegationCard(delegationId: "dg-mid", parentTaskId: "t", state: "reported",
+                                       createdMs: 2, sent: true)
+        let other = LiveDelegationCard(delegationId: "dg-x", parentTaskId: "u", state: "failed", createdMs: 9)
+        XCTAssertFalse(sent.wantsUser)
+        XCTAssertEqual(LiveDelegationCard.shownOnOpen([sent, other, quiet, failed], task: "t").map(\.delegationId),
+                       ["dg-old", "dg-new"])
+        XCTAssertEqual(LiveDelegationCard.shownOnOpen([other], task: "t"), [])
     }
 }

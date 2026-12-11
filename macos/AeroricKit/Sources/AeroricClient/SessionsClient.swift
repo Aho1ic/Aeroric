@@ -62,8 +62,9 @@ public struct SessionsClient: Sendable {
     /// session.history（taskId 寻址）：返回 v1 契约的 SessionPage（协议层
     /// 解码）。G13：宿主按 task 持久化的 agent id 精确取根，客户端只传
     /// taskId，不做全量放行。
-    public func historyPage(taskId: String, cursor: String?) async throws -> SessionPage {
+    public func historyPage(taskId: String, cursor: String?, subagent: String? = nil) async throws -> SessionPage {
         var params: [String: JSONValue] = ["taskId": .string(taskId)]
+        if let subagent { params["subagent"] = .string(subagent) }
         if let cursor {
             params["cursor"] = .string(cursor)
         }
@@ -82,14 +83,15 @@ public struct SessionsClient: Sendable {
     /// frame). Stops after `maxPages`, keeping the newest; then `hasMore` and
     /// `nextCursor` say older messages remain (A6: the page offers them).
     /// `stats` and `unreadable` are the first page's.
-    public func fullHistory(taskId: String, maxPages: Int = historyPageStep) async throws -> SessionPage {
-        var page = try await historyPage(taskId: taskId, cursor: nil)
+    public func fullHistory(taskId: String, maxPages: Int = historyPageStep,
+                            subagent: String? = nil) async throws -> SessionPage {
+        var page = try await historyPage(taskId: taskId, cursor: nil, subagent: subagent)
         var messages = page.messages
         let stats = page.stats
         let unreadable = page.unreadable
         var pages = 1
         while page.hasMore, let cursor = page.nextCursor, pages < maxPages {
-            page = try await historyPage(taskId: taskId, cursor: cursor)
+            page = try await historyPage(taskId: taskId, cursor: cursor, subagent: subagent)
             messages = page.messages + messages
             pages += 1
         }

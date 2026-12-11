@@ -20,6 +20,8 @@ struct FakeHost {
     /// E2: what the analysis model answers the fact check, and what it was asked.
     fact_answer: Mutex<Option<Result<String, String>>>,
     fact_asked: Mutex<Vec<String>>,
+    /// 目检 1211c: the label the chosen reviewer has now.
+    label_now: Mutex<Option<String>>,
 }
 
 impl ReviewHost for FakeHost {
@@ -45,6 +47,9 @@ impl ReviewHost for FakeHost {
     fn prompt(&self, task_id: &str, text: String) -> Result<(), String> {
         self.sent.lock().push((task_id.into(), text));
         Ok(())
+    }
+    fn reviewer_label(&self, _parent: &str) -> Option<String> {
+        self.label_now.lock().clone()
     }
     fn fact_check(&self, _system: &str, user: &str) -> Result<FactCheckAnswer, String> {
         self.fact_asked.lock().push(user.to_string());
@@ -399,6 +404,38 @@ fn a_changed_reviewer_choice_starts_a_new_reviewer() {
     assert_eq!(rig.state(), ReviewState::Passed);
 }
 
+/// 目检 1211c: a reused reviewer's card names it as it is labelled now, not
+/// as the loop that started it was.
+#[test]
+fn a_reused_reviewer_takes_the_label_it_has_now() {
+    let rig = rig(false, false);
+    rig.settled("t1", "u1", Some(diff(&["src/a.rs"])), false);
+    rig.reviews.request("t1").unwrap();
+    rig.wait_reviewer();
+    rig.turn("rev-1", "v1", PASS);
+    assert!(rig
+        .reviews
+        .card("t1")
+        .unwrap()
+        .reviewer_label
+        .starts_with("Claude Code · sonnet"));
+
+    assert_eq!(rig.reviews.card("t1").unwrap().sequence, 1);
+    *rig.host.label_now.lock() = Some("Magpie · Codex · gpt-6.2-sol".into());
+    let next = rig.reviews.request("t1").unwrap();
+    // 目检 1211e: the second review of the task says so.
+    assert_eq!((next.round, next.sequence), (1, 2));
+    assert_eq!(rig.wait_sent(2)[1].0, "rev-1");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while rig.reviews.card("t1").unwrap().reviewer_label != "Magpie · Codex · gpt-6.2-sol" {
+        assert!(
+            Instant::now() < deadline,
+            "the reused reviewer kept its old label"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 #[test]
 fn a_turn_with_checks_waits_for_them_in_either_order() {
     let rig = rig(true, false);
@@ -540,6 +577,62 @@ fn findings_held_for_the_user_survive_a_restart() {
     assert_eq!(again.card("t1").unwrap().state, ReviewState::WaitingSend);
     assert_eq!(again.send("t1"), Ok(()));
     assert_eq!(again.card("t1").unwrap().state, ReviewState::WaitingCoder);
+}
+
+/// 目检 1211d: after a restart a loop that waits on the user is listed
+/// before anyone opens its task.
+#[test]
+fn a_rejected_blocker_is_listed_again_after_a_restart() {
+    let dir = super::super::checkpoint::store::tests::Scratch::new();
+    let rig = rig(true, true);
+    rig.reviews.set_dir(dir.path().to_path_buf());
+    rig.settled("t1", "u1", Some(diff(&["src/a.rs"])), false);
+    rig.wait_reviewer();
+    rig.turn("rev-1", "v1", BLOCKER);
+    assert_eq!(rig.state(), ReviewState::WaitingSend);
+    let file = dir.path().join("t1.json");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !std::fs::read_to_string(&file).is_ok_and(|s| s.contains("waitingSend")) {
+        assert!(Instant::now() < deadline, "the card was never saved");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::fs::write(dir.path().join(".t1.x.tmp"), b"half").unwrap();
+    let again = ReviewLoop::new(Arc::new(Quiet));
+    again.set_dir(dir.path().to_path_buf());
+    let waiting = again.waiting();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(
+        (waiting[0].0.as_str(), waiting[0].1.state),
+        ("t1", ReviewState::WaitingSend)
+    );
+    assert_eq!(again.parent_of("rev-1").as_deref(), Some("t1"));
+}
+
+/// 目检 1211a: after a host restart the tracker's last diff is gone; a
+/// request reviews the turn of the last round again (it had seen nothing).
+#[test]
+fn a_request_after_a_restart_reviews_the_last_round_again() {
+    let dir = super::super::checkpoint::store::tests::Scratch::new();
+    let rig = rig(true, false);
+    rig.reviews.set_dir(dir.path().to_path_buf());
+    rig.settled("t1", "u1", Some(diff(&["src/a.rs"])), false);
+    rig.wait_sent(1);
+    rig.turn("rev-1", "v1", BARE_PASS);
+    assert_eq!(rig.state(), ReviewState::Escalated);
+    let file = dir.path().join("t1.json");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !std::fs::read_to_string(&file).is_ok_and(|s| s.contains("escalated")) {
+        assert!(Instant::now() < deadline, "the card was never saved");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let again = ReviewLoop::new(Arc::new(Quiet));
+    again.set_dir(dir.path().to_path_buf());
+    again.set_host(Arc::clone(&rig.host) as Arc<dyn ReviewHost>);
+    let card = again.request("t1").unwrap();
+    assert_eq!(
+        (card.turn_id.as_str(), card.state),
+        ("u1", ReviewState::Reviewing)
+    );
 }
 
 /// C 批 (2026-11-08): the reviewer is told what in the diff may weaken its

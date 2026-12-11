@@ -512,13 +512,29 @@ struct DiscussionSetup: View {
             Text(DiscussionText.member(member, targets: targets))
                 .font(.system(size: AeroricType.body, weight: .medium))
                 .lineLimit(1)
-            TextField("角度（可选），如 反对方、关注性能", text: Binding(
-                get: { members.indices.contains(index) ? members[index].angle : "" },
-                set: { if members.indices.contains(index) { members[index].angle = $0 } }))
-                .textFieldStyle(.plain)
-                .font(.system(size: AeroricType.caption))
-                .foregroundStyle(AeroricColor.textSecondary)
-                .accessibilityIdentifier("discussion.member.\(index).angle")
+                .layoutPriority(1)
+            // 1210f: the name and the angle ran together as one label. A
+            // hairline and the field's own inset ground set the editable
+            // part apart.
+            Rectangle()
+                .fill(AeroricColor.separator2)
+                .frame(width: 0.5, height: 14)
+            HStack(spacing: AeroricSpace.xs) {
+                Image(systemName: "scope")
+                    .font(.system(size: AeroricType.caption))
+                    .foregroundStyle(AeroricColor.textTertiary)
+                    .accessibilityHidden(true)
+                TextField("角度（可选），如 反对方、关注性能", text: Binding(
+                    get: { members.indices.contains(index) ? members[index].angle : "" },
+                    set: { if members.indices.contains(index) { members[index].angle = $0 } }))
+                    .textFieldStyle(.plain)
+                    .font(.system(size: AeroricType.caption))
+                    .foregroundStyle(AeroricColor.textSecondary)
+                    .accessibilityIdentifier("discussion.member.\(index).angle")
+            }
+            .padding(.horizontal, AeroricSpace.s)
+            .frame(height: 20)
+            .background(Capsule(style: .continuous).fill(AeroricColor.layer2))
             Button(index == moderator ? (review ? "作者" : "主持人") : (review ? "设为作者" : "设为主持人")) {
                 moderator = index
             }

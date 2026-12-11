@@ -14,6 +14,14 @@ public protocol ComputerActions: Sendable {
     func computerSettings(projectId: String) async throws -> LiveProjectComputer
     func computerSetEnabled(projectId: String, enabled: Bool) async throws -> LiveProjectComputer
     func computerRevokeGrant(projectId: String, bundleId: String) async throws -> LiveProjectComputer
+    /// 2026-12-11: 电脑和浏览器完全权限 (off unless turned on).
+    func agentFullAccess() async throws -> Bool
+    func setAgentFullAccess(_ enabled: Bool) async throws -> Bool
+}
+
+public extension ComputerActions {
+    func agentFullAccess() async throws -> Bool { false }
+    func setAgentFullAccess(_ enabled: Bool) async throws -> Bool { false }
 }
 
 public enum ComputerText {

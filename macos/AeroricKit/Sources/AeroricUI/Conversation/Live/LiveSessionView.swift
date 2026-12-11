@@ -176,11 +176,6 @@ public struct LiveSessionView: View {
                     .overlay(alignment: .top) {
                         VStack(spacing: AeroricSpace.xs) {
                             if let upgrades { AgentUpdateCapsule(book: upgrades, family: store.family) }
-                            let pending = TurnLedgerText.pending(store.turnRecords)
-                            if pending > 0 {
-                                TurnPendingCapsule(count: pending) { turnScroll = earliestPendingTurn }
-                                    .padding(.top, AeroricSpace.s)
-                            }
                         }
                         .background(GeometryReader { geometry in
                             Color.clear.preference(key: TopCapsulesHeightKey.self, value: geometry.size.height)
@@ -630,9 +625,15 @@ public struct LiveSessionView: View {
                         .accessibilityIdentifier("session.live.stall")
                 }
             }
+            // 目检 1211d: "N 轮待验收" floated over the conversation and hid
+            // the card headers under it; it sits in the bar above the composer.
+            let pending = TurnLedgerText.pending(store.turnRecords)
             if !store.turnActive, let changes = store.model?.lastTurnChanges {
                 HStack(alignment: .firstTextBaseline, spacing: AeroricSpace.s) {
                     LiveTurnChangesRow(changes: changes)
+                    if pending > 0 {
+                        TurnPendingCapsule(count: pending) { turnScroll = earliestPendingTurn }
+                    }
                     Button {
                         Task { await store.requestReview() }
                     } label: {
@@ -650,6 +651,11 @@ public struct LiveSessionView: View {
                         .padding(.trailing, AeroricSpace.l)
                     }
                 }
+            }
+            else if pending > 0 {
+                TurnPendingCapsule(count: pending) { turnScroll = earliestPendingTurn }
+                    .padding(.horizontal, AeroricSpace.l)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             if let check = store.model?.lastAutoCheck {
                 LiveAutoCheckRow(check: check, stale: check.isStale(given: store.model?.lastTurnChanges)) { report in

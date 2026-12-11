@@ -28,6 +28,25 @@ pub fn is_interrupt_marker(message: &serde_json::Value) -> bool {
     text.is_some_and(|t| t.trim_start().starts_with("[Request interrupted by user"))
 }
 
+/// Claude's report that a background command or subagent finished
+/// (`<task-notification>…`), written as a "user" line with
+/// `origin.kind = "task-notification"`. Claude starts a turn of its own on
+/// it; the person typed nothing (2026-12-11: after a 402 each one showed up
+/// as a message from the person).
+pub fn is_task_notification(line: &serde_json::Value, message: &serde_json::Value) -> bool {
+    if line.pointer("/origin/kind").and_then(|k| k.as_str()) == Some("task-notification") {
+        return true;
+    }
+    let text = match message.get("content") {
+        Some(serde_json::Value::String(s)) => Some(s.as_str()),
+        Some(serde_json::Value::Array(blocks)) => blocks
+            .iter()
+            .find_map(|b| b.get("text").and_then(|t| t.as_str())),
+        _ => None,
+    };
+    text.is_some_and(|t| t.trim_start().starts_with("<task-notification>"))
+}
+
 pub fn parse_claude_session_line(line: &str, messages: &mut Vec<SessionMessage>) {
     let Ok(val) = serde_json::from_str::<serde_json::Value>(line) else {
         return;
@@ -53,6 +72,7 @@ pub fn parse_claude_session_line(line: &str, messages: &mut Vec<SessionMessage>)
 
     match msg_type {
         "user" if is_interrupt_marker(message) => {}
+        "user" if is_task_notification(&val, message) => {}
         "user" => {
             let parts = claude_user_content(message.get("content"));
             if !parts.is_empty() {

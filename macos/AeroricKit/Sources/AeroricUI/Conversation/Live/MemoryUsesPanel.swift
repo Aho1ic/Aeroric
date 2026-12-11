@@ -122,11 +122,13 @@ struct MemoryUsesSection: View {
                     .font(.system(size: AeroricType.caption))
                     .foregroundStyle(AeroricColor.textTertiary)
                     .frame(width: 14)
+                // 目检 1210i: one line showed only the openings, which look alike.
                 Text(use.item.text)
                     .font(.system(size: AeroricType.secondary))
                     .foregroundStyle(MemoryUsesText.state(use.item) == nil ? AeroricColor.text : AeroricColor.textSecondary)
-                    .lineLimit(1)
+                    .lineLimit(2)
                     .truncationMode(.tail)
+                    .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if let state = MemoryUsesText.state(use.item) {
                     CheckpointBadge(text: state, tint: AeroricColor.textSecondary)
@@ -138,11 +140,13 @@ struct MemoryUsesSection: View {
                     .fixedSize()
             }
             .padding(.horizontal, AeroricSpace.l)
-            .frame(height: 30)
-            .background(Capsule(style: .continuous).fill(AeroricColor.layer2))
-            .contentShape(Capsule(style: .continuous))
+            .padding(.vertical, 6)
+            .frame(minHeight: 30)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(AeroricColor.layer2))
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.plain)
+        .help(use.item.text)
         .help(MemoryUsesText.help(use))
         .accessibilityIdentifier("progress.memory.\(use.item.id)")
     }

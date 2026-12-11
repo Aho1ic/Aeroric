@@ -68,7 +68,21 @@ struct PickerMenuList: View {
     let identifier: String
     let onSelect: (String) -> Void
     @State private var highlighted: String?
+    @State private var edges = CutEdges()
     @FocusState private var focused: Bool
+
+    /// The tallest the list grows before it scrolls.
+    nonisolated static let maxHeight: CGFloat = 360
+    /// How far the fade at a cut edge reaches.
+    static let fade: CGFloat = 36
+
+    /// 目检 1210i: a straight ramp still left a faint half row at the very
+    /// edge. Fade fast, then keep the last third fully clear.
+    static func fadeStops(cut: Bool) -> [Gradient.Stop] {
+        guard cut else { return [.init(color: .black, location: 0), .init(color: .black, location: 1)] }
+        return [.init(color: .black, location: 0), .init(color: .black.opacity(0.35), location: 0.35),
+                .init(color: .clear, location: 0.68), .init(color: .clear, location: 1)]
+    }
 
     private var enabledIDs: [String] {
         menu.sections.flatMap(\.options).filter(\.isEnabled).map(\.id)
@@ -94,19 +108,43 @@ struct PickerMenuList: View {
                     ForEach(section.options) { option in row(option) }
                 }
                 if let note = menu.note {
-                    Label(note, systemImage: "info.circle")
-                        .font(.system(size: AeroricType.secondary))
-                        .foregroundStyle(AeroricColor.textSecondary)
-                        .padding(AeroricSpace.l)
+                    // 1211 (user): a quiet footnote under the rows, not a row
+                    // of its own.
+                    Text(note)
+                        .font(.system(size: AeroricType.caption))
+                        .foregroundStyle(AeroricColor.textTertiary)
+                        .padding(.horizontal, AeroricSpace.m)
+                        .padding(.top, 2)
+                        .padding(.bottom, AeroricSpace.xs)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .padding(AeroricSpace.xs)
+            .background {
+                GeometryReader { geometry in
+                    Color.clear.preference(key: PickerContentFrame.self,
+                                           value: geometry.frame(in: .named(Self.space)))
+                }
+            }
         }
+        .coordinateSpace(name: Self.space)
+        .modifier(PickerScrollEdges(edges: $edges))
         .scrollIndicators(.hidden)
         .frame(width: width)
-        .frame(maxHeight: 360)
+        .frame(maxHeight: Self.maxHeight)
         .fixedSize(horizontal: false, vertical: true)
+        // 1210f: a long list cut mid-row read as clipped. Where rows go on
+        // past an edge, that edge fades, so the cut reads as "more here".
+        .mask {
+            VStack(spacing: 0) {
+                LinearGradient(stops: Self.fadeStops(cut: edges.top).reversed().map { .init(color: $0.color, location: 1 - $0.location) },
+                               startPoint: .top, endPoint: .bottom)
+                    .frame(height: Self.fade)
+                Color.black
+                LinearGradient(stops: Self.fadeStops(cut: edges.bottom), startPoint: .top, endPoint: .bottom)
+                    .frame(height: Self.fade)
+            }
+        }
         .focusable()
         .focusEffectDisabled()
         .focused($focused)
@@ -122,6 +160,15 @@ struct PickerMenuList: View {
             return .handled
         }
         .accessibilityIdentifier("\(identifier).menu")
+    }
+
+    static let space = "picker.list"
+
+    /// Which edges have rows past them, for a list `contentHeight` tall
+    /// scrolled `offset` down in a view `visible` tall.
+    nonisolated static func cutEdges(contentHeight: CGFloat, offset: CGFloat, visible: CGFloat) -> CutEdges {
+        guard visible > 0, contentHeight > visible + 1 else { return CutEdges() }
+        return CutEdges(top: offset > 1, bottom: offset + visible < contentHeight - 1)
     }
 
     private func move(_ step: Int) -> KeyPress.Result {
@@ -241,6 +288,43 @@ struct ModelMark: View {
             path.addQuadCurve(to: top, control: toward(CGPoint(x: rect.minX, y: rect.minY)))
             path.closeSubpath()
             return path
+        }
+    }
+}
+
+/// The picker list's frame in its scroll view, for the edge fades.
+struct PickerContentFrame: PreferenceKey {
+    static let defaultValue = CGRect.zero
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) { value = nextValue() }
+}
+
+/// The edges of a scrolling list with rows past them.
+struct CutEdges: Equatable, Sendable {
+    var top = false
+    var bottom = false
+}
+
+/// Keeps `edges` current as the list scrolls. 1210g: reading the list's
+/// frame through a preference never fired inside the popover (no fade at
+/// all), so macOS 15 and later read the scroll view's own geometry; 14 keeps
+/// the preference.
+private struct PickerScrollEdges: ViewModifier {
+    @Binding var edges: CutEdges
+
+    func body(content: Content) -> some View {
+        if #available(macOS 15.0, *) {
+            content.onScrollGeometryChange(for: CutEdges.self) { geometry in
+                PickerMenuList.cutEdges(contentHeight: geometry.contentSize.height,
+                                        offset: geometry.contentOffset.y + geometry.contentInsets.top,
+                                        visible: geometry.containerSize.height)
+            } action: { _, new in
+                edges = new
+            }
+        } else {
+            content.onPreferenceChange(PickerContentFrame.self) { frame in
+                edges = PickerMenuList.cutEdges(contentHeight: frame.height, offset: -frame.minY,
+                                                visible: PickerMenuList.maxHeight)
+            }
         }
     }
 }

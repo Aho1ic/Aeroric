@@ -1409,12 +1409,7 @@ impl Delegations {
         let collecting = state
             .text
             .get(&child)
-            .map(|m| {
-                m.iter()
-                    .map(|(_, t)| t.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
+            .map(|m| final_message(m.iter().map(|(_, t)| t.as_str())))
             .unwrap_or_default();
         let Some(entry) = find_mut(&mut state, parent, id) else {
             return;
@@ -1608,7 +1603,7 @@ impl Delegations {
                     let text = state
                         .text
                         .remove(task)
-                        .map(|m| m.into_iter().map(|(_, t)| t).collect::<Vec<_>>().join("\n"))
+                        .map(|m| final_message(m.iter().map(|(_, t)| t.as_str())))
                         .unwrap_or_default();
                     if let Some(entry) = find_mut(&mut state, &parent, &id) {
                         if matches!(
@@ -1888,6 +1883,29 @@ fn acceptance_obligations(acceptance: &[Acceptance]) -> Vec<Obligation> {
             checked_revision: None,
         })
         .collect()
+}
+
+/// The child's report is its last message of the turn (目检 1210i: the card
+/// said "我会先核对…", the preamble, instead of what it found).
+fn final_message<'a>(messages: impl Iterator<Item = &'a str>) -> String {
+    messages
+        .filter(|t| !t.trim().is_empty())
+        .last()
+        .unwrap_or_default()
+        .to_string()
+}
+
+#[cfg(test)]
+mod final_message_tests {
+    #[test]
+    fn the_report_is_the_last_message() {
+        let all = ["我会先核对。", "  ", "结论：三条都写好了。"];
+        assert_eq!(
+            super::final_message(all.into_iter()),
+            "结论：三条都写好了。"
+        );
+        assert_eq!(super::final_message(std::iter::empty()), "");
+    }
 }
 
 #[cfg(test)]

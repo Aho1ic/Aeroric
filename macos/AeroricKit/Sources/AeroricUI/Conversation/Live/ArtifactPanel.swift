@@ -15,6 +15,20 @@ public protocol ArtifactActions: Sendable {
 }
 
 public enum ArtifactText {
+    /// Inline Markdown of a prose file, whitespace kept; the text as it is
+    /// when it does not parse.
+    public static func inlineMarkdown(_ text: String) -> AttributedString {
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+    }
+
+    /// A title like "report.md · 第 1 版" names prose (Markdown, plain text).
+    public static func isProse(_ title: String) -> Bool {
+        let name = title.components(separatedBy: " · ").first ?? title
+        let ext = (name as NSString).pathExtension.lowercased()
+        return ["md", "markdown", "txt", "text", "rst", "adoc"].contains(ext)
+    }
+
     /// Rows shown before 显示全部.
     public static let shownAtFirst = 8
     /// The most a version view reads (the host's cap on one slice).
@@ -54,8 +68,8 @@ public enum ArtifactText {
     public static func versionLine(_ version: LiveArtifactVersion) -> String {
         var parts = ["第 \(version.version) 版"]
         if version.atMs > 0 {
-            parts.append(Date(timeIntervalSince1970: Double(version.atMs) / 1000)
-                .formatted(.dateTime.month().day().hour().minute()))
+            // 目检 1210i: "Dec 11 at 14:21" on an English system; say it in Chinese.
+            parts.append(CheckpointPanelText.time(Date(timeIntervalSince1970: Double(version.atMs) / 1000)))
         }
         var verdict = checks(version)
         if !version.withdrawn, let last = version.checks.last, !last.passed, !last.summary.isEmpty {
@@ -461,7 +475,7 @@ struct ArtifactVersionSheet: View {
                     .buttonStyle(AeroricCapsuleButtonStyle(.ghost, compact: true))
                     .keyboardShortcut(.cancelAction)
             }
-            ScrollView([.vertical, .horizontal]) {
+            ScrollView(prose ? .vertical : [.vertical, .horizontal]) {
                 content
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .textSelection(.enabled)
@@ -476,8 +490,19 @@ struct ArtifactVersionSheet: View {
         .frame(minWidth: 620, minHeight: 440)
     }
 
+    /// Prose wraps to the window; code keeps its lines and scrolls sideways.
+    private var prose: Bool { ArtifactText.isProse(viewing.title) }
+
     @ViewBuilder private var content: some View {
         switch viewing.body {
+        case let .text(text) where prose:
+            // 目检 1210i: two short paragraphs read as two endless lines.
+            // 1211a: inline Markdown (`code`, **bold**, links) is rendered,
+            // not shown as marks; line breaks stay as written.
+            Text(ArtifactText.inlineMarkdown(text))
+                .font(.system(size: AeroricType.body))
+                .lineSpacing(4)
+                .fixedSize(horizontal: false, vertical: true)
         case let .text(text):
             Text(text)
                 .font(.system(size: AeroricType.code, design: .monospaced))

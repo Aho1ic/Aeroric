@@ -95,4 +95,18 @@ final class NewSessionLayoutTests: XCTestCase {
         XCTAssertEqual(NewSessionHome.heading, "Propel ideas forward.")
         XCTAssertEqual(PropelMotto.words.count, PropelMotto.colors.count)
     }
+
+    /// 1210f: a long picker fades the edge rows go on past; a short one
+    /// does not fade at all.
+    func testPickerFadesOnlyTheEdgesWithRowsPastThem() {
+        let visible = PickerMenuList.maxHeight
+        func edges(_ height: CGFloat, _ offset: CGFloat) -> CutEdges {
+            PickerMenuList.cutEdges(contentHeight: height, offset: offset, visible: visible)
+        }
+        XCTAssertEqual(edges(200, 0), CutEdges())
+        XCTAssertEqual(edges(520, 0), CutEdges(top: false, bottom: true))
+        XCTAssertEqual(edges(520, 80), CutEdges(top: true, bottom: true))
+        XCTAssertEqual(edges(520, 160), CutEdges(top: true, bottom: false))
+        XCTAssertEqual(PickerMenuList.cutEdges(contentHeight: 520, offset: 0, visible: 0), CutEdges())
+    }
 }

@@ -97,9 +97,19 @@ public enum DriverLaunch {
             "--no-automation-prompts",
             "--no-permissions-gate",
         ]
-        if !overlay { args.append("--no-overlay") }
+        if overlay {
+            // 2026-12-11 (user: clicks looked slow): the agent cursor glides
+            // and dwells only briefly, so it no longer holds each click back.
+            args += ["--glide-ms", String(glideMs), "--dwell-ms", String(dwellMs)]
+        } else {
+            args.append("--no-overlay")
+        }
         return args
     }
+
+    /// How long the agent cursor glides to a target, and stays after a click.
+    public static let glideMs = 80
+    public static let dwellMs = 30
 
     /// 在继承的环境上加：嵌入模式、关遥测和更新检查、状态目录。
     public static func environment(base: [String: String], home: String, hostBundleId: String) -> [String: String] {

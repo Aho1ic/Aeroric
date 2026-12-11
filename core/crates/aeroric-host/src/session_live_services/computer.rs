@@ -90,8 +90,18 @@ pub(super) fn install_with(set: &mut ServiceSet, live: &Arc<Live>, port: Arc<dyn
             eprintln!("[aeroric-host] 清掉了 {pruned} 张过期的桌面关键帧");
         }
     }
-    let approvals: Arc<dyn Approvals> = Arc::clone(&live.executor) as Arc<dyn Approvals>;
+    // 2026-12-11: 完全权限 approves cards here instead of raising them.
+    let full = crate::browser::service::FullAccessApprovals::new(
+        Arc::clone(&live.executor) as Arc<dyn Approvals>,
+        super::full_access::switch(&live.context),
+    );
+    let approvals: Arc<dyn Approvals> = Arc::clone(&full) as Arc<dyn Approvals>;
     let computers = Computers::new(Arc::clone(&store), port, approvals);
+    {
+        let responder: Arc<dyn aeroric_core::sessions::live::host_approvals::HostResponder> =
+            Arc::clone(&computers) as _;
+        full.bind(Arc::downgrade(&responder));
+    }
     live.executor
         .host_approvals()
         .register(wire::PERMISSION_PREFIX, Arc::clone(&computers) as _);

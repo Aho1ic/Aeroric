@@ -44,6 +44,17 @@ extension SessionsClient {
         _ = try await connection.request("computer.overlaySet", params: .object(["enabled": .bool(enabled)]))
     }
 
+    /// 2026-12-11 设置 › 浏览器与电脑 › 完全权限: the Agent's desktop and
+    /// browser actions run without approval cards (payments still ask).
+    public func agentFullAccess() async throws -> Bool {
+        try await connection.request("agent.fullAccess.get", params: .object([:])).result["enabled"]?.boolValue ?? false
+    }
+
+    public func setAgentFullAccess(_ enabled: Bool) async throws -> Bool {
+        try await connection.request("agent.fullAccess.set", params: .object(["enabled": .bool(enabled)]))
+            .result["enabled"]?.boolValue ?? enabled
+    }
+
     public func computerSettings(projectId: String) async throws -> LiveProjectComputer {
         LiveProjectComputer.decode(try await connection.request(
             "computer.settings", params: .object(["projectId": .string(projectId)])).result)

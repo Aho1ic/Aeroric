@@ -348,7 +348,7 @@ struct TurnUndoSheet: View {
     }
 }
 
-/// "N 轮待验收" over the conversation; a click goes to the earliest one.
+/// "N 轮待验收" above the composer; a click goes to the earliest one.
 struct TurnPendingCapsule: View {
     let count: Int
     let action: () -> Void
@@ -362,11 +362,9 @@ struct TurnPendingCapsule: View {
                 .lineLimit(1)
                 .padding(.horizontal, AeroricSpace.l)
                 .frame(height: 24)
-                // It floats over the conversation: an opaque base keeps the
-                // text scrolling under it out of sight (2026-11-05).
+                // 目检 1211d: it sits in the bar above the composer now, no
+                // longer floating over the conversation, so no base or shadow.
                 .background(Capsule(style: .continuous).fill(AeroricColor.warning.opacity(0.14)))
-                .background(Capsule(style: .continuous).fill(AeroricColor.canvas))
-                .shadow(color: AeroricColor.shadow, radius: 4, y: 1)
         }
         .buttonStyle(.plain)
         .fixedSize()

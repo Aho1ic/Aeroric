@@ -228,6 +228,9 @@ struct TaskWorkspaceView: View {
     /// The live browser or desktop picture, opened from a session's card.
     struct ToolSheet: Identifiable { let task: String; let project: String; let tool: String; var id: String { task + tool } }
     @State private var toolSheet: ToolSheet?
+    /// 2026-12-11: a native subagent opened from 委派.
+    struct SubagentSheet: Identifiable { let task: String; let agent: LiveSubagent; var id: String { task + agent.id } }
+    @State private var subagentSheet: SubagentSheet?
     /// B4′: the selected task's checkpoint (进度), re-read while that tab shows.
     @State private var checkpoint: LiveCheckpoint?
     @State private var checkpointBranchOf: String?
@@ -482,6 +485,17 @@ struct TaskWorkspaceView: View {
             toolSheet = ToolSheet(task: taskID, project: project, tool: tool)
         }
         .sheet(item: $toolSheet) { toolView($0) }
+        .sheet(item: $subagentSheet) { sheet in
+            SubagentTranscriptSheet(
+                title: sheet.agent.shownTitle,
+                status: DelegationText.nativeStatus(sheet.agent.status),
+                load: {
+                    guard let client = services.sessionsClient else { throw AppServices.ProjectError.notConnected }
+                    let page = try await client.fullHistory(taskId: sheet.task, subagent: sheet.agent.id)
+                    return page.messages.map(SessionBlockMapping.message)
+                },
+                onClose: { subagentSheet = nil })
+        }
         .onReceive(NotificationCenter.default.publisher(for: .aeroricShowChanges)) { note in
             guard let taskID = note.userInfo?["taskID"] as? String, taskID == selectedTaskID,
                   let store = changesStore(for: taskID) else { return }
@@ -745,6 +759,8 @@ struct TaskWorkspaceView: View {
                     switch action {
                     case let .open(id):
                         services.requestedSelection = SessionNavigation.task(id)
+                    case let .openNative(agent):
+                        subagentSheet = SubagentSheet(task: taskID, agent: agent)
                     case let .bringBack(id):
                         originFor = id
                         services.requestedSelection = SessionNavigation.task(id)
@@ -1130,6 +1146,9 @@ struct TaskWorkspaceView: View {
     }
 
     private func closeTabNow(_ target: ResourcePreviewTarget) {
+        if target.kind == .web {
+            InAppWebTabs.shared.close(InAppWebTabs.key(projectID: target.projectID, path: target.path))
+        }
         if let next = resourceBook.close(target) { loadPreview(next) }
     }
 

@@ -399,6 +399,7 @@ public final class LiveSessionStore {
             let more = await poll()
             if more { continue }
             await followReview()
+            await followDelegations()
             let interval = connectionProblem != nil ? Self.retryInterval
                 : !wantsFastPolling ? Self.idleInterval
                 : TypingClock.isTyping ? Self.typingInterval : Self.fastInterval
@@ -687,10 +688,11 @@ public final class LiveSessionStore {
         await restoreDeliveries()
     }
 
-    /// CU F2: cards of this task's delegations that still want the user.
+    /// CU F2: cards of this task's delegations that still want the user, and
+    /// (目检 1211c) the newest one even when it is done.
     private func restoreDelegations() async {
         guard let cards = try? await actions.delegationCards(taskID: taskID) else { return }
-        for card in cards where card.parentTaskId == taskID && card.wantsUser {
+        for card in LiveDelegationCard.shownOnOpen(cards, task: taskID) {
             model?.restoreDelegation(card)
         }
     }
@@ -711,6 +713,20 @@ public final class LiveSessionStore {
         await refreshReview()
     }
     @ObservationIgnored private var reviewReadAt: ContinuousClock.Instant?
+
+    /// 目检 1211a: the same for delegation cards. A delegation started from
+    /// the panel while this session's process was released never reached
+    /// the page; its card showed only in 进度. Read them every few seconds.
+    private func followDelegations() async {
+        guard delegationsReadAt.map({ $0.duration(to: .now) >= .seconds(4) }) ?? true else { return }
+        delegationsReadAt = .now
+        guard let cards = try? await actions.delegationCards(taskID: taskID), var next = model else { return }
+        for card in cards where card.parentTaskId == taskID {
+            next.syncDelegation(card)
+        }
+        if next != model { model = next }
+    }
+    @ObservationIgnored private var delegationsReadAt: ContinuousClock.Instant?
 
     /// N4 D3: after a turn, history replaces the live rows once it has them.
     private func settleTurn() async {
