@@ -265,6 +265,7 @@ final class ReviewTextTests: XCTestCase {
         XCTAssertEqual(ReviewText.title(card), "第 3 次审查 · 第 1 轮 · 2 个文件")
         card.coverage = nil
         XCTAssertEqual(ReviewText.title(card), "第 3 次审查 · 第 1 轮")
+        XCTAssertEqual(ReviewText.summary(card), "第 3 次审查 · 第 1 轮 · 通过")
     }
 
     /// 目检 1211e: the writer's JSON answer reads as a list in the transcript.
@@ -275,6 +276,9 @@ final class ReviewTextTests: XCTestCase {
         XCTAssertEqual(ReviewText.readableAnswer(fenced), "改好了。\n答复审查意见：\n\n- r1 · 请你定：要你定")
         XCTAssertNil(ReviewText.readableAnswer("{\"a\":1}"))
         XCTAssertNil(ReviewText.readableAnswer("就是普通的回答。"))
+        // 目检 1211f: the prompt's template is not an answer.
+        let template = "处理完后，在回答末尾给一个 JSON 代码块：\n```json\n{\"responses\": [{\"id\": \"r1\", \"decision\": \"adopt|reject|ask\", \"reason\": \"驳回或待定时写理由\"}]}\n```"
+        XCTAssertNil(ReviewText.readableAnswer(template))
         XCTAssertNil(ReviewText.readableAnswer("```json\n{\"responses\":[]}\n```"))
     }
 

@@ -285,7 +285,9 @@ final class LiveSessionStoreTests: XCTestCase {
     }
 
     /// 目检 1208a: a review card with something left to press survives the
-    /// turn's end and the page reopening; a finished one gives way.
+    /// turn's end; a finished one gives way. 目检 1211f: a reopened page shows
+    /// the latest review whatever its state — its result was otherwise only
+    /// in 进度.
     func testAReviewCardWithSomethingToPressSurvivesHistoryAndReopening() async {
         for (state, stays) in [("reviewing", true), ("waitingSend", true), ("waitingCoder", true), ("escalated", true),
                                ("failed", true), ("interrupted", true), ("passed", false), ("settled", false)] {
@@ -293,7 +295,7 @@ final class LiveSessionStoreTests: XCTestCase {
             actions.review = LiveReviewCard(reviewId: "rv-1", state: state)
             let store = LiveSessionStore(taskID: "t", actions: actions)
             await store.open()
-            XCTAssertEqual(store.model?.items.map(\.id), stays ? ["review:rv-1"] : [], "\(state) on reopen")
+            XCTAssertEqual(store.model?.items.map(\.id), ["review:rv-1"], "\(state) on reopen")
             var model = LiveSessionModel(state: self.state(seq: 1))
             _ = model.apply(LiveUpdatesBatch(updates: [update(2, .review(LiveReviewCard(reviewId: "rv-1", state: state)))],
                                              latestSeq: 2))

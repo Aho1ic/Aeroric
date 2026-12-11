@@ -300,6 +300,25 @@ final class DelegationTextTests: XCTestCase {
         XCTAssertEqual(model.items.count, 1, "a card that wants nothing more stays out")
     }
 
+    /// 目检 1211f: a review the page has not shown comes in even when it
+    /// already passed; one shown and cleared after a turn stays out.
+    func testANewReviewShowsEvenWhenItAlreadyPassed() {
+        var model = LiveSessionModel(state: LiveSessionState(
+            taskId: "t", live: false, structured: true, family: "codex", sessionId: "th", turnActive: false,
+            pending: [], plan: [], model: "gpt-5", permission: "ask", effort: nil, contextUsed: nil,
+            contextLimit: nil, inputTokens: nil, outputTokens: nil, latestSeq: 0))
+        XCTAssertFalse(model.hasReview)
+        model.showReview(LiveReviewCard(reviewId: "rv-2", state: "passed"))
+        XCTAssertEqual(model.items.count, 1)
+        XCTAssertTrue(model.hasReview)
+        model.clearItems()
+        XCTAssertEqual(model.items.count, 0)
+        model.showReview(LiveReviewCard(reviewId: "rv-2", state: "passed"))
+        XCTAssertEqual(model.items.count, 0, "a passed card already shown does not come back")
+        model.showReview(LiveReviewCard(reviewId: "rv-3", state: "passed"))
+        XCTAssertEqual(model.items.count, 1)
+    }
+
     /// 目检 1211c: an older failed card and a newer one that was sent; a
     /// reopened page shows both, oldest first, not only the failed one.
     func testAReopenedPageShowsTheNewestCardEvenWhenDone() {

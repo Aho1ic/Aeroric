@@ -336,7 +336,10 @@ public enum ReviewText {
         guard let data = json.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let responses = object["responses"] as? [[String: Any]], !responses.isEmpty,
-              responses.allSatisfy({ $0["decision"] is String }) else { return nil }
+              // 目检 1211f: the review prompt's own template
+              // ("adopt|reject|ask") is an example, not an answer.
+              responses.allSatisfy({ ($0["decision"] as? String).map { !$0.contains("|") } ?? false })
+        else { return nil }
         let lines = responses.map { response -> String in
             let decision = response["decision"] as? String ?? ""
             let word = ["adopt": "采纳", "reject": "驳回", "ask": "请你定"][decision] ?? decision
@@ -483,7 +486,9 @@ public enum ReviewText {
     /// The progress page's one-line summary of the latest loop.
     public static func summary(_ card: LiveReviewCard) -> String {
         let asks = card.findings.filter { $0.decision == "ask" }.count
-        var parts = ["第 \(card.round) 轮", state(card).0]
+        // 目检 1211f: from the second review on, which one it is.
+        var parts = card.sequence > 1 ? ["第 \(card.sequence) 次审查", "第 \(card.round) 轮", state(card).0]
+            : ["第 \(card.round) 轮", state(card).0]
         if let coverage = card.coverage, coverage.state == "partial" || coverage.state == "unreviewed" {
             parts.append("覆盖 \(coverage.looked)/\(coverage.inScope.count)")
         }

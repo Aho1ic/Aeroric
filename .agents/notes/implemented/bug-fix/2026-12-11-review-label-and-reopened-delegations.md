@@ -4,7 +4,7 @@ Status: implemented
 
 ## Problem
 
-目检 1211c 发现三处问题，1211d 又发现三处，1211e 再提了三处观感。
+目检 1211c 发现三处问题，1211d 又发现三处，1211e 再提了三处观感，1211f 又发现三处。
 
 ### 复用的审查者用旧名字
 
@@ -47,6 +47,17 @@ Status: implemented
 - 作者答复审查用的是一段 JSON（`{"responses":[…]}`）。它原样显示在正文里，比下面审查卡上的同一内容更显眼。
 - 同一会话的两次审查都写“第 1 轮”，并排看像同一次审查。每次审查都从第 1 轮开始，这个问题 1211b、1211d 也提过。
 
+### 从“进度”请人审查，结果不回正文（1211f）
+
+在“进度 › 审查”点“请人审查”，审查跑完并通过了，但作者正文里没有出现结果卡。
+
+- 原因：面板走的是另一个 store，会话页不知道审查已经开始。
+- 会话页只在有审查进行中时才去补读，读到的卡也只补回还要用户处理的那些，而通过的卡不算。
+
+另有两处：
+- 重开会话后，输入框上方没有“上一轮改动”那一行，“请人审查”跟着不见了。
+- 审查提示里给作者的 JSON 模板（`"decision": "adopt|reject|ask"`）也被当成答复，显示成了列表。
+
 ## Decision
 
 - `ReviewHost::reviewer_label`：每次给复用的审查者发新一轮时，按当前设置重算名字，写到卡上。
@@ -69,6 +80,12 @@ Status: implemented
 - `ReviewCard.sequence`：记下这是这个会话的第几次审查，`ReviewLoop::open` 在上一次的基础上加 1。
   - 从第二次起，标题写“第 N 次审查 · 第 M 轮 · 文件”。
   - 这个字段加之前存下的审查记为 0，标题照旧。
+- 会话页补读审查卡的间隔：有审查进行中时每 3 秒，否则每 8 秒。
+- `LiveSessionModel.showReview`：页面还没显示过的审查卡，即使已经通过也补进正文。显示过、又在回合结束时清掉的不再补回。
+  - 所以重开页面时，最新一次审查总会显示，不论状态。这改了目检 1208a 的规则：原来通过或已结束的卡重开后不再出现，结论只能去“进度”里找。
+- 输入框上方没有“上一轮改动”时，如果这个会话审查过，就单独显示一行，“N 轮待验收”和“请人审查”挨着靠右，和有“上一轮改动”的那一行一样（1211g：分在两头时，看不出是同一行的控件）。
+- `readableAnswer`：`decision` 里带 `|` 的是模板，不改写。
+- 进度里的审查摘要，从第二次起也写“第 N 次审查”。
 
 ## Alternatives considered
 
@@ -95,3 +112,6 @@ Status: implemented
 - `ReviewTextTests.testAWritersJSONAnswerReadsAsAList`。
 - `ReviewTextTests.testTheTitleNamesWhatItReviewed`：第 N 次审查。
 - `review::tests::a_reused_reviewer_takes_the_label_it_has_now`：第二次审查的 `sequence` 是 2。
+- `DelegationTextTests.testANewReviewShowsEvenWhenItAlreadyPassed`。
+- `LiveSessionStoreTests.testAReviewCardWithSomethingToPressSurvivesHistoryAndReopening`：重开时各状态都显示。
+- `ReviewTextTests.testAWritersJSONAnswerReadsAsAList`：审查提示里的模板不改写。

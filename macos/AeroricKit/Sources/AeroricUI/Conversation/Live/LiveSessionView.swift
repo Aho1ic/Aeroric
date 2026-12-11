@@ -652,10 +652,30 @@ public struct LiveSessionView: View {
                     }
                 }
             }
-            else if pending > 0 {
-                TurnPendingCapsule(count: pending) { turnScroll = earliestPendingTurn }
-                    .padding(.horizontal, AeroricSpace.l)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            else if pending > 0 || (!store.turnActive && store.model?.hasReview == true) {
+                // 目检 1211f: after a reopen there is no 上一轮改动, but 请人审查
+                // stays where it was (the host reviews the last round's turn).
+                // 目检 1211g: both on the right, side by side, as in the row
+                // with 上一轮改动 — apart they did not read as one bar.
+                HStack(spacing: AeroricSpace.s) {
+                    Spacer(minLength: 0)
+                    if pending > 0 {
+                        TurnPendingCapsule(count: pending) { turnScroll = earliestPendingTurn }
+                    }
+                    if !store.turnActive, store.model?.hasReview == true {
+                        Button {
+                            Task { await store.requestReview() }
+                        } label: {
+                            Label("请人审查", systemImage: "eye")
+                        }
+                        .buttonStyle(AeroricCapsuleButtonStyle(.ghost, compact: true))
+                        .fixedSize()
+                        .disabled(store.model?.reviewOpen == true)
+                        .help("再审查上一轮审过的改动")
+                        .accessibilityIdentifier("session.live.review.request")
+                    }
+                }
+                .padding(.horizontal, AeroricSpace.l)
             }
             if let check = store.model?.lastAutoCheck {
                 LiveAutoCheckRow(check: check, stale: check.isStale(given: store.model?.lastTurnChanges)) { report in

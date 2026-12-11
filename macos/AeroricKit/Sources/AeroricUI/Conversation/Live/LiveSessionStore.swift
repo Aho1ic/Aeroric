@@ -707,9 +707,12 @@ public final class LiveSessionStore {
     }
 
     /// A session that is not running has no update log, so the host cannot
-    /// say how its review goes: ask while one is moving.
+    /// say how its review goes: ask every 3 s while one is moving, and (目检
+    /// 1211f) every 8 s otherwise — a review started from 进度 goes through
+    /// another store, and this page never learnt it had begun.
     private func followReview() async {
-        guard model?.reviewOpen == true, reviewReadAt.map({ $0.duration(to: .now) >= .seconds(3) }) ?? true else { return }
+        let every: Duration = model?.reviewOpen == true ? .seconds(3) : .seconds(8)
+        guard reviewReadAt.map({ $0.duration(to: .now) >= every }) ?? true else { return }
         await refreshReview()
     }
     @ObservationIgnored private var reviewReadAt: ContinuousClock.Instant?

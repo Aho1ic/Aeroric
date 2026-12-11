@@ -423,10 +423,21 @@ public struct LiveSessionModel: Equatable, Sendable {
         }
         if let same {
             items[same] = .review(id: card.reviewId, card)
-        } else if card.staysShown {
+        } else if card.staysShown || !reviewsSeen.contains(card.reviewId) {
+            // 目检 1211f: a review this page has not shown yet comes in even
+            // when it already passed — one started from 进度 finished while
+            // the page only polled moving cards, and its result never showed.
             appendReview(card)
         }
+        reviewsSeen.insert(card.reviewId)
     }
+
+    /// Reviews this page has shown; a finished one cleared after a turn
+    /// does not come back.
+    private var reviewsSeen: Set<String> = []
+    /// 目检 1211f: the session has been reviewed, so 请人审查 has something to
+    /// look at even after a reopen (the host reviews the last round's turn).
+    public var hasReview: Bool { !reviewsSeen.isEmpty }
 
     /// The host keeps one loop per task: an older card's buttons would act
     /// on the new one, so it goes.
@@ -675,6 +686,7 @@ public struct LiveSessionModel: Equatable, Sendable {
             } else {
                 appendReview(card)
             }
+            reviewsSeen.insert(card.reviewId)
         case let .delegation(card):
             let same = items.firstIndex {
                 if case let .delegation(id, _) = $0 { return id == card.delegationId }
