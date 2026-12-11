@@ -4,7 +4,7 @@ Status: implemented
 
 ## Problem
 
-目检 1211c 发现三处问题，1211d 又发现三处，1211e 再提了三处观感，1211f 又发现三处。
+目检 1211c 发现三处问题，1211d 又发现三处，1211e 再提了三处观感，1211f 又发现三处，1211h 再提两处观感。
 
 ### 复用的审查者用旧名字
 
@@ -58,6 +58,11 @@ Status: implemented
 - 重开会话后，输入框上方没有“上一轮改动”那一行，“请人审查”跟着不见了。
 - 审查提示里给作者的 JSON 模板（`"decision": "adopt|reject|ask"`）也被当成答复，显示成了列表。
 
+### 观感（1211h）
+
+- 审查者菜单里，每个 Agent 配置按 Harness 各列一次，一共十几项，长到碰到窗口下沿。
+- 跨族审查结论是“通过”，同时带一条次要意见。卡上只有一个绿色的“通过”，只看状态的话，这条意见很容易漏掉。
+
 ## Decision
 
 - `ReviewHost::reviewer_label`：每次给复用的审查者发新一轮时，按当前设置重算名字，写到卡上。
@@ -86,6 +91,8 @@ Status: implemented
 - 输入框上方没有“上一轮改动”时，如果这个会话审查过，就单独显示一行，“N 轮待验收”和“请人审查”挨着靠右，和有“上一轮改动”的那一行一样（1211g：分在两头时，看不出是同一行的控件）。
 - `readableAnswer`：`decision` 里带 `|` 的是模板，不改写。
 - 进度里的审查摘要，从第二次起也写“第 N 次审查”。
+- 审查者菜单：先列“自动”和两个 Harness，再按 Harness 分成两个子菜单（“Claude Code 的 Agent 配置”“Codex（同族）的 Agent 配置”，不同族的在前）。子菜单里只写配置名。
+- 通过但还带意见时，状态写“通过 · 有 N 条意见”；进度摘要里不再另写“N 条”。
 
 ## Alternatives considered
 
@@ -115,3 +122,4 @@ Status: implemented
 - `DelegationTextTests.testANewReviewShowsEvenWhenItAlreadyPassed`。
 - `LiveSessionStoreTests.testAReviewCardWithSomethingToPressSurvivesHistoryAndReopening`：重开时各状态都显示。
 - `ReviewTextTests.testAWritersJSONAnswerReadsAsAList`：审查提示里的模板不改写。
+- `ReviewTextTests.testAPassWithFindingsSaysSo`、`testReviewerConfigurationsAreGroupedByHarness`。

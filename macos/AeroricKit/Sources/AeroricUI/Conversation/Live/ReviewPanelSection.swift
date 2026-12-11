@@ -67,6 +67,27 @@ public struct ReviewPanelModel: Equatable, Sendable {
         return config.sameFamily ? "\(title)（同族）" : title
     }
 
+    /// 目检 1211h: the picker listed every configuration twice (once per
+    /// Harness) and reached the window's bottom edge. Configurations are
+    /// grouped under their Harness instead, other family first; inside a
+    /// group the entry is the configuration's own name.
+    public static func configurationGroups(_ configs: [LiveReviewerConfiguration])
+        -> [(title: String, configs: [LiveReviewerConfiguration])] {
+        var order: [String] = []
+        var groups: [String: [LiveReviewerConfiguration]] = [:]
+        for config in configs {
+            if groups[config.agent] == nil { order.append(config.agent) }
+            groups[config.agent, default: []].append(config)
+        }
+        return order
+            .sorted { (groups[$0]?.first?.sameFamily == true ? 1 : 0) < (groups[$1]?.first?.sameFamily == true ? 1 : 0) }
+            .map { agent in
+                let list = groups[agent] ?? []
+                let name = AgentGlyph.displayName(for: agent)
+                return (list.first?.sameFamily == true ? "\(name)（同族）的 Agent 配置" : "\(name) 的 Agent 配置", list)
+            }
+    }
+
     /// 2026-11-22: picking a configuration (and one of its models; its
     /// first when none is named).
     public static func choice(_ config: LiveReviewerConfiguration, model: String? = nil) -> LiveReviewerChoice {
@@ -175,17 +196,19 @@ struct ReviewPanelSection: View {
                         // 2026-11-22: an Agent configuration, and its model.
                         if !model.configurations.isEmpty {
                             Divider()
-                            Section("Agent 配置") {
-                                ForEach(model.configurations, id: \.agentConfigId) { config in
-                                    if config.models.count > 1 {
-                                        Menu(ReviewPanelModel.configurationTitle(config)) {
-                                            ForEach(config.models, id: \.self) { name in
-                                                Button(name) { onAction(.pick(ReviewPanelModel.choice(config, model: name))) }
+                            ForEach(ReviewPanelModel.configurationGroups(model.configurations), id: \.title) { group in
+                                Menu(group.title) {
+                                    ForEach(group.configs, id: \.agentConfigId) { config in
+                                        if config.models.count > 1 {
+                                            Menu(config.title) {
+                                                ForEach(config.models, id: \.self) { name in
+                                                    Button(name) {
+                                                        onAction(.pick(ReviewPanelModel.choice(config, model: name)))
+                                                    }
+                                                }
                                             }
-                                        }
-                                    } else {
-                                        Button(ReviewPanelModel.configurationTitle(config)) {
-                                            onAction(.pick(ReviewPanelModel.choice(config)))
+                                        } else {
+                                            Button(config.title) { onAction(.pick(ReviewPanelModel.choice(config))) }
                                         }
                                     }
                                 }

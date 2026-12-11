@@ -286,7 +286,10 @@ public enum ReviewText {
         case "reviewing": return ("审查中", AeroricColor.accent)
         case "waitingSend": return ("已暂停，等你发出", AeroricColor.textSecondary)
         case "waitingCoder": return ("等写代码的会话答复", AeroricColor.warning)
-        case "passed": return ("通过", AeroricColor.success)
+        // 目检 1211h: a pass that still carries findings says so, or the
+        // green badge alone hides them.
+        case "passed":
+            return (card.findings.isEmpty ? "通过" : "通过 · 有 \(card.findings.count) 条意见", AeroricColor.success)
         case "settled":
             return card.rejectedBlocker ? ("已结束 · 阻断被驳回，请看一眼", AeroricColor.warning)
                 : ("已结束", AeroricColor.textSecondary)
@@ -492,7 +495,8 @@ public enum ReviewText {
         if let coverage = card.coverage, coverage.state == "partial" || coverage.state == "unreviewed" {
             parts.append("覆盖 \(coverage.looked)/\(coverage.inScope.count)")
         }
-        if !card.findings.isEmpty { parts.append("\(card.findings.count) 条") }
+        // A pass names its findings in the state already (目检 1211h).
+        if !card.findings.isEmpty, card.state != "passed" { parts.append("\(card.findings.count) 条") }
         if let unchecked = card.compare?.unchecked.count, unchecked > 0 {
             parts.append("\(unchecked) 条未复查")
         }

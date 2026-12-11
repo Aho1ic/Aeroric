@@ -268,6 +268,29 @@ final class ReviewTextTests: XCTestCase {
         XCTAssertEqual(ReviewText.summary(card), "第 3 次审查 · 第 1 轮 · 通过")
     }
 
+    /// 目检 1211h: a pass that carries a minor finding says so once.
+    func testAPassWithFindingsSaysSo() {
+        var card = LiveReviewCard(reviewId: "rv-1", state: "passed",
+                                  findings: [LiveReviewFinding(id: "r1", severity: "minor", text: "大数求和会溢出")])
+        XCTAssertEqual(ReviewText.state(card).0, "通过 · 有 1 条意见")
+        XCTAssertEqual(ReviewText.summary(card), "第 1 轮 · 通过 · 有 1 条意见")
+        card.findings = []
+        XCTAssertEqual(ReviewText.state(card).0, "通过")
+    }
+
+    /// 目检 1211h: configurations grouped by Harness, the other family first.
+    func testReviewerConfigurationsAreGroupedByHarness() {
+        let configs = [
+            LiveReviewerConfiguration(agentConfigId: "via-codex-m", title: "Magpie", agent: "codex", models: ["a"],
+                                      sameFamily: true),
+            LiveReviewerConfiguration(agentConfigId: "via-claude-m", title: "Magpie", agent: "claude", models: ["a"]),
+            LiveReviewerConfiguration(agentConfigId: "via-codex-z", title: "zzz", agent: "codex", sameFamily: true),
+        ]
+        let groups = ReviewPanelModel.configurationGroups(configs)
+        XCTAssertEqual(groups.map(\.title), ["Claude Code 的 Agent 配置", "Codex（同族）的 Agent 配置"])
+        XCTAssertEqual(groups.map { $0.configs.map(\.agentConfigId) }, [["via-claude-m"], ["via-codex-m", "via-codex-z"]])
+    }
+
     /// 目检 1211e: the writer's JSON answer reads as a list in the transcript.
     func testAWritersJSONAnswerReadsAsAList() {
         let bare = #"{"responses":[{"id":"r1","decision":"reject","reason":"测试要求的改动。"},{"id":"r2","decision":"adopt"}]}"#
