@@ -335,7 +335,7 @@ struct ConnectionsPane: View {
                         .accessibilityIdentifier("agent-config.test-running")
                     } else {
                         let ok = AgentConfigText.probeSucceeded(probe)
-                        StatusChip(text: ok ? "测试通过" : "测试失败", systemImage: ok ? "checkmark" : "xmark",
+                        StatusChip(text: AgentConfigText.probeChip(probe), systemImage: ok ? "checkmark" : "xmark",
                                    tint: ok ? AeroricColor.success : AeroricColor.danger)
                             .help(probe)
                             .transition(.opacity)

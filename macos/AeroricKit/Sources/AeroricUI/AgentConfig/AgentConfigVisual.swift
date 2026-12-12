@@ -63,10 +63,44 @@ public extension AgentConfigText {
     /// The store's probe text starts with 成功 on success.
     static func probeSucceeded(_ probe: String) -> Bool { probe.hasPrefix("成功") }
 
+    /// The chip after a test: 测试通过 / 不能调工具 / 测试失败.
+    static func probeChip(_ probe: String) -> String {
+        probeSucceeded(probe) ? "测试通过" : probe.hasPrefix("能回话") ? "不能调工具" : "测试失败"
+    }
+
     /// C5: a kept test in a word: 需要重测 once its exit changed.
     static func lastTest(_ test: AgentConnectionsClient.TestRecord) -> (text: String, tone: Color) {
         if test.stale != nil { return ("需要重测", AeroricColor.warning) }
+        if !test.passed, (200..<300).contains(test.status), test.tools.contains(where: { !$0.called }) {
+            return ("不能调工具", AeroricColor.danger)
+        }
         return test.passed ? ("上次通过", AeroricColor.success) : ("上次失败", AeroricColor.danger)
+    }
+
+    /// 2026-12-12: "工具调用：Responses 通过 · Messages 没调用（…）"; nil
+    /// when the test ran no tool check.
+    static func toolLine(_ tools: [AgentConnectionsClient.ToolCheck]) -> String? {
+        guard !tools.isEmpty else { return nil }
+        let parts = tools.map { check -> String in
+            let name = AgentConnectionsClient.protocolTitle(check.protocolName)
+            if check.called { return "\(name) 通过" }
+            let why = check.status == 0 ? "没有回应" : !(200..<300).contains(check.status) ? "HTTP \(check.status)" : "没调用"
+            let said = check.excerpt.trimmingCharacters(in: .whitespacesAndNewlines)
+            return said.isEmpty ? "\(name) \(why)" : "\(name) \(why)（\(String(said.prefix(60)))）"
+        }
+        return "工具调用：" + parts.joined(separator: " · ")
+    }
+
+    /// The probe's one line after a click: whether it answered, and whether
+    /// the model can call tools — an Agent cannot work without them.
+    static func probeLine(_ result: AgentConnectionsClient.Probe) -> String {
+        let answered = (200..<300).contains(Int(result.status))
+        let verdict = !answered ? "失败（HTTP \(result.status)）"
+            : result.tools.allSatisfy(\.called) ? "成功" : "能回话，但模型没调用工具"
+        var line = "\(verdict) · \(AgentConnectionsClient.protocolTitle(result.protocol)) · \(result.elapsedMs) ms"
+            + (result.excerpt.isEmpty ? "" : " · \(result.excerpt)")
+        if let tools = toolLine(result.tools) { line += "\n" + tools }
+        return line
     }
 
     /// C5: when, what came back, and which exit it took.
@@ -91,6 +125,7 @@ public extension AgentConfigText {
         if !test.baseUrl.isEmpty { exit.append(test.baseUrl) }
         lines.append(exit.joined(separator: " · "))
         if !test.passed, !test.excerpt.isEmpty { lines.append(test.excerpt) }
+        if let tools = toolLine(test.tools) { lines.append(tools) }
         return lines.joined(separator: "\n")
     }
     /// 2026-10-28: while the probe runs its text is "测试中…"; that is not a failure.

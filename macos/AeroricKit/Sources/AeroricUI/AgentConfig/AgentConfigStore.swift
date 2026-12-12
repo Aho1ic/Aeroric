@@ -504,9 +504,7 @@ public final class AgentConfigStore {
         probe = AgentConfigText.probeRunning
         do {
             let result = try await backend.testConnection(connectionId: id, model: model)
-            let verdict = (200..<300).contains(Int(result.status)) ? "成功" : "失败（HTTP \(result.status)）"
-            probe = "\(verdict) · \(AgentConnectionsClient.protocolTitle(result.protocol)) · \(result.elapsedMs) ms"
-                + (result.excerpt.isEmpty ? "" : " · \(result.excerpt)")
+            probe = AgentConfigText.probeLine(result)
         } catch {
             probe = "失败：\(error.localizedDescription)"
         }

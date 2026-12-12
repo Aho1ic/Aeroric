@@ -47,7 +47,52 @@ fn record(
         elapsed_ms: 120,
         excerpt: "pong".into(),
         egress: Egress::of(connection, test_protocol(connection), secret, global).unwrap(),
+        tools: Vec::new(),
     }
+}
+
+/// 2026-12-12: a connection that answers but whose model does not call the
+/// tool fails its test; the check runs over the protocols Agents speak.
+#[test]
+fn a_test_passes_only_when_every_tool_check_called() {
+    let c = connection(false);
+    let mut r = record(&c, "sk", &ProxySettings::default(), 200);
+    assert!(r.passed());
+    r.tools = vec![
+        ToolProbe {
+            protocol: "responses".into(),
+            status: 200,
+            called: true,
+            excerpt: String::new(),
+        },
+        ToolProbe {
+            protocol: "messages".into(),
+            status: 200,
+            called: false,
+            excerpt: "我这里没有命令执行环境".into(),
+        },
+    ];
+    assert!(!r.passed());
+    r.tools[1].called = true;
+    assert!(r.passed());
+    // An old record without the field still reads.
+    let json = serde_json::to_string(&record(&c, "sk", &ProxySettings::default(), 200)).unwrap();
+    assert!(!json.contains("tools"));
+    let back: TestRecord = serde_json::from_str(&json).unwrap();
+    assert!(back.tools.is_empty());
+}
+
+#[test]
+fn the_tool_check_runs_over_the_protocols_agents_speak() {
+    let mut c = connection(false);
+    c.protocols = vec![
+        WireProtocol::ChatCompletions,
+        WireProtocol::Messages,
+        WireProtocol::Responses,
+    ];
+    assert_eq!(tool_protocols(&c), vec!["responses", "messages"]);
+    c.protocols = vec![WireProtocol::ChatCompletions];
+    assert_eq!(tool_protocols(&c), vec!["chat_completions"]);
 }
 
 /// The exit is described without any secret: the proxy loses its user and

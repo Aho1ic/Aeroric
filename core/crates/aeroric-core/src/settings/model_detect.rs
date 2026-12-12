@@ -477,6 +477,183 @@ pub async fn probe_connection_via(
     })
 }
 
+/// 目检 1210i (2026-12-12): a connection can answer "pong" and still be
+/// useless to an Agent. Magpie sent gpt-6.2-astra to an upstream that turned
+/// Responses into Chat Completions and dropped the tool list: the model
+/// chatted, said it had no command environment, and every test passed. The
+/// tool check offers one tool and asks for a call.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolProbe {
+    /// `responses` | `messages` | `chat_completions`.
+    pub protocol: String,
+    /// 0: no answer came.
+    pub status: u16,
+    /// The reply holds a call of the probe tool.
+    pub called: bool,
+    /// What came back instead of a call (text or error), or why it failed.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub excerpt: String,
+}
+
+pub const TOOL_PROBE_NAME: &str = "aeroric_probe";
+const TOOL_PROBE_PROMPT: &str =
+    "Call the aeroric_probe tool once with word set to \"pong\". Do not reply in text.";
+const TOOL_PROBE_CUSTOM_PROMPT: &str =
+    "Call the aeroric_probe tool once with the input pong. Do not reply in text.";
+/// A reasoning model thinks before it calls; 64 tokens is not enough.
+pub const TOOL_PROBE_MAX_TOKENS: u32 = 512;
+
+/// The request body of the tool check over `protocol`. `tool_choice` is left
+/// out (auto): some relays refuse "required", and a working model asked
+/// plainly calls the tool.
+pub fn tool_probe_body(protocol: &str, model: &str) -> serde_json::Value {
+    let schema = serde_json::json!({
+        "type": "object",
+        "properties": {"word": {"type": "string"}},
+        "required": ["word"]
+    });
+    let description = "Echo a word back. Used to check that tool calls work.";
+    match protocol {
+        "messages" => serde_json::json!({
+            "model": model, "max_tokens": TOOL_PROBE_MAX_TOKENS,
+            "messages": [{"role": "user", "content": TOOL_PROBE_PROMPT}],
+            "tools": [{"name": TOOL_PROBE_NAME, "description": description, "input_schema": schema}]
+        }),
+        // Codex runs commands through a custom (freeform) tool, `exec`; an
+        // upstream that turns Responses into Chat Completions can keep
+        // function tools and drop custom ones, so the check offers a custom
+        // tool, as Codex does.
+        "responses" => serde_json::json!({
+            "model": model, "input": TOOL_PROBE_CUSTOM_PROMPT, "max_output_tokens": TOOL_PROBE_MAX_TOKENS,
+            "tools": [{"type": "custom", "name": TOOL_PROBE_NAME, "description": description}]
+        }),
+        _ => serde_json::json!({
+            "model": model, "max_tokens": TOOL_PROBE_MAX_TOKENS, "stream": false,
+            "messages": [{"role": "user", "content": TOOL_PROBE_PROMPT}],
+            "tools": [{"type": "function", "function": {"name": TOOL_PROBE_NAME, "description": description,
+                                                        "parameters": schema}}]
+        }),
+    }
+}
+
+/// Whether `reply` (a non-streamed answer over `protocol`) calls the probe tool.
+pub fn tool_called(protocol: &str, reply: &serde_json::Value) -> bool {
+    let named = |v: Option<&serde_json::Value>| {
+        v.and_then(serde_json::Value::as_str) == Some(TOOL_PROBE_NAME)
+    };
+    let items = |pointer: &str| {
+        reply
+            .pointer(pointer)
+            .and_then(serde_json::Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    match protocol {
+        "messages" => items("/content").iter().any(|c| {
+            c.get("type").and_then(|t| t.as_str()) == Some("tool_use") && named(c.get("name"))
+        }),
+        "responses" => items("/output").iter().any(|c| {
+            matches!(
+                c.get("type").and_then(|t| t.as_str()),
+                Some("custom_tool_call" | "function_call")
+            ) && named(c.get("name"))
+        }),
+        _ => items("/choices/0/message/tool_calls")
+            .iter()
+            .chain(items("/data/choices/0/message/tool_calls").iter())
+            .any(|c| named(c.pointer("/function/name"))),
+    }
+}
+
+/// The text a reply carried instead of a call, for the test's record.
+fn reply_text(reply: &serde_json::Value) -> Option<String> {
+    let direct = reply
+        .pointer("/choices/0/message/content")
+        .or_else(|| reply.pointer("/data/choices/0/message/content"))
+        .or_else(|| reply.pointer("/content/0/text"))
+        .or_else(|| reply.pointer("/output_text"))
+        .or_else(|| reply.pointer("/error/message"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string);
+    direct.or_else(|| {
+        // Responses: the text sits in output[].content[].text.
+        reply
+            .pointer("/output")
+            .and_then(serde_json::Value::as_array)?
+            .iter()
+            .filter_map(|o| o.get("content").and_then(serde_json::Value::as_array))
+            .flatten()
+            .find_map(|c| c.get("text").and_then(serde_json::Value::as_str))
+            .map(str::to_string)
+    })
+}
+
+/// The tool check over an already decided proxy (see [`ToolProbe`]).
+pub async fn probe_tool_call_via(
+    base_url: &str,
+    api_key: &str,
+    proxy_settings: &ProxySettings,
+    protocol: &str,
+    model: &str,
+) -> ToolProbe {
+    let failed = |status: u16, excerpt: String| ToolProbe {
+        protocol: protocol.to_string(),
+        status,
+        called: false,
+        excerpt: excerpt.chars().take(200).collect(),
+    };
+    let policy = ModelDetectionPolicy::LocalUser;
+    let base_url = match validate_model_base_url(base_url, policy) {
+        Ok(url) => url,
+        Err(e) => return failed(0, e),
+    };
+    let client = match build_detect_client(&base_url, proxy_settings, policy, &[]) {
+        Ok(client) => client,
+        Err(e) => return failed(0, e),
+    };
+    let root = base_url.as_str().trim_end_matches('/');
+    let api_key = api_key.trim();
+    let body = tool_probe_body(protocol, model);
+    let request = match protocol {
+        "messages" => client
+            .post(format!("{root}/messages"))
+            .header("x-api-key", api_key)
+            .header("anthropic-version", "2023-06-01"),
+        "responses" => client
+            .post(format!("{root}/responses"))
+            .bearer_auth(api_key),
+        _ => client
+            .post(format!("{root}/chat/completions"))
+            .bearer_auth(api_key),
+    };
+    let response = match request
+        .json(&body)
+        .timeout(std::time::Duration::from_secs(60))
+        .send()
+        .await
+    {
+        Ok(response) => response,
+        Err(e) => return failed(0, e.to_string()),
+    };
+    let status = response.status().as_u16();
+    let text = response.text().await.unwrap_or_default();
+    let value = serde_json::from_str::<serde_json::Value>(&text).ok();
+    let called =
+        (200..300).contains(&status) && value.as_ref().is_some_and(|v| tool_called(protocol, v));
+    let excerpt = if called {
+        String::new()
+    } else {
+        value.as_ref().and_then(reply_text).unwrap_or(text)
+    };
+    ToolProbe {
+        protocol: protocol.to_string(),
+        status,
+        called,
+        excerpt: excerpt.chars().take(200).collect(),
+    }
+}
+
 /// B5-2 (2026-10-31): one Chat Completions call for Aeroric's own work (the
 /// memory extraction's analysis model). Same client and proxy rules as
 /// [`probe_connection`].
@@ -552,6 +729,59 @@ pub async fn chat_once(
         input_tokens: number("/usage/prompt_tokens"),
         output_tokens: number("/usage/completion_tokens"),
     })
+}
+
+#[cfg(test)]
+mod tool_probe_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn each_protocol_offers_the_probe_tool() {
+        let r = tool_probe_body("responses", "m");
+        assert_eq!(r["tools"][0]["name"], TOOL_PROBE_NAME);
+        assert_eq!(r["tools"][0]["type"], "custom");
+        assert!(r.get("tool_choice").is_none());
+        let m = tool_probe_body("messages", "m");
+        assert_eq!(m["tools"][0]["name"], TOOL_PROBE_NAME);
+        assert!(m["tools"][0]["input_schema"].is_object());
+        let c = tool_probe_body("chat_completions", "m");
+        assert_eq!(c["tools"][0]["function"]["name"], TOOL_PROBE_NAME);
+    }
+
+    /// 目检 1210i: a reply that only talks is not a call.
+    #[test]
+    fn only_a_call_of_the_probe_tool_counts() {
+        let responses = json!({"output": [{"type": "function_call", "name": TOOL_PROBE_NAME,
+                                           "arguments": "{\"word\":\"pong\"}"}]});
+        assert!(tool_called("responses", &responses));
+        let custom = json!({"output": [{"type": "custom_tool_call", "name": TOOL_PROBE_NAME, "input": "pong"}]});
+        assert!(tool_called("responses", &custom));
+        let talked = json!({"id": "resp_chatcmpl-1", "output": [{"type": "message",
+            "content": [{"type": "output_text", "text": "我这里没有命令执行环境。"}]}]});
+        assert!(!tool_called("responses", &talked));
+        assert_eq!(
+            reply_text(&talked).as_deref(),
+            Some("我这里没有命令执行环境。")
+        );
+        let messages = json!({"content": [{"type": "text", "text": "ok"},
+                                          {"type": "tool_use", "name": TOOL_PROBE_NAME, "input": {}}]});
+        assert!(tool_called("messages", &messages));
+        assert!(!tool_called(
+            "messages",
+            &json!({"content": [{"type": "tool_use", "name": "other"}]})
+        ));
+        let chat = json!({"choices": [{"message": {"tool_calls": [
+            {"type": "function", "function": {"name": TOOL_PROBE_NAME, "arguments": "{}"}}]}}]});
+        assert!(tool_called("chat_completions", &chat));
+        let wrapped = json!({"data": {"choices": [{"message": {"tool_calls": [
+            {"function": {"name": TOOL_PROBE_NAME}}]}}]}});
+        assert!(tool_called("chat_completions", &wrapped));
+        assert!(!tool_called(
+            "chat_completions",
+            &json!({"choices": [{"message": {"content": "pong"}}]})
+        ));
+    }
 }
 
 #[cfg(test)]

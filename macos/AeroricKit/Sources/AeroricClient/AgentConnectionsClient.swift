@@ -168,6 +168,32 @@ public struct AgentConnectionsClient: Sendable {
         }
     }
 
+    /// 2026-12-12: whether the model called a tool it was offered, over one
+    /// protocol an Agent speaks. A connection can answer "pong" and still
+    /// drop the tools (目检 1210i: Magpie's gpt-6.2-astra).
+    public struct ToolCheck: Equatable, Sendable {
+        public var protocolName: String
+        /// 0: no answer came.
+        public var status: Int
+        public var called: Bool
+        /// What came back instead of a call, or why it failed.
+        public var excerpt: String
+
+        public init(protocolName: String, status: Int = 200, called: Bool, excerpt: String = "") {
+            self.protocolName = protocolName; self.status = status; self.called = called; self.excerpt = excerpt
+        }
+
+        static func decode(_ value: JSONValue?) -> [ToolCheck] {
+            (value?.arrayValue ?? []).compactMap { item in
+                guard let name = item["protocol"]?.stringValue else { return nil }
+                return ToolCheck(protocolName: name,
+                                 status: item["status"]?.numberText.flatMap { Int($0) } ?? 0,
+                                 called: item["called"]?.boolValue ?? false,
+                                 excerpt: item["excerpt"]?.stringValue ?? "")
+            }
+        }
+    }
+
     /// C5 (2026-11-19): a kept connection test and the exit it took; `stale`
     /// says why it no longer describes how the connection is reached.
     public struct TestRecord: Equatable, Sendable {
@@ -184,6 +210,8 @@ public struct AgentConnectionsClient: Sendable {
         public var protocolName: String
         /// Empty: direct.
         public var proxy: String
+        /// 2026-12-12: the tool check per protocol; empty for an older test.
+        public var tools: [ToolCheck] = []
 
         public init(connectionId: String, model: String, atMs: UInt64 = 0, status: Int = 200, elapsedMs: UInt64 = 0,
                     excerpt: String = "", passed: Bool = true, stale: String? = nil, baseUrl: String = "",
@@ -198,7 +226,7 @@ public struct AgentConnectionsClient: Sendable {
                 return nil
             }
             let egress = value["egress"]
-            return TestRecord(
+            var record = TestRecord(
                 connectionId: id, model: model,
                 atMs: value["atMs"]?.numberText.flatMap { UInt64($0) } ?? 0,
                 status: value["status"]?.numberText.flatMap { Int($0) } ?? 0,
@@ -209,6 +237,8 @@ public struct AgentConnectionsClient: Sendable {
                 baseUrl: egress?["baseUrl"]?.stringValue ?? "",
                 protocolName: egress?["protocol"]?.stringValue ?? "",
                 proxy: egress?["proxy"]?.stringValue ?? "")
+            record.tools = ToolCheck.decode(value["tools"])
+            return record
         }
     }
 
@@ -262,8 +292,11 @@ public struct AgentConnectionsClient: Sendable {
         public var elapsedMs: UInt64
         public var status: UInt16
         public var excerpt: String
-        public init(protocol: String, elapsedMs: UInt64, status: UInt16, excerpt: String) {
+        /// 2026-12-12: the tool checks that followed a successful request.
+        public var tools: [ToolCheck]
+        public init(protocol: String, elapsedMs: UInt64, status: UInt16, excerpt: String, tools: [ToolCheck] = []) {
             self.protocol = `protocol`; self.elapsedMs = elapsedMs; self.status = status; self.excerpt = excerpt
+            self.tools = tools
         }
     }
 
@@ -461,7 +494,8 @@ public struct AgentConnectionsClient: Sendable {
               let status = probe?["status"]?.numberText.flatMap({ UInt16($0) }) else {
             throw MalformedReply.malformedReply("testConnection reply is incomplete")
         }
-        return Probe(protocol: proto, elapsedMs: elapsed, status: status, excerpt: probe?["excerpt"]?.stringValue ?? "")
+        return Probe(protocol: proto, elapsedMs: elapsed, status: status, excerpt: probe?["excerpt"]?.stringValue ?? "",
+                     tools: ToolCheck.decode(reply["tools"]))
     }
 
     private func mutate(_ method: String, _ params: [String: JSONValue]) async throws -> Snapshot {

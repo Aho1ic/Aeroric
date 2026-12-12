@@ -646,18 +646,39 @@ fn test_connection_handler(context: &Arc<CoreContext>) -> Handler {
                 connection.use_global_proxy,
                 &global,
             );
-            let result = match proxy {
+            let (result, tools) = match proxy {
                 Ok(proxy) => {
-                    aeroric_core::settings::model_detect::probe_connection_via(
+                    let result = aeroric_core::settings::model_detect::probe_connection_via(
                         &connection.base_url,
                         &secret,
                         &proxy,
                         protocol,
                         &model,
                     )
-                    .await
+                    .await;
+                    // 2026-12-12: only a connection that answers is asked to
+                    // call a tool, once per protocol an Agent speaks.
+                    let mut tools = Vec::new();
+                    if result
+                        .as_ref()
+                        .is_ok_and(|p| (200..300).contains(&p.status))
+                    {
+                        for tool_protocol in test_record::tool_protocols(&connection) {
+                            tools.push(
+                                aeroric_core::settings::model_detect::probe_tool_call_via(
+                                    &connection.base_url,
+                                    &secret,
+                                    &proxy,
+                                    tool_protocol,
+                                    &model,
+                                )
+                                .await,
+                            );
+                        }
+                    }
+                    (result, tools)
                 }
-                Err(e) => Err(e),
+                Err(e) => (Err(e), Vec::new()),
             };
             let record = test_record::TestRecord {
                 connection_id: connection.id.clone(),
@@ -677,6 +698,7 @@ fn test_connection_handler(context: &Arc<CoreContext>) -> Handler {
                     protocol: protocol.to_string(),
                     ..Default::default()
                 }),
+                tools: tools.clone(),
             };
             let data_dir = context.paths.data_dir().to_path_buf();
             let kept = record.clone();
@@ -684,7 +706,7 @@ fn test_connection_handler(context: &Arc<CoreContext>) -> Handler {
             match result {
                 Ok(probe) => ok(
                     &request,
-                    json!({ "protocol": protocol, "probe": probe, "test": record }),
+                    json!({ "protocol": protocol, "probe": probe, "tools": tools, "test": record }),
                 ),
                 Err(e) => failure(request.id.clone(), ErrorCode::IoError, &e),
             }

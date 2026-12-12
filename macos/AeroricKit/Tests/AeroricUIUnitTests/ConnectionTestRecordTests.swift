@@ -52,4 +52,41 @@ final class ConnectionTestRecordTests: XCTestCase {
         XCTAssertTrue(AgentConfigText.lastTestHelp(stale).hasPrefix("配置已变，需要重测（凭据换过）"))
         XCTAssertNil(snapshot.test(connectionId: "c2", model: "m1"))
     }
+
+    /// 2026-12-12 (目检 1210i): a model that answers but does not call the
+    /// offered tool reads "不能调工具", with what it said instead.
+    func testAModelThatCannotCallToolsSaysSo() throws {
+        let snapshot = try AgentConnectionsClient.decodeSnapshot(.object([
+            "document": .object(["version": .number("1"), "connections": .array([]), "pools": .array([]),
+                                 "configs": .array([])]),
+            "tests": .array([
+                .object([
+                    "connectionId": .string("magpie"), "model": .string("gpt-6.2-astra"),
+                    "status": .number("200"), "excerpt": .string("pong"), "passed": .bool(false),
+                    "egress": .object(["protocol": .string("chat_completions")]),
+                    "tools": .array([
+                        .object(["protocol": .string("responses"), "status": .number("200"),
+                                 "called": .bool(false), "excerpt": .string("我这里没有命令执行环境。")]),
+                        .object(["protocol": .string("messages"), "status": .number("200"),
+                                 "called": .bool(true)]),
+                    ]),
+                ]),
+            ]),
+        ]))
+        let test = try XCTUnwrap(snapshot.test(connectionId: "magpie", model: "gpt-6.2-astra"))
+        XCTAssertEqual(test.tools.count, 2)
+        XCTAssertEqual(AgentConfigText.lastTest(test).text, "不能调工具")
+        let help = AgentConfigText.lastTestHelp(test)
+        XCTAssertTrue(help.contains("工具调用：Responses 没调用（我这里没有命令执行环境。） · Messages 通过"), help)
+
+        let probe = AgentConnectionsClient.Probe(protocol: "chat_completions", elapsedMs: 12, status: 200, excerpt: "pong",
+                                                 tools: test.tools)
+        XCTAssertEqual(AgentConfigText.probeLine(probe),
+                       "能回话，但模型没调用工具 · Chat Completions · 12 ms · pong\n"
+                       + "工具调用：Responses 没调用（我这里没有命令执行环境。） · Messages 通过")
+        XCTAssertEqual(AgentConfigText.probeChip(AgentConfigText.probeLine(probe)), "不能调工具")
+        let ok = AgentConnectionsClient.Probe(protocol: "chat_completions", elapsedMs: 12, status: 200, excerpt: "pong",
+                                              tools: [.init(protocolName: "responses", called: true)])
+        XCTAssertEqual(AgentConfigText.probeLine(ok), "成功 · Chat Completions · 12 ms · pong\n工具调用：Responses 通过")
+    }
 }

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::model::{Connection, WireProtocol};
-use crate::settings::model_detect::connection_proxy;
+use crate::settings::model_detect::{connection_proxy, ToolProbe};
 use crate::settings::normalize::normalize_proxy_url;
 use crate::settings::schema::ProxySettings;
 
@@ -93,11 +93,32 @@ pub struct TestRecord {
     #[serde(default)]
     pub excerpt: String,
     pub egress: Egress,
+    /// 2026-12-12: the tool check on each protocol an Agent speaks; empty
+    /// for a test taken before it existed, or when the plain request failed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<ToolProbe>,
 }
 
 impl TestRecord {
+    /// It answered, and every tool check made a call.
     pub fn passed(&self) -> bool {
-        (200..300).contains(&self.status)
+        (200..300).contains(&self.status) && self.tools.iter().all(|t| t.called)
+    }
+}
+
+/// 2026-12-12: the protocols the tool check runs over — those an Agent
+/// speaks (Responses for Codex, Messages for Claude Code), in that order;
+/// Chat Completions only for a connection that offers nothing else.
+pub fn tool_protocols(connection: &Connection) -> Vec<&'static str> {
+    let agents: Vec<&'static str> = [WireProtocol::Responses, WireProtocol::Messages]
+        .into_iter()
+        .filter(|p| connection.protocols.contains(p))
+        .map(|p| p.as_str())
+        .collect();
+    if agents.is_empty() {
+        vec!["chat_completions"]
+    } else {
+        agents
     }
 }
 
