@@ -6,8 +6,8 @@
 //   3. xcodebuild the app bundle (Debug, CODE_SIGNING_ALLOWED=NO — the
 //      in-linker signature is not an app signature);
 //   4. copy the helper binary into the bundle;
-//   5. sign inside-out with sign-local.sh (no account; ad-hoc unless
-//      AERORIC_SIGN_IDENTITY names a code-signing certificate in the keychain);
+//   5. sign inside-out with sign-local.sh (no account: AERORIC_SIGN_IDENTITY,
+//      else the build machine's "Aeroric Local Signing", else ad-hoc);
 //   6. verify with verify-bundle.sh;
 //   7. print the final .app path.
 // Every step propagates a non-zero exit; a failing step fails the whole chain.
@@ -120,7 +120,7 @@ if (existsSync(HELPER_SRC)) {
   }
 }
 
-console.log("native:build: [5/6] inside-out ad-hoc signing");
+console.log("native:build: [5/6] inside-out signing (the local certificate when present, else ad-hoc)");
 run("sign", "bash", [path.join(repoRoot, "scripts/native/sign-local.sh"), APP]);
 
 console.log("native:build: [6/6] bundle verification");

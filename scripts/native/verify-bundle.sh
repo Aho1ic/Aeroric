@@ -37,4 +37,12 @@ for nested in "$CONTENTS/Helpers/"*.app; do
   [[ -x "$nested/Contents/MacOS/cua-driver" ]] || echo "verify-bundle: WARNING $(basename "$nested") has no cua-driver" >&2
 done
 
+# 2026-12-12：外层 App 用固定证书签，系统的授权（App 管理、钥匙串“始终允许”）才不会每次构建都失效。
+outer="$(codesign -dr - "$APP" 2>&1 | grep designated || true)"
+if [[ "$outer" == *"certificate leaf"* ]]; then
+  echo "verify-bundle: $(basename "$APP") signed with a fixed certificate"
+else
+  echo "verify-bundle: WARNING $(basename "$APP") is ad-hoc — macOS will ask for its grants again after each build" >&2
+fi
+
 echo "verify-bundle: intact — $(basename "$APP") and all helpers signed"

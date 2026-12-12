@@ -5,12 +5,13 @@
 # is computed over already-signed contents (inside-out). Nested frameworks or
 # XPC services would go between these two steps; today the bundle has none.
 #
-# Identity: ad-hoc ("-") by default. An ad-hoc signature changes with every
-# build, so macOS asks again for the keychain each time `aeroric-cli` reads
-# the credential vault after a rebuild. Set AERORIC_SIGN_IDENTITY to the name
-# of a code-signing certificate in your login keychain (a self-signed one from
-# Keychain Access → Certificate Assistant is enough) and "Always Allow" sticks
-# across rebuilds. A name that is not in the keychain falls back to ad-hoc.
+# Identity: AERORIC_SIGN_IDENTITY when set (a code-signing certificate in the
+# login keychain); else the build machine's "Aeroric Local Signing" from
+# scripts/native/make-signing-cert.sh, when it exists; else ad-hoc ("-").
+# An ad-hoc signature changes with every build, so macOS asks again after a
+# rebuild: the keychain each time `aeroric-cli` reads the credential vault,
+# and App Management when the host replaces its helper copy. A stable
+# certificate makes those grants stick.
 #
 # Usage: sign-local.sh <path-to-.app>
 set -euo pipefail
@@ -25,13 +26,38 @@ APP="$1"
 CONTENTS="$APP/Contents"
 EXECUTABLE="$(plutil -extract CFBundleExecutable raw "$CONTENTS/Info.plist")"
 
+# The build machine's long-lived self-signed certificate, in its own keychain
+# file (scripts/native/make-signing-cert.sh).
+COMPUTER_IDENTITY="${AERORIC_COMPUTER_SIGN_IDENTITY:-Aeroric Local Signing}"
+COMPUTER_KEYCHAIN="${AERORIC_COMPUTER_SIGN_KEYCHAIN:-$HOME/aeroric-build/signing/aeroric-local.keychain-db}"
+have_local_cert() {
+  [[ -f "$COMPUTER_KEYCHAIN" ]] \
+    && security find-identity -p codesigning "$COMPUTER_KEYCHAIN" | grep -Fq "\"$COMPUTER_IDENTITY\""
+}
+unlock_local_keychain() {
+  local pass_file
+  pass_file="$(dirname "$COMPUTER_KEYCHAIN")/keychain.pass"
+  [[ -f "$pass_file" ]] && security unlock-keychain -p "$(cat "$pass_file")" "$COMPUTER_KEYCHAIN"
+  return 0
+}
+
 IDENTITY="-"
+SIGN_KEYCHAIN_ARGS=()
 if [[ -n "${AERORIC_SIGN_IDENTITY:-}" ]]; then
   if security find-identity -p codesigning | grep -Fq "\"$AERORIC_SIGN_IDENTITY\""; then
     IDENTITY="$AERORIC_SIGN_IDENTITY"
   else
     echo "sign-local: no code-signing identity named \"$AERORIC_SIGN_IDENTITY\"; signing ad-hoc" >&2
   fi
+elif have_local_cert; then
+  # 2026-12-12 (user): with an ad-hoc signature every build is a new app to
+  # macOS, so "允许 Aeroric 修改 Mac 上的 App" (App Management: the host
+  # replaces its helper copy under <data>/computer) and the keychain's
+  # "Always Allow" were asked again after each build. The build machine's
+  # long-lived certificate makes the app the same app across builds.
+  unlock_local_keychain
+  IDENTITY="$COMPUTER_IDENTITY"
+  SIGN_KEYCHAIN_ARGS=(--keychain "$COMPUTER_KEYCHAIN")
 fi
 echo "sign-local: identity ${IDENTITY/#-/ad-hoc}"
 
@@ -42,7 +68,8 @@ echo "sign-local: identity ${IDENTITY/#-/ad-hoc}"
 sign() {
   local target="$1" attempt
   for attempt in 1 2; do
-    if codesign --force --sign "$IDENTITY" "$target" && codesign --verify --strict "$target"; then
+    if codesign --force ${SIGN_KEYCHAIN_ARGS[@]+"${SIGN_KEYCHAIN_ARGS[@]}"} --sign "$IDENTITY" "$target" \
+      && codesign --verify --strict "$target"; then
       return 0
     fi
     echo "sign-local: signing $(basename "$target") failed (attempt $attempt)" >&2
@@ -54,14 +81,11 @@ sign() {
 # 桌面操作 v1：Contents/Helpers/ 里的 helper App 先签（由内到外），用构建机上的固定证书：
 # macOS 的辅助功能、屏幕录制授权认“bundle id + 证书”，ad-hoc 签名每次构建都会让授权失效。
 # 证书在专用钥匙串文件里（scripts/native/make-signing-cert.sh 建的），不碰登录钥匙串。
-COMPUTER_IDENTITY="${AERORIC_COMPUTER_SIGN_IDENTITY:-Aeroric Local Signing}"
-COMPUTER_KEYCHAIN="${AERORIC_COMPUTER_SIGN_KEYCHAIN:-$HOME/aeroric-build/signing/aeroric-local.keychain-db}"
 for nested in "$CONTENTS/Helpers/"*.app; do
   nested_identity="-"
   keychain_args=()
-  if [[ -f "$COMPUTER_KEYCHAIN" ]] && security find-identity -p codesigning "$COMPUTER_KEYCHAIN" | grep -Fq "\"$COMPUTER_IDENTITY\""; then
-    pass_file="$(dirname "$COMPUTER_KEYCHAIN")/keychain.pass"
-    [[ -f "$pass_file" ]] && security unlock-keychain -p "$(cat "$pass_file")" "$COMPUTER_KEYCHAIN"
+  if have_local_cert; then
+    unlock_local_keychain
     nested_identity="$COMPUTER_IDENTITY"
     keychain_args=(--keychain "$COMPUTER_KEYCHAIN")
   else
