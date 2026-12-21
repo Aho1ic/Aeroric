@@ -35,6 +35,7 @@ fn main() {
                  \x20 APNS_TOPIC           app bundle id, e.g. com.aeroric.ios.companion\n\
                  \x20 APNS_ENVIRONMENT      sandbox (default) | production\n\
                  \x20 APNS_BASE_OVERRIDE    testing only: fake APNs base URL\n\
+                 \x20 PUSH_HOST             listen address, default 0.0.0.0 (127.0.0.1: this machine only)\n\
                  \x20 PUSH_PORT             listen port, default 6792\n\
                  \x20 PUSH_CREDENTIALS_FILE credentials.json path (default: in-memory)\n\
                  \x20 PUSH_BINDINGS_FILE    bindings.json path (default: in-memory)\n\
@@ -108,16 +109,23 @@ fn serve() -> i32 {
         }
     };
 
+    // 2026-12-12: a sender run on the Mac itself (the Mac app accepts plain
+    // http only to localhost) binds 127.0.0.1 and stays off the network.
+    let host = std::env::var("PUSH_HOST")
+        .ok()
+        .map(|h| h.trim().to_string())
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| "0.0.0.0".to_string());
     runtime.block_on(async move {
-        let listener = match tokio::net::TcpListener::bind(("0.0.0.0", port)).await {
+        let listener = match tokio::net::TcpListener::bind((host.as_str(), port)).await {
             Ok(listener) => listener,
             Err(error) => {
-                eprintln!("[push] failed to bind 0.0.0.0:{port}: {error}");
+                eprintln!("[push] failed to bind {host}:{port}: {error}");
                 return 1;
             }
         };
         eprintln!(
-            "[push] listening on 0.0.0.0:{port} (per-user signatures required; APNs key stays here)"
+            "[push] listening on {host}:{port} (per-user signatures required; APNs key stays here)"
         );
         match server::serve(state, listener).await {
             Ok(()) => 0,

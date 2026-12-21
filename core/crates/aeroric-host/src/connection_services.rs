@@ -36,6 +36,81 @@ fn ok(request: &Request, result: Value) -> Frame {
     })
 }
 
+/// 2026-12-12 (M5 phone round): `remote.pushConfigure {senderUrl, user,
+/// secret?, enabled?}` — where this Mac's push sender is and its per-user
+/// credential. Nothing could set them before: `push-config.json` was read at
+/// start but never written, and the settings page could only say
+/// 此宿主未装配推送出口.
+///
+/// The secret goes into the credential vault (never the config file, never
+/// the reply); without one the stored secret is kept. The sender is read when
+/// the host starts, so the reply says a restart is needed.
+fn push_configure(request: Request, context: &CoreContext) -> Frame {
+    use aeroric_core::remote::push;
+    let params = request.params.clone();
+    let text = |key: &str| {
+        params
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    };
+    let enabled = params
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let (Some(url), Some(user)) = (text("senderUrl"), text("user")) else {
+        return failure(
+            request.id.clone(),
+            ErrorCode::InvalidArgument,
+            "remote.pushConfigure needs senderUrl and user",
+        );
+    };
+    // The same rule the client applies: https, or http to this machine.
+    if let Err(error) = push::PushSenderClient::new(push::PushSenderConfig {
+        url: url.clone(),
+        user: user.clone(),
+        secret: "-".into(),
+    }) {
+        return failure(request.id.clone(), ErrorCode::InvalidArgument, &error);
+    }
+    let key = SecretKey(push::PUSH_CREDENTIAL_KEY.to_string());
+    if let Some(secret) = text("secret") {
+        if let Err(error) = context.secrets.set(&key, &secret) {
+            return failure(
+                request.id.clone(),
+                ErrorCode::IoError,
+                &format!("could not keep the push credential: {error}"),
+            );
+        }
+    }
+    let has_secret = context
+        .secrets
+        .get(&key)
+        .ok()
+        .flatten()
+        .is_some_and(|s| !s.is_empty());
+    let config = push::PushConfigFile {
+        enabled,
+        sender_url: Some(url.trim().trim_end_matches('/').to_string()),
+        user: Some(user),
+    };
+    if let Err(error) = push::save_config(context.paths.data_dir(), &config) {
+        return failure(request.id.clone(), ErrorCode::IoError, &error);
+    }
+    ok(
+        &request,
+        json!({
+            "enabled": config.enabled,
+            "senderUrl": config.sender_url,
+            "user": config.user,
+            "hasSecret": has_secret,
+            "restartRequired": true,
+        }),
+    )
+}
+
 fn ssh_connections_file(context: &CoreContext) -> PathBuf {
     context.paths.data_dir().join("ssh-connections.json")
 }
@@ -113,6 +188,16 @@ fn connection_id_param(params: &Value) -> Option<String> {
 }
 
 pub fn register_connection_services(set: &mut ServiceSet, context: Arc<CoreContext>) {
+    {
+        let context = Arc::clone(&context);
+        set.register(
+            "remote.pushConfigure",
+            Arc::new(move |request, _call| {
+                let context = Arc::clone(&context);
+                Box::pin(async move { push_configure(request, &context) })
+            }),
+        );
+    }
     {
         let context = Arc::clone(&context);
         set.register(
