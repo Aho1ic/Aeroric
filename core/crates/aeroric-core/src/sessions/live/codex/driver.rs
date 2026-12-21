@@ -1036,44 +1036,56 @@ impl Actor {
                         _ => true,
                     });
                 }
-                for update in updates {
-                    self.remember(&update);
-                    self.push(update);
-                }
-                match signal {
+                // 2026-12-21 (M5): the state changes before anyone hears the
+                // turn start or end, so a sink reading `snapshot().turn_active`
+                // on TurnEnded already sees it idle. The delegation return does
+                // exactly that; reading it too early left the results waiting a
+                // whole extra turn. Same order as the Claude driver: state,
+                // cancelled approvals, TurnEnded, status.
+                let settled = match &signal {
                     Some(TurnSignal::Started(turn)) => {
-                        self.state.lock().active_turn = Some(turn);
-                        self.status(TaskStatus::Running, None);
+                        self.state.lock().active_turn = Some(turn.clone());
+                        None
                     }
                     Some(TurnSignal::Ended { reason, error, .. }) => {
+                        let settled = match reason {
+                            TurnEndReason::Completed => (TaskStatus::Done, None),
+                            TurnEndReason::Interrupted => (TaskStatus::Interrupted, None),
+                            TurnEndReason::Failed => (
+                                TaskStatus::Failed,
+                                Some(error.clone().unwrap_or_else(|| "Codex 这一轮失败了".into())),
+                            ),
+                        };
+                        {
+                            let mut state = self.state.lock();
+                            state.active_turn = None;
+                            state.idle_since = now_ms();
+                            state.settled = settled.clone();
+                        }
                         // A subagent's approvals outlive this turn: it may still run.
                         self.drop_pending(
                             |p| p.child.is_none(),
                             "cancelled",
                             Some(ANSWER_ENDED_WITH_TURN),
                         );
-                        let settled = match reason {
-                            TurnEndReason::Completed => (TaskStatus::Done, None),
-                            TurnEndReason::Interrupted => (TaskStatus::Interrupted, None),
-                            TurnEndReason::Failed => (
-                                TaskStatus::Failed,
-                                Some(error.unwrap_or_else(|| "Codex 这一轮失败了".into())),
-                            ),
-                        };
-                        let waiting = {
-                            let mut state = self.state.lock();
-                            state.active_turn = None;
-                            state.idle_since = now_ms();
-                            state.settled = settled.clone();
-                            !state.pending.is_empty()
-                        };
-                        if waiting {
-                            self.status(TaskStatus::InputRequired, None);
-                        } else {
+                        Some(settled)
+                    }
+                    None => None,
+                };
+                for update in updates {
+                    self.remember(&update);
+                    self.push(update);
+                }
+                match (signal, settled) {
+                    (Some(TurnSignal::Started(_)), _) => self.status(TaskStatus::Running, None),
+                    (Some(TurnSignal::Ended { .. }), Some(settled)) => {
+                        if self.state.lock().pending.is_empty() {
                             self.status(settled.0, settled.1);
+                        } else {
+                            self.status(TaskStatus::InputRequired, None);
                         }
                     }
-                    None => {}
+                    _ => {}
                 }
             }
             Inbound::Request { id, method, params } => {

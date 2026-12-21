@@ -1,3 +1,5 @@
+use std::sync::{OnceLock, Weak};
+
 use super::*;
 use crate::sessions::live::codex::fake::{launched, launcher, until, Peer, Sink};
 use crate::sessions::live::update::{Replay, SessionUpdate, ToolKind};
@@ -129,6 +131,100 @@ async fn a_prompt_runs_one_turn_and_settles_done() {
     assert_eq!(snapshot.session_id.as_deref(), Some("th1"));
     assert!(!snapshot.turn_active);
     assert!(h.session.idle_since_ms().is_some());
+}
+
+/// Reads the driver's own snapshot the moment a turn update arrives, as the
+/// delegation return and the delivery queue do (their `idle()` is
+/// `!snapshot().turn_active`).
+struct Witness {
+    sink: Arc<Sink>,
+    session: OnceLock<Weak<CodexSession>>,
+    seen: Mutex<Vec<(&'static str, Option<bool>)>>,
+}
+
+impl LiveStatusSink for Witness {
+    fn status(
+        &self,
+        project: &str,
+        task: &str,
+        generation: u64,
+        status: TaskStatus,
+        reason: Option<String>,
+    ) {
+        self.sink.status(project, task, generation, status, reason);
+    }
+
+    fn session(
+        &self,
+        project: &str,
+        task: &str,
+        family: ProtocolFamily,
+        agent: &str,
+        id: &str,
+        path: Option<&str>,
+    ) {
+        self.sink.session(project, task, family, agent, id, path);
+    }
+
+    fn update(&self, update: &SessionUpdate) {
+        let turn = match update.kind {
+            SessionUpdateKind::TurnStarted { .. } => Some("started"),
+            SessionUpdateKind::TurnEnded { .. } => Some("ended"),
+            _ => None,
+        };
+        if let Some(turn) = turn {
+            let active = self
+                .session
+                .get()
+                .and_then(Weak::upgrade)
+                .map(|session| session.snapshot().turn_active);
+            self.seen.lock().push((turn, active));
+        }
+        self.sink.update(update);
+    }
+}
+
+/// 2026-12-21 (M5): whoever hears TurnEnded must already read the session as
+/// idle. The delegation return read it too early and kept the results for one
+/// more turn.
+#[tokio::test]
+async fn a_turns_start_and_end_are_seen_with_the_snapshot_agreeing() {
+    let (launcher, peers) = launcher();
+    let sink = Arc::new(Sink::default());
+    let witness = Arc::new(Witness {
+        sink: Arc::clone(&sink),
+        session: OnceLock::new(),
+        seen: Mutex::new(Vec::new()),
+    });
+    let spec = spec();
+    let log = SharedLog::new(&spec.task_id);
+    let session = CodexSession::start(
+        spec,
+        CodexServer::new(launcher),
+        Arc::clone(&witness) as Arc<dyn LiveStatusSink>,
+        log.clone(),
+        &tokio::runtime::Handle::current(),
+    );
+    let _ = witness.session.set(Arc::downgrade(&session));
+    let mut h = Harness {
+        session,
+        sink,
+        log,
+        peers,
+    };
+    let peer = running(&mut h).await;
+    complete(&peer, "completed");
+    let sink = Arc::clone(&h.sink);
+    until("done", move || sink.last_status() == Some(TaskStatus::Done)).await;
+
+    assert_eq!(
+        *witness.seen.lock(),
+        vec![("started", Some(true)), ("ended", Some(false))]
+    );
+    assert_eq!(
+        h.sink.statuses(),
+        vec![TaskStatus::Running, TaskStatus::Done]
+    );
 }
 
 #[tokio::test]

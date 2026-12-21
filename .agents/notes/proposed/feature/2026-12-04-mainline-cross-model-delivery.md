@@ -127,6 +127,22 @@ UI 自动化仍然暂停，M5 用 Codex 目检；手机部分要用模拟器或�
 > 3. **第 5 步：** 从“交付物”在 App 里打开最终的 stats.py 第 7 版；“用到的记忆”10 条都是“开场带入”，能跳到记忆页修订。这次没有“检索到”的样本。
 > 4. **第 3、4 步（手机）还没做。**
 >
+> 2026-12-21：第 3 步在真机上走通（iPhone 直连 MacBook 的局域网，推送走本机发送端，见 [发送端笔记](../../implemented/feature/2026-12-12-push-sender-on-this-mac.md)）。
+>
+> 1. **场景：** 在 M5-Review-CU 里，Codex（Magpie · gpt-6.2-sol）用 `delegate` 开一个委派，写 `m5-phone.md`，只带一条不含 check 的验收条款。
+> 2. **提醒：** 子会话报告后，委派停在“1 条验收等你确认”。宿主为 `acceptance:dg-b645e1393c47:a1` 写了一次 `decision-needed`，手机收到“有事要你决定”。之前就在等的 8 条旧验收没有再推。
+> 3. **决定：** 在手机上点“通过”后，条款记成 `passed`，依据是 `userConfirmation`，记下当时的版本，并从 `attention.list` 里消失。
+> 4. **第 4 步也走通了。**
+>    - 手机给同一个任务发了一句补充。投递 `dv-428912aba9ae` 记成已送达，依据是协议回答（Codex 的 `turn/start`），记为开了新一轮（`steered: false`），是第 2 轮。
+>    - 第 2 轮的开始时间就是送达时间，回合 id 对得上。在这之前，这个任务只结束过一轮。
+>    - Agent 只回了“收到补充”，没改文件。
+>    - 这次没测插话（“插进了第 N 轮”）。
+>
+> 途中发现一个问题：委派结果晚了一轮才送回主会话。已修，见 [修复笔记](../../implemented/bug-fix/2026-12-21-codex-turn-ends-after-it-is-idle.md)。
+> - **时间线：** 子会话 20:58 就报告了，主会话第一轮 21:04 结束。合并的“委派结果”直到手机那一轮结束后（21:09）才送出，又多跑了一轮。
+> - **原因：** Codex 驱动正常结束一轮时，先把 `TurnEnded` 发给各个订阅方（`codex/driver.rs` 收消息的循环），后清 `active_turn`。委派在 `TurnEnded` 里另开线程跑 `try_return`，用 `idle()`（即 `!turn_active`）判断主会话空不空。线程抢在清标记之前查，就会以为主会话还在跑，`pending_return` 留着，只能等下一次 `TurnEnded`。
+> - **范围：** Claude、omp、ACP 都是先清 `active_turn` 再发 `TurnEnded`，没有这个问题。
+>
 > 途中修的问题见 `implemented/bug-fix/` 里 2026-12-11 的几份笔记。另有一处：gpt-6.2-astra 经 Magpie 会被转到一个丢掉工具列表的上游，模型能聊天但跑不了命令，目检全程改用 gpt-6.2-sol。
 
 ## Alternatives considered
