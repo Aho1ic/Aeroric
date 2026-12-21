@@ -420,24 +420,55 @@ async fn models_are_fetched_for_an_unsaved_draft_without_saving_it() {
     assert_eq!(rig.document(), before, "a draft fetch never saves");
 }
 
-/// A one-shot Chat Completions upstream: answers the first request with
-/// "pong" and reports the Authorization header it saw.
-async fn one_shot_chat() -> (String, tokio::task::JoinHandle<String>) {
+/// One HTTP request, read through the end of its body (`content-length`).
+async fn read_request(socket: &mut tokio::net::TcpStream) -> String {
     use tokio::io::AsyncReadExt;
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let n = socket.read(&mut chunk).await.unwrap();
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+            continue;
+        };
+        let head = String::from_utf8_lossy(&buf[..end]).to_ascii_lowercase();
+        let length = head
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length:"))
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        if buf.len() >= end + 4 + length {
+            break;
+        }
+    }
+    String::from_utf8_lossy(&buf).to_string()
+}
+
+/// A Chat Completions upstream for one connection test: the plain request
+/// gets "pong", and the tool check after it (2026-12-12, `1fbc09a5`) gets a
+/// call of the probe tool. Returns both requests as they arrived.
+async fn chat_upstream() -> (String, tokio::task::JoinHandle<(String, String)>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/v1", listener.local_addr().unwrap());
     let task = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        let mut buf = vec![0u8; 8192];
-        let n = socket.read(&mut buf).await.unwrap();
-        let request = String::from_utf8_lossy(&buf[..n]).to_string();
-        let body = r#"{"choices":[{"message":{"role":"assistant","content":"pong"}}]}"#;
-        let reply = format!(
-            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        socket.write_all(reply.as_bytes()).await.unwrap();
-        request
+        let mut requests = Vec::new();
+        for body in [
+            r#"{"choices":[{"message":{"role":"assistant","content":"pong"}}]}"#,
+            r#"{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"aeroric_probe","arguments":"{\"word\":\"pong\"}"}}]}}]}"#,
+        ] {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            requests.push(read_request(&mut socket).await);
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(reply.as_bytes()).await.unwrap();
+        }
+        let probe = requests.pop().unwrap();
+        (requests.pop().unwrap(), probe)
     });
     (base, task)
 }
@@ -445,7 +476,7 @@ async fn one_shot_chat() -> (String, tokio::task::JoinHandle<String>) {
 #[tokio::test]
 async fn a_test_message_goes_through_the_connection_with_its_key() {
     let rig = Rig::start("probe").await;
-    let (base, upstream) = one_shot_chat().await;
+    let (base, upstream) = chat_upstream().await;
     let mut conn = connection("p", "chat_completions", "m-1");
     conn["base_url"] = json!(base);
     rig.call(
@@ -464,7 +495,7 @@ async fn a_test_message_goes_through_the_connection_with_its_key() {
     assert_eq!(reply["protocol"], "chat_completions");
     assert_eq!(reply["probe"]["status"], 200);
     assert_eq!(reply["probe"]["excerpt"], "pong");
-    let request = upstream.await.unwrap();
+    let (request, probe) = upstream.await.unwrap();
     assert!(request.contains("/v1/chat/completions"));
     assert!(request
         .to_ascii_lowercase()
@@ -473,6 +504,15 @@ async fn a_test_message_goes_through_the_connection_with_its_key() {
         request.contains("\"max_tokens\":64"),
         "room for a reasoning model to answer"
     );
+    // The tool check goes over the same exit with the same key; a call of
+    // the probe tool is what lets the test pass.
+    assert!(probe.contains("/v1/chat/completions"));
+    assert!(probe
+        .to_ascii_lowercase()
+        .contains("authorization: bearer sk-probe"));
+    assert!(probe.contains("aeroric_probe"), "{probe}");
+    assert_eq!(reply["test"]["tools"][0]["protocol"], "chat_completions");
+    assert_eq!(reply["test"]["tools"][0]["called"], true, "{reply}");
     // C5: the test is kept with the exit it took, without the key.
     assert_eq!(reply["test"]["egress"]["protocol"], "chat_completions");
     let snapshot = rig

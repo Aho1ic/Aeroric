@@ -56,3 +56,7 @@ Agent 离不开工具调用。测试只看能不能回话，这类连接就会�
 - `model_detect::tool_probe_tests`：三种协议的请求都带上探测工具；只有调用了 `aeroric_probe` 才算，光回文字不算。
 - `test_record::tests::a_test_passes_only_when_every_tool_check_called`、`the_tool_check_runs_over_the_protocols_agents_speak`。
 - `ConnectionTestRecordTests.testAModelThatCannotCallToolsSaysSo`。
+- 宿主 `agent_connections_services::a_test_message_goes_through_the_connection_with_its_key`：
+  - 假上游接两次请求：回话回 pong，紧接着的工具检查回一次 `aeroric_probe` 调用；
+  - 核对工具检查走同一个出口、带同一把凭据，记录里 `tools[0].called` 为真，测试记成通过。
+  - 2026-12-21 才补上：这次改动提交时，这个用例仍按“只回 pong 就通过”写，全量验证里一直失败。
