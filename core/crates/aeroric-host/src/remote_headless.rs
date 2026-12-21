@@ -1841,7 +1841,8 @@ pub fn register_remote_services(
 
     // ── AP6:推送面(桌面/CLI 原生客户端经 UDS 直接操作自己的推送登记) ──
     // 这些是**本地**设置面(与 `remote.*` 同族):手机侧对应的入口是加密通道内的
-    // `push.register`,两者落在同一份 `RemoteState::push_bindings` 与同一个派发器上。
+    // `push.register`,两者落在同一个派发器的登记表上(`dispatcher.bindings()`,
+    // 落盘 `push-bindings.json`;不是 `RemoteState::push_bindings`)。
     let h = std::sync::Arc::clone(&handle);
     set.register(
         "remote.pushStatus",

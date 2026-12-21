@@ -130,10 +130,20 @@ pub struct PushBinding {
     pub invalidated: bool,
 }
 
-/// 宿主侧绑定表。落盘 `push-bindings.json`(0600),与 `remote-devices.json` 并列。
+/// 宿主侧绑定表。[`PushBindings::load_from`] 得到的表落盘 `push-bindings.json`
+/// (0600),与 `remote-devices.json` 并列,改了就写;[`PushBindings::new`] 只在内存。
+///
+/// 2026-12-21:此前只有内存,宿主每重启一次就忘掉登记过的手机,直到手机在前台
+/// 重新登记,这段时间的推送全部记成「没有设备」跳过。
 #[derive(Default)]
 pub struct PushBindings {
     inner: Mutex<BTreeMap<String, PushBinding>>,
+    /// `None`:只在内存(测试、没有数据目录时)。
+    path: Option<PathBuf>,
+}
+
+pub fn bindings_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("push-bindings.json")
 }
 
 impl PushBindings {
@@ -141,9 +151,59 @@ impl PushBindings {
         Self::default()
     }
 
+    /// 读 `data_dir` 下的登记表,之后的改动写回同一个文件。没有文件就是空表;
+    /// 读不出或解析不了也从空表开始(只记一行原因):坏掉的登记表最多让手机
+    /// 重新登记一次,不该让宿主起不来。
+    pub fn load_from(data_dir: &Path) -> Self {
+        let path = bindings_path(data_dir);
+        let inner = match std::fs::read_to_string(&path) {
+            Ok(raw) => match serde_json::from_str::<Vec<PushBinding>>(&raw) {
+                Ok(list) => list
+                    .into_iter()
+                    .map(|binding| (binding.device_id.clone(), binding))
+                    .collect(),
+                Err(error) => {
+                    eprintln!(
+                        "[push] {} is unreadable, starting empty: {error}",
+                        path.display()
+                    );
+                    BTreeMap::new()
+                }
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+            Err(error) => {
+                eprintln!(
+                    "[push] could not read {}, starting empty: {error}",
+                    path.display()
+                );
+                BTreeMap::new()
+            }
+        };
+        Self {
+            inner: Mutex::new(inner),
+            path: Some(path),
+        }
+    }
+
+    /// 在持锁时调用:整张表原子写盘。写失败只记一行,内存里的登记照常生效
+    /// (这一轮运行的推送不受影响,只是下次重启会丢)。
+    fn persist(&self, inner: &BTreeMap<String, PushBinding>) {
+        let Some(path) = &self.path else {
+            return;
+        };
+        let list: Vec<&PushBinding> = inner.values().collect();
+        let written = serde_json::to_string_pretty(&list)
+            .map_err(|error| error.to_string())
+            .and_then(|raw| crate::settings::atomic_write_private(path, &raw));
+        if let Err(error) = written {
+            eprintln!("[push] could not save {}: {error}", path.display());
+        }
+    }
+
     /// 注册/更新。`registered_at_ms` 由调用方给(可测)。
     pub fn register(&self, device_id: &str, platform: &str, now_ms: i64) {
-        self.inner.lock().insert(
+        let mut inner = self.inner.lock();
+        inner.insert(
             device_id.to_string(),
             PushBinding {
                 device_id: device_id.to_string(),
@@ -152,11 +212,17 @@ impl PushBindings {
                 invalidated: false,
             },
         );
+        self.persist(&inner);
     }
 
     /// 撤销(用户在 Mac 上移除设备,或手机显式注销)。返回是否真的删掉了。
     pub fn unregister(&self, device_id: &str) -> bool {
-        self.inner.lock().remove(device_id).is_some()
+        let mut inner = self.inner.lock();
+        let removed = inner.remove(device_id).is_some();
+        if removed {
+            self.persist(&inner);
+        }
+        removed
     }
 
     /// 发送端报失效时打标。返回是否改变了状态(用于只记一次审计)。
@@ -165,6 +231,7 @@ impl PushBindings {
         match inner.get_mut(device_id) {
             Some(binding) if !binding.invalidated => {
                 binding.invalidated = true;
+                self.persist(&inner);
                 true
             }
             _ => false,
@@ -190,7 +257,9 @@ impl PushBindings {
     }
 
     pub fn clear(&self) {
-        self.inner.lock().clear();
+        let mut inner = self.inner.lock();
+        inner.clear();
+        self.persist(&inner);
     }
 }
 
@@ -603,6 +672,66 @@ mod tests {
         assert!(bindings.active_device_ids().is_empty());
         assert!(bindings.unregister("dev-1"));
         assert!(bindings.is_empty());
+    }
+
+    fn temp_data_dir(what: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "aeroric-push-{what}-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// 2026-12-21: a restart used to forget every registered phone.
+    #[test]
+    fn bindings_are_kept_on_disk_across_a_restart() {
+        let dir = temp_data_dir("restart");
+        let bindings = PushBindings::load_from(&dir);
+        assert!(bindings.is_empty());
+        bindings.register("dev-1", "ios", 100);
+        bindings.register("dev-2", "ipados", 200);
+        bindings.register("dev-3", "ios", 300);
+        assert!(bindings.mark_invalidated("dev-2"));
+        assert!(bindings.unregister("dev-3"));
+
+        let again = PushBindings::load_from(&dir);
+        assert_eq!(again.snapshot(), bindings.snapshot());
+        assert_eq!(again.active_device_ids(), vec!["dev-1".to_string()]);
+        assert!(!std::fs::read_to_string(bindings_path(&dir))
+            .unwrap()
+            .contains("token"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(bindings_path(&dir))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+
+        // A change after the reload goes to the same file.
+        assert!(again.unregister("dev-1"));
+        assert_eq!(
+            PushBindings::load_from(&dir).active_device_ids(),
+            Vec::<String>::new()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unreadable_bindings_file_starts_empty_and_is_rewritten() {
+        let dir = temp_data_dir("corrupt");
+        std::fs::write(bindings_path(&dir), "{not json").unwrap();
+        let bindings = PushBindings::load_from(&dir);
+        assert!(bindings.is_empty());
+        bindings.register("dev-1", "ios", 100);
+        assert_eq!(
+            PushBindings::load_from(&dir).active_device_ids(),
+            vec!["dev-1".to_string()]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

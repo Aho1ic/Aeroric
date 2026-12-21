@@ -356,7 +356,12 @@ async fn serve(data_dir: &Path, ready_fd: Option<i32>) -> i32 {
             // 必须随 log 一起装好,否则启动窗口里的事件不会被考虑。
             let push = match aeroric_host::push_host::shared_transport() {
                 Ok(transport) => {
-                    let bindings = Arc::new(aeroric_core::remote::push::PushBindings::new());
+                    // 2026-12-21: the registrations outlive a restart
+                    // (`push-bindings.json`); before, every restart forgot
+                    // the phones until they registered again.
+                    let bindings = Arc::new(aeroric_core::remote::push::PushBindings::load_from(
+                        data_dir,
+                    ));
                     let dispatcher =
                         Arc::new(aeroric_core::remote::push_plane::PushDispatcher::new(
                             Arc::clone(&bindings),
