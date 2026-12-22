@@ -31,6 +31,7 @@ final class ConnectionStore {
         switch phase {
         case .idle: "idle"
         case .connecting: "connecting"
+        case .waitingForCredentials: "waiting for the keychain"
         case .ready: "ready"
         case let .degraded(reason): "degraded: \(reason)"
         case let .reconnecting(attempt, nextDelayMs):

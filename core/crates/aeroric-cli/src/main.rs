@@ -321,21 +321,35 @@ async fn serve(data_dir: &Path, ready_fd: Option<i32>) -> i32 {
     aeroric_core::settings::secret_fields::configure_secret_store(secrets.clone());
     // build/protocol 两个 hash：CLI 构建没有 git 元数据注入，如实给版本串
     // （supervisor 区分「不同 build」够用，不假装有 commit hash）。
-    match run_startup_with_secrets_and_legacy_agent_migration(
-        &HostOptions {
-            paths,
-            socket_path,
-            ready_fd,
-        },
+    let options = HostOptions {
+        paths,
+        socket_path,
+        ready_fd,
+    };
+    let (build, protocol) = (
+        format!("aeroric-cli-{}", env!("CARGO_PKG_VERSION")),
+        format!("protocol-v{}", aeroric_protocol::PROTOCOL_VERSION),
+    );
+    let startup = run_startup_with_secrets_and_legacy_agent_migration(
+        &options,
         Arc::new(aeroric_core::clock::SystemClock),
         &owner,
         &aeroric_core::location_probe::RawPlatformProbe,
-        &format!("aeroric-cli-{}", env!("CARGO_PKG_VERSION")),
-        &format!("protocol-v{}", aeroric_protocol::PROTOCOL_VERSION),
+        &build,
+        &protocol,
         secrets,
-    )
-    .await
-    {
+    );
+    // 2026-12-22: startup can wait on a keychain prompt for as long as the
+    // user does. An app that dies meanwhile takes the host with it, so the
+    // next one finds the data folder free.
+    let started = tokio::select! {
+        started = startup => started,
+        _ = wait_for_parent_exit(parent) => {
+            eprintln!("aeroric-cli serve: the app that started this host is gone");
+            return exit::OK;
+        }
+    };
+    match started {
         Err(e) => {
             // Windows 上的 reader 拒绝（core 回执 false）也从这条文案出来：
             // `UnsupportedLocation` 里带着原因，不另开分支。

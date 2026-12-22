@@ -1088,6 +1088,7 @@ extension AppServices: WorkspaceStateProviding {
         switch connectionStore.phase {
         case .idle: .idle
         case .connecting: .connecting
+        case .waitingForCredentials: .waitingForCredentials
         case .ready: .ready
         case let .degraded(reason): .degraded(reason: reason)
         // Attempt/delay stay in `phaseText`; the snapshot is deliberately
@@ -1099,6 +1100,15 @@ extension AppServices: WorkspaceStateProviding {
     }
 
     var phaseText: String { connectionStore.phaseText }
+    var credentialsError: String? { connectionStore.readyInfo?.credentialsError }
+
+    func retryCredentials() {
+        guard let supervisor else { return }
+        Task {
+            await supervisor.stop()
+            await supervisor.start()
+        }
+    }
     var environmentLabel: String { configuration.environmentLabel }
     var protocolVersionText: String { "v\(protocolVersion)" }
     var applicationTag: String { applicationStore.environmentTag }

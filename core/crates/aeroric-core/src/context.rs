@@ -30,6 +30,13 @@ pub trait SecretStore: Send + Sync {
     /// Empty string deletes, which is the legacy semantics the UI already relies on.
     fn set(&self, key: &SecretKey, value: &str) -> Result<(), String>;
     fn delete(&self, key: &SecretKey) -> Result<(), String>;
+    /// Open the store once, before anything reads from it. A platform store
+    /// may ask the user first and take as long as they do; the host calls
+    /// this at startup so that wait happens in one known place. An error
+    /// means the store stays unreadable for this process.
+    fn open(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// Installs the hook fragment an agent needs to report status. Returns the file it

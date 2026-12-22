@@ -6,6 +6,8 @@ import SwiftUI
 public enum ConnectionPhaseSnapshot: Equatable, Sendable {
     case idle
     case connecting
+    /// macOS is asking the user for the keychain; the host waits for them.
+    case waitingForCredentials
     case ready
     case degraded(reason: String?)
     case reconnecting
@@ -269,6 +271,10 @@ public protocol WorkspaceStateProviding: AnyObject {
     var activityCounts: ActivityCounts? { get }
     /// The host is keeping the Mac awake for running tasks (A14).
     var keepingAwake: Bool { get }
+    /// Why the host runs without the keychain's credentials; nil when it has them.
+    var credentialsError: String? { get }
+    /// Restart the host so macOS asks for the keychain again.
+    func retryCredentials()
     /// Open `path` as a project (from "添加为项目…" on an unassigned import).
     func addProject(path: String)
     /// A session row's context-menu action (`id` is the row's sidebar id).
@@ -327,6 +333,8 @@ public enum ProjectRowAction: Sendable, Equatable {
 public extension WorkspaceStateProviding {
     var activityCounts: ActivityCounts? { nil }
     var keepingAwake: Bool { false }
+    var credentialsError: String? { nil }
+    func retryCredentials() {}
     func addProject(path: String) {}
     func sessionAction(_ id: String, _ action: SessionRowAction) {}
     func projectAction(_ id: String, _ action: ProjectRowAction) {}
@@ -350,6 +358,7 @@ public struct ActivityCounts: Equatable, Sendable {
 /// protocol incompatibility is a distinct error, not a generic failure.
 public enum DetailState: Equatable, Sendable {
     case loading
+    case waitingForCredentials
     case empty
     case disconnected(reason: String?)
     case incompatible(reason: String?)
@@ -359,6 +368,8 @@ public enum DetailState: Equatable, Sendable {
         switch phase {
         case .idle, .connecting:
             .loading
+        case .waitingForCredentials:
+            .waitingForCredentials
         case .ready:
             .empty
         case let .degraded(reason):
@@ -401,6 +412,10 @@ public struct WorkspaceDetail<State: WorkspaceStateProviding>: View {
 
     public var body: some View {
         VStack(spacing: 0) {
+            if state.phaseSnapshot == .ready, let error = state.credentialsError {
+                CredentialsBanner(error: error, running: state.activityCounts?.running ?? 0,
+                                  onRetry: state.retryCredentials)
+            }
             if let readyContent {
                 // Keep the per-window draft owner mounted through a
                 // disconnect. Read-only overlay never resets its identity.
@@ -434,6 +449,9 @@ public struct WorkspaceDetail<State: WorkspaceStateProviding>: View {
         switch DetailState.resolve(state.phaseSnapshot) {
         case .loading:
             LoadingStateView()
+        case .waitingForCredentials:
+            AeroricEmptyState(systemImage: "key", title: CredentialsText.waitingTitle,
+                              message: CredentialsText.waiting, titleIdentifier: "detail.credentials")
         case .empty:
             EmptyStateView()
         case let .disconnected(reason):
@@ -454,6 +472,58 @@ private struct LoadingStateView: View {
                 .accessibilityIdentifier("detail.loading")
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// 2026-12-22: the words around the keychain prompt.
+public enum CredentialsText {
+    public static let waitingTitle = "等你授权钥匙串"
+    public static let waiting = "在系统弹窗里输入登录密码，点“始终允许”，Aeroric 会自动继续。\n没看到弹窗，可能是被别的窗口挡住了。"
+    public static let refused = "没读到钥匙串里的凭据，模型连接、SSH 密码和推送可能用不了。"
+    public static let retry = "重新授权"
+
+    /// What 重新授权 does, and what it costs when sessions are running.
+    public static func retryHelp(running: Int) -> String {
+        let what = "重启 Aeroric 的后台宿主，再弹一次钥匙串授权。"
+        return running > 0 ? what + "正在跑的 \(running) 个任务会被打断，之后可以继续。" : what
+    }
+}
+
+/// Above the content while the host runs without the keychain's credentials.
+private struct CredentialsBanner: View {
+    let error: String
+    let running: Int
+    let onRetry: () -> Void
+    @State private var confirming = false
+
+    var body: some View {
+        HStack(spacing: AeroricSpace.m) {
+            Image(systemName: "key").foregroundStyle(AeroricColor.warning)
+            Text(CredentialsText.refused)
+                .font(.system(size: AeroricType.secondary))
+                .foregroundStyle(AeroricColor.textSecondary)
+                .lineLimit(2)
+                .help(error)
+            Spacer(minLength: AeroricSpace.m)
+            Button(CredentialsText.retry) {
+                if running > 0 { confirming = true } else { onRetry() }
+            }
+            .buttonStyle(AeroricCapsuleButtonStyle(.tinted, compact: true))
+            .fixedSize()
+            .help(CredentialsText.retryHelp(running: running))
+            .accessibilityIdentifier("credentials.retry")
+        }
+        .padding(.horizontal, AeroricSpace.l)
+        .padding(.vertical, AeroricSpace.s)
+        .background(Capsule(style: .continuous).fill(AeroricColor.warning.opacity(0.1)))
+        .padding(.horizontal, AeroricSpace.l)
+        .padding(.top, AeroricSpace.s)
+        .confirmationDialog(CredentialsText.retry, isPresented: $confirming) {
+            Button(CredentialsText.retry, action: onRetry)
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text(CredentialsText.retryHelp(running: running))
+        }
     }
 }
 

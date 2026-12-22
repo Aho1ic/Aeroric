@@ -140,6 +140,10 @@ impl aeroric_core::context::SecretStore for KeyringSecrets {
     fn delete(&self, key: &aeroric_core::context::SecretKey) -> Result<(), String> {
         vault().delete(&key.0)
     }
+
+    fn open(&self) -> Result<(), String> {
+        vault().open()
+    }
 }
 
 #[cfg(all(test, target_os = "macos"))]

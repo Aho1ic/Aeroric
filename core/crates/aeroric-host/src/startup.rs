@@ -12,6 +12,11 @@
 //! `ready` 经父进程管道（`ready_fd`）发一行 JSON——supervisor 的握手正面半边
 //! （Action 4「验证现存 listener 的握手」由 `uds::probe_liveness` 的反面承担：
 //! 活人拒启、尸体清绑）。
+//!
+//! 凭据库在 ready 之前打开（2026-12-22）：macOS 可能弹窗等用户授权，等多久由
+//! 用户定。等的时候先在同一根管道上写一行 [`WAITING_LINE`]，supervisor 见到它
+//! 就不再倒计时。原来第一次读钥匙串在 ready 之后、accept 之前，supervisor 握手
+//! 30 秒没人回就杀掉重来，每次重来又多弹一个窗。
 
 use std::io::Write as _;
 use std::os::unix::io::RawFd;
@@ -49,7 +54,19 @@ pub struct ReadyInfo {
     pub protocol_hash: String,
     pub data_dir_hash: String,
     pub socket_path: String,
+    /// Why the credential store could not be opened (the user refused the
+    /// prompt); the host runs without the credentials it holds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credentials_error: Option<String>,
 }
+
+/// Written on the ready pipe, before the ready line, when opening the
+/// credential store takes longer than [`WAITING_AFTER`]: the user is being
+/// asked, and no deadline applies until they answer.
+pub const WAITING_LINE: &str = r#"{"waiting":"credentials"}"#;
+
+/// A store that opens without asking answers well within this.
+const WAITING_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// 启动完成后的持有物：context（内含写租约，drop 即释放）、listener 与 token。
 /// context 是 `Arc`：serve 循环与每个 handler 共享同一份（写租约只有一份）。
@@ -219,6 +236,11 @@ async fn run_startup_with_secrets_inner(
         }
     };
 
+    // 3.2 credentials —— 之后的每一步（迁移、设置、推送）都可能读凭据，所以在
+    //     这里打开一次。打不开不挡启动：原因随 ready 交给 supervisor。
+    let mut pipe = options.ready_fd.map(std::fs::File::from_raw_fd_owned);
+    let credentials_error = open_credentials(&context, pipe.as_mut()).await?.err();
+
     // Only the production composition opts into this one-way copy. Keep it
     // before token/listener/ready so a failed migration cannot expose a host
     // that has announced readiness with incomplete connection data.
@@ -246,7 +268,7 @@ async fn run_startup_with_secrets_inner(
 
     // 5. ready —— 父进程管道一行 JSON；写失败＝supervisor 已经不在了，
     //    按启动失败处理（僵而不 ready 会让 supervisor 永远等）。
-    if let Some(fd) = options.ready_fd {
+    if let Some(mut pipe) = pipe {
         let info = ReadyInfo {
             pid: std::process::id(),
             started_at_ms: context.clock.now_ms(),
@@ -256,12 +278,10 @@ async fn run_startup_with_secrets_inner(
             protocol_hash: protocol_hash.to_string(),
             data_dir_hash: lease_identity_hash(&context),
             socket_path: options.socket_path.to_string_lossy().into_owned(),
+            credentials_error,
         };
         let line = serde_json::to_string(&info).map_err(|e| StartupError::Ready(e.to_string()))?;
-        let mut pipe = std::fs::File::from_raw_fd_owned(fd);
-        pipe.write_all(line.as_bytes())
-            .and_then(|()| pipe.write_all(b"\n"))
-            .map_err(|e| StartupError::Ready(e.to_string()))?;
+        write_line(&mut pipe, &line)?;
     }
 
     Ok(StartedHost {
@@ -271,6 +291,33 @@ async fn run_startup_with_secrets_inner(
         socket_path: options.socket_path.clone(),
         token: std::sync::Arc::new(token),
     })
+}
+
+/// Open the credential store off the async threads; `Ok(Err(..))` is a store
+/// that would not open. Past [`WAITING_AFTER`] the supervisor is told the user
+/// is being asked, and from there it takes as long as they do.
+async fn open_credentials(
+    context: &CoreContext,
+    pipe: Option<&mut std::fs::File>,
+) -> Result<Result<(), String>, StartupError> {
+    let secrets = Arc::clone(&context.secrets);
+    let mut opening = tokio::task::spawn_blocking(move || secrets.open());
+    let opened = match tokio::time::timeout(WAITING_AFTER, &mut opening).await {
+        Ok(opened) => opened,
+        Err(_) => {
+            if let Some(pipe) = pipe {
+                write_line(pipe, WAITING_LINE)?;
+            }
+            opening.await
+        }
+    };
+    opened.map_err(|e| StartupError::Runtime(e.to_string()))
+}
+
+fn write_line(pipe: &mut std::fs::File, line: &str) -> Result<(), StartupError> {
+    pipe.write_all(line.as_bytes())
+        .and_then(|()| pipe.write_all(b"\n"))
+        .map_err(|e| StartupError::Ready(e.to_string()))
 }
 
 /// cc-switch 复查 D2：Aeroric 早先在 omp 档案的 models.yml 里写了明文 apiKey，

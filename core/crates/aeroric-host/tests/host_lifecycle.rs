@@ -11,7 +11,7 @@ use aeroric_core::clock::SystemClock;
 use aeroric_core::location::{StorageLocation, StorageLocationProbe, VolumeKind};
 use aeroric_core::paths::AppPaths;
 use aeroric_core::storage_lock::LeaseOwner;
-use aeroric_host::startup::{run_startup, HostOptions};
+use aeroric_host::startup::{run_startup, run_startup_with_secrets, HostOptions};
 
 struct LocalProbe;
 
@@ -77,6 +77,81 @@ async fn second_startup_is_refused_while_the_first_holds_the_lease() {
     std::fs::remove_dir_all(&root).ok();
 }
 
+/// A credential store that opens when told to, with the answer it is given.
+struct AskingStore {
+    answer: std::sync::Mutex<std::sync::mpsc::Receiver<Result<(), String>>>,
+}
+
+impl aeroric_core::context::SecretStore for AskingStore {
+    fn get(&self, _: &aeroric_core::context::SecretKey) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    fn set(&self, _: &aeroric_core::context::SecretKey, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn delete(&self, _: &aeroric_core::context::SecretKey) -> Result<(), String> {
+        Ok(())
+    }
+    fn open(&self) -> Result<(), String> {
+        self.answer.lock().unwrap().recv().unwrap()
+    }
+}
+
+/// 2026-12-22: the credential store is opened before ready. While macOS asks
+/// the user, the supervisor reads a waiting line and nothing is listening yet;
+/// a refusal does not stop the host, it is named in the ready line.
+#[tokio::test]
+async fn the_host_says_it_waits_for_the_credentials_then_says_why_it_has_none() {
+    use std::io::BufRead as _;
+    let root = fresh_root("credentials");
+    let mut fds = [0i32; 2];
+    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+    let (read_fd, write_fd) = (fds[0], fds[1]);
+    let (answer, answers) = std::sync::mpsc::channel();
+    let paths = AppPaths::from_user_home(root.join("home"));
+    let socket = paths.data_dir().join("host.sock");
+    let options = HostOptions {
+        paths,
+        socket_path: socket.clone(),
+        ready_fd: Some(write_fd),
+    };
+    let startup = tokio::spawn(async move {
+        run_startup_with_secrets(
+            &options,
+            Arc::new(SystemClock),
+            &owner(),
+            &LocalProbe,
+            "bh",
+            "ph",
+            Arc::new(AskingStore {
+                answer: std::sync::Mutex::new(answers),
+            }),
+        )
+        .await
+    });
+    let mut reader = std::io::BufReader::new(unsafe { std::fs::File::from_raw_fd(read_fd) });
+    let (first, mut reader) = tokio::task::spawn_blocking(move || {
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        (line, reader)
+    })
+    .await
+    .unwrap();
+    assert_eq!(first.trim_end(), aeroric_host::startup::WAITING_LINE);
+    assert!(!socket.exists(), "not listening while the user is asked");
+
+    answer
+        .send(Err("User canceled the operation.".to_string()))
+        .unwrap();
+    let started = startup.await.unwrap().expect("a refusal is not fatal");
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    let info: serde_json::Value = serde_json::from_str(&line).expect("ready line is JSON");
+    assert_eq!(info["credentialsError"], "User canceled the operation.");
+    drop(started);
+    std::fs::remove_dir_all(&root).ok();
+}
+
 #[tokio::test]
 async fn ready_frame_carries_the_supervisor_metadata_over_the_pipe() {
     let root = fresh_root("ready");
@@ -110,6 +185,7 @@ async fn ready_frame_carries_the_supervisor_metadata_over_the_pipe() {
         .as_str()
         .is_some_and(|s| s.ends_with("host.sock")));
     assert!(info["startedAtMs"].as_u64().is_some());
+    assert!(info.get("credentialsError").is_none());
     drop(started);
     std::mem::forget(reader); // write_fd 已被 startup 侧接管关闭；读端手动持有到此
     std::fs::remove_dir_all(&root).ok();

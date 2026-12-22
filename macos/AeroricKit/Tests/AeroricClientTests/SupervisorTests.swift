@@ -18,7 +18,10 @@ final class SupervisorTests: XCTestCase {
     /// Python stand-in for `aeroric-cli serve`: binds the UDS socket first,
     /// writes the ready line to fd 3, then answers JSONL requests. The bind
     /// must precede the ready write — the client connects immediately on ready.
-    private func makeFakeHost() throws -> URL {
+    /// `beforeReady` is Python run after the bind, before the ready line;
+    /// `credentialsError` goes into it.
+    private func makeFakeHost(beforeReady: String = "", credentialsError: String? = nil) throws -> URL {
+        let refused = credentialsError.map { #"ready["credentialsError"] = "\#($0)""# } ?? ""
         let script = """
         #!/usr/bin/env python3
         import sys, os, json, socket
@@ -35,6 +38,8 @@ final class SupervisorTests: XCTestCase {
         ready = {"pid": os.getpid(), "startedAtMs": 1, "epoch": "e1", "revision": "fake",
                  "buildHash": "fake-build", "protocolHash": "fake-proto",
                  "dataDirHash": "fake-data", "socketPath": sock_path}
+        \(refused)
+        \(beforeReady)
         os.write(3, json.dumps(ready).encode() + b"\\n")
         conn, _ = srv.accept()
         buf = b""
@@ -115,6 +120,27 @@ final class SupervisorTests: XCTestCase {
         let ready = await supervisor.currentReadyInfo
         XCTAssertEqual(ready?.epoch, "e1")
         XCTAssertEqual(ready?.socketPath, dataDir.appendingPathComponent("host.sock").path)
+    }
+
+    /// 2026-12-22: while macOS asks for the keychain the host says it waits.
+    /// It must not be killed for being late: every respawn put up another
+    /// prompt. Here it is ready only after the deadline has passed.
+    func testAHostWaitingForTheKeychainIsNotRespawned() async throws {
+        let dataDir = makeDataDir()
+        let waits = #"import time; open(os.path.join(data_dir, "starts"), "a").write("x"); "#
+            + #"os.write(3, b'{"waiting":"credentials"}\n'); time.sleep(3)"#
+        let supervisor = makeSupervisor(
+            fakeHost: try makeFakeHost(beforeReady: waits, credentialsError: "User canceled the operation."),
+            dataDir: dataDir, readyTimeout: .seconds(2))
+        await supervisor.start()
+        let waiting = await waitForPhase({ $0 == .waitingForCredentials }, on: supervisor)
+        XCTAssertEqual(waiting, .waitingForCredentials)
+        let phase = await waitForPhase({ $0 == .ready }, on: supervisor, timeout: 15)
+        XCTAssertEqual(phase, .ready)
+        let starts = try String(contentsOf: dataDir.appendingPathComponent("starts"), encoding: .utf8)
+        XCTAssertEqual(starts, "x", "one host, one prompt")
+        let ready = await supervisor.currentReadyInfo
+        XCTAssertEqual(ready?.credentialsError, "User canceled the operation.")
     }
 
     /// N6a: `configureConnection` runs before the handshake, so the App's

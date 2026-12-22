@@ -13,6 +13,14 @@ final class ShellPolicyTests: XCTestCase {
         XCTAssertEqual(DetailState.resolve(.connecting), .loading)
     }
 
+    /// 2026-12-22: waiting on the keychain prompt is neither loading nor a fault.
+    func testWaitingForTheKeychainIsAStateOfItsOwn() {
+        XCTAssertEqual(DetailState.resolve(.waitingForCredentials), .waitingForCredentials)
+        XCTAssertEqual(ConnectionIndicator.shortLabel(.waitingForCredentials), "等授权")
+        XCTAssertFalse(CredentialsText.retryHelp(running: 0).contains("打断"))
+        XCTAssertTrue(CredentialsText.retryHelp(running: 2).contains("2 个任务会被打断"))
+    }
+
     func testResolveReadyIsEmpty() {
         XCTAssertEqual(DetailState.resolve(.ready), .empty)
     }

@@ -28,6 +28,9 @@ public enum RuntimeSchemaVersion {
 public enum SupervisorPhase: Equatable, Sendable {
     case idle
     case connecting
+    /// The host is up to reading its credentials and macOS is asking the user
+    /// for the keychain; it takes as long as they do (2026-12-22).
+    case waitingForCredentials
     case ready
     /// Session-level fault with a short reason (spawn failure, exit status).
     case degraded(String)
@@ -49,6 +52,15 @@ public struct ReadyInfo: Equatable, Sendable {
     public var protocolHash: String
     public var dataDirHash: String
     public var socketPath: String
+    /// Why the host runs without the credentials in the keychain (the user
+    /// refused the prompt); nil when it read them.
+    public var credentialsError: String?
+
+    /// `{"waiting":"credentials"}`, written before the ready line.
+    static func isWaitingForCredentials(_ line: String) -> Bool {
+        let fields = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any]
+        return fields?["waiting"] as? String == "credentials"
+    }
 
     public static func decode(_ line: String) -> ReadyInfo? {
         guard let data = line.data(using: .utf8),
@@ -66,7 +78,8 @@ public struct ReadyInfo: Equatable, Sendable {
         let revision = fields["revision"] as? String ?? ""
         return ReadyInfo(pid: pid, startedAtMs: startedAtMs, epoch: epoch, revision: revision,
                          buildHash: buildHash, protocolHash: protocolHash,
-                         dataDirHash: dataDirHash, socketPath: socketPath)
+                         dataDirHash: dataDirHash, socketPath: socketPath,
+                         credentialsError: fields["credentialsError"] as? String)
     }
 }
 
@@ -572,6 +585,9 @@ public actor HostSupervisor {
         return log.path
     }
 
+    /// The ready line, within `timeout`. A waiting line lifts the deadline: the
+    /// host is asking the user for the keychain, and killing it would only put
+    /// up another prompt (2026-12-22: 24 of them in 15 minutes).
     private func readReadyLine(fd: Int32, timeout: Duration) async -> String? {
         // Non-blocking poll loop: the pipe has no reader-side timeout, so we
         // poll until a full line arrives or the deadline passes. 20 ms poll —
@@ -580,7 +596,7 @@ public actor HostSupervisor {
         flags |= O_NONBLOCK
         _ = fcntl(fd, F_SETFL, flags)
         var buffer = Data()
-        let deadline = Date().addingTimeInterval(
+        var deadline = Date().addingTimeInterval(
             Double(timeout.components.seconds) + Double(timeout.components.attoseconds) * 1e-18
         )
         while Date() < deadline, !Task.isCancelled {
@@ -590,8 +606,12 @@ public actor HostSupervisor {
             }
             if n > 0 {
                 buffer.append(contentsOf: chunk[0 ..< n])
-                if let newline = buffer.firstIndex(of: UInt8(ascii: "\n")) {
-                    return String(decoding: buffer[buffer.startIndex ..< newline], as: UTF8.self)
+                while let newline = buffer.firstIndex(of: UInt8(ascii: "\n")) {
+                    let line = String(decoding: buffer[buffer.startIndex ..< newline], as: UTF8.self)
+                    guard ReadyInfo.isWaitingForCredentials(line) else { return line }
+                    buffer = Data(buffer[buffer.index(after: newline)...])
+                    deadline = .distantFuture
+                    setPhase(.waitingForCredentials)
                 }
                 continue
             }

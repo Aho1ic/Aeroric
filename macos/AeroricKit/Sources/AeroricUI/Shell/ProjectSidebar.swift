@@ -1227,7 +1227,7 @@ struct ConnectionIndicator: View {
 
     static func color(_ phase: ConnectionPhaseSnapshot) -> Color {
         switch DetailState.resolve(phase) {
-        case .loading: AeroricColor.warning
+        case .loading, .waitingForCredentials: AeroricColor.warning
         case .empty: AeroricColor.success
         case .disconnected, .incompatible: AeroricColor.danger
         }
@@ -1236,6 +1236,7 @@ struct ConnectionIndicator: View {
     static func shortLabel(_ phase: ConnectionPhaseSnapshot) -> String {
         switch DetailState.resolve(phase) {
         case .loading: "连接中"
+        case .waitingForCredentials: "等授权"
         case .empty: "已连接"
         case .disconnected: "已断开"
         case .incompatible: "不兼容"

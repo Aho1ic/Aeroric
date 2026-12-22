@@ -97,6 +97,14 @@ impl<K: Keychain> SecretVault<K> {
         saved
     }
 
+    /// Read the vault now (macOS may ask the user first) and say why when it
+    /// cannot be read. Later calls answer from memory.
+    pub fn open(&self) -> Result<(), String> {
+        let mut state = self.state.lock();
+        self.load(&mut state);
+        state.unreadable.clone().map_or(Ok(()), Err)
+    }
+
     pub fn get(&self, account: &str) -> Result<Option<String>, String> {
         let mut state = self.state.lock();
         self.load(&mut state);
@@ -252,6 +260,23 @@ mod tests {
                 .as_deref(),
             Some("new")
         );
+    }
+
+    #[test]
+    fn opening_reads_the_vault_once_and_says_why_it_cannot() {
+        let keychain = FakeKeychain::default();
+        let vault = SecretVault::new(keychain.clone());
+        vault.open().unwrap();
+        vault.open().unwrap();
+        vault.set("k", "v").unwrap();
+        assert_eq!(keychain.reads.lock().len(), 1);
+
+        keychain.deny.lock().insert(VAULT_SERVICE.into());
+        let refused = SecretVault::new(keychain.clone());
+        for _ in 0..2 {
+            assert_eq!(refused.open().unwrap_err(), "User canceled the operation.");
+        }
+        assert_eq!(keychain.reads.lock().len(), 2, "asked once per process");
     }
 
     #[test]
