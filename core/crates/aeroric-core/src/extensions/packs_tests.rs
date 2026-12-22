@@ -73,7 +73,7 @@ fn plan_for(packs: &[Pack], target: Target) -> Plan {
     out
 }
 
-fn find<'a>(plan: &'a Plan, kind: PackKind) -> &'a PackItem {
+fn find(plan: &Plan, kind: PackKind) -> &PackItem {
     plan.items.iter().find(|i| i.kind == kind).unwrap()
 }
 

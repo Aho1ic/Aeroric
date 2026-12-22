@@ -50,7 +50,7 @@ fn notice(level: &str, message: String) -> SessionUpdateKind {
 
 fn seconds(elapsed: Duration) -> String {
     let tenths = elapsed.as_millis() / 100;
-    if tenths % 10 == 0 {
+    if tenths.is_multiple_of(10) {
         format!("{} 秒", tenths / 10)
     } else {
         format!("{}.{} 秒", tenths / 10, tenths % 10)

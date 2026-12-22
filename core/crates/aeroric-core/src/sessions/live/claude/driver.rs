@@ -899,17 +899,16 @@ impl Actor {
                             self.stopped_queue = 0;
                         }
                     }
-                    Some(ClaudeSignal::AuthRefused { reason }) => {
-                        if self.refused.is_none() {
-                            self.refused = Some(reason);
-                            if let Some(client) = self.client() {
-                                tokio::spawn(async move {
-                                    let _ = client.request(json!({"subtype": "interrupt"})).await;
-                                });
-                            }
+                    Some(ClaudeSignal::AuthRefused { reason }) if self.refused.is_none() => {
+                        self.refused = Some(reason);
+                        if let Some(client) = self.client() {
+                            tokio::spawn(async move {
+                                let _ = client.request(json!({"subtype": "interrupt"})).await;
+                            });
                         }
                     }
-                    None => {}
+                    // Refused already said once this process, or nothing to do.
+                    Some(ClaudeSignal::AuthRefused { .. }) | None => {}
                 }
             }
         }

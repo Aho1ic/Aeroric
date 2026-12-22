@@ -242,7 +242,7 @@ impl Schedules {
             .into_iter()
             .filter(|r| r.rule_id == rule_id)
             .collect();
-        runs.sort_by(|a, b| b.at_ms.cmp(&a.at_ms));
+        runs.sort_by_key(|run| std::cmp::Reverse(run.at_ms));
         runs
     }
 
@@ -432,7 +432,7 @@ fn clock<Tz: TimeZone>(tz: &Tz, ms: u64, now_ms: u64) -> String {
 }
 
 fn trim(runs: &mut Vec<ScheduleRun>) {
-    runs.sort_by(|a, b| b.at_ms.cmp(&a.at_ms));
+    runs.sort_by_key(|run| std::cmp::Reverse(run.at_ms));
     let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     runs.retain(|r| {
         let n = seen.entry(r.rule_id.clone()).or_default();

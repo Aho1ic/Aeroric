@@ -109,7 +109,7 @@ fn unattended_turns(live: &Live, since: u64) -> Vec<Spent> {
             };
             let touched = ["updatedAt", "completedAt", "createdAt"]
                 .iter()
-                .filter_map(|k| record.get(*k).and_then(Value::as_u64))
+                .filter_map(|k| record.get(k).and_then(Value::as_u64))
                 .max()
                 .unwrap_or(u64::MAX);
             if touched < since || !unattended(live, task, &record) {

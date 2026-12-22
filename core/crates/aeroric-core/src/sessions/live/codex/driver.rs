@@ -1271,10 +1271,8 @@ impl Actor {
                 state.commands_running.insert(id.to_string());
             }
             "item/completed" => {
-                if state.commands_running.remove(id)
-                    && state.commands_running.is_empty()
-                    && state.active_turn.is_none()
-                {
+                let was_running = state.commands_running.remove(id);
+                if was_running && state.commands_running.is_empty() && state.active_turn.is_none() {
                     state.idle_since = now_ms();
                 }
             }

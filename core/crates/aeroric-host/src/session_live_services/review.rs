@@ -653,6 +653,32 @@ fn review_attention(live: &Live, request: &Request) -> Frame {
     ok(request, json!({ "items": items }))
 }
 
+/// `review.factCheckEval {}` (E2, 2026-11-26): the fact check's fixed cases
+/// through the analysis model; `wronglyRemoved` is how many right findings
+/// it took out. Calls the model once per case.
+fn review_fact_check_eval(live: &Live, request: &Request) -> Frame {
+    let model = live.executor.memory().settings().model;
+    if model.is_none() {
+        return failure(
+            request.id.clone(),
+            ErrorCode::InvalidArgument,
+            "还没有选分析模型：在记忆页的“整理设置”里选一个",
+        );
+    }
+    let call = super::memory::analysis_call(
+        live,
+        aeroric_core::sessions::live::review::fact_check::MAX_TOKENS,
+    );
+    let report = fact_check_eval::run(|system, user| {
+        call(system, user).map(|reply| fact_check_eval::Answer {
+            text: reply.text,
+            input_tokens: reply.input_tokens,
+            output_tokens: reply.output_tokens,
+        })
+    });
+    ok(request, json!({ "model": model, "report": report }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -751,30 +777,4 @@ mod tests {
         let other = config_label(&catalog(), "codex", "magpie", None).unwrap_err();
         assert!(other.contains("不是 codex"), "{other}");
     }
-}
-
-/// `review.factCheckEval {}` (E2, 2026-11-26): the fact check's fixed cases
-/// through the analysis model; `wronglyRemoved` is how many right findings
-/// it took out. Calls the model once per case.
-fn review_fact_check_eval(live: &Live, request: &Request) -> Frame {
-    let model = live.executor.memory().settings().model;
-    if model.is_none() {
-        return failure(
-            request.id.clone(),
-            ErrorCode::InvalidArgument,
-            "还没有选分析模型：在记忆页的“整理设置”里选一个",
-        );
-    }
-    let call = super::memory::analysis_call(
-        live,
-        aeroric_core::sessions::live::review::fact_check::MAX_TOKENS,
-    );
-    let report = fact_check_eval::run(|system, user| {
-        call(system, user).map(|reply| fact_check_eval::Answer {
-            text: reply.text,
-            input_tokens: reply.input_tokens,
-            output_tokens: reply.output_tokens,
-        })
-    });
-    ok(request, json!({ "model": model, "report": report }))
 }

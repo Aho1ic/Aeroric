@@ -1406,7 +1406,7 @@ fn recent_sessions(live: &Live, project_id: Option<&str>) -> Vec<memory::contrad
             }
         }
     }
-    ended.sort_by(|a, b| b.0.cmp(&a.0));
+    ended.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
     ended
         .into_iter()
         .filter_map(|(at, task)| {

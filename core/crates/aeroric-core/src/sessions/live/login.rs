@@ -77,7 +77,7 @@ impl Logins {
     /// Every expired login, newest first.
     pub fn list(&self) -> Vec<ExpiredLogin> {
         let mut list: Vec<_> = self.expired.lock().values().cloned().collect();
-        list.sort_by(|a, b| b.at_ms.cmp(&a.at_ms));
+        list.sort_by_key(|login| std::cmp::Reverse(login.at_ms));
         list
     }
 

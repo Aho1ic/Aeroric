@@ -339,7 +339,7 @@ impl ImportStore {
                 });
             }
         }
-        out.sort_by(|a, b| b.session.last_at_ms.cmp(&a.session.last_at_ms));
+        out.sort_by_key(|preview| std::cmp::Reverse(preview.session.last_at_ms));
         out
     }
 
@@ -878,19 +878,19 @@ fn read_head(agent: ImportAgent, path: &Path) -> Result<Head, String> {
                             .and_then(|v| v.as_str())
                             .map(str::to_string);
                     }
-                    Some("event_msg") if head.title.is_none() => {
-                        if payload.and_then(|p| p.get("type")).and_then(|v| v.as_str())
-                            == Some("user_message")
-                        {
-                            head.title = payload.and_then(|p| p.get("message")).and_then(user_text);
-                        }
+                    Some("event_msg")
+                        if head.title.is_none()
+                            && payload.and_then(|p| p.get("type")).and_then(|v| v.as_str())
+                                == Some("user_message") =>
+                    {
+                        head.title = payload.and_then(|p| p.get("message")).and_then(user_text);
                     }
-                    Some("response_item") if head.title.is_none() => {
-                        if payload.and_then(|p| p.get("role")).and_then(|v| v.as_str())
-                            == Some("user")
-                        {
-                            head.title = payload.and_then(|p| p.get("content")).and_then(user_text);
-                        }
+                    Some("response_item")
+                        if head.title.is_none()
+                            && payload.and_then(|p| p.get("role")).and_then(|v| v.as_str())
+                                == Some("user") =>
+                    {
+                        head.title = payload.and_then(|p| p.get("content")).and_then(user_text);
                     }
                     _ => {}
                 }

@@ -262,7 +262,7 @@ impl Report {
         let mut report = Report::default();
         let mut waits: BTreeMap<String, Vec<u64>> = BTreeMap::new();
         for o in outcomes {
-            let called = o.calls.iter().any(|c| *c == o.case.tool);
+            let called = o.calls.contains(&o.case.tool);
             let first = o.chosen.as_deref() == Some(o.case.tool.as_str());
             let row = report.per_tool.entry(o.case.tool.clone()).or_default();
             row.stray += o.stray();
@@ -523,10 +523,10 @@ pub async fn run(harness: &mut dyn Harness, tools: &[Value], cases: Vec<Case>) -
 
 /// One line of `scripts/native/tool-eval-real.mjs`: a request a real
 /// harness was given, and the Aeroric tools its session called, in order.
+/// The line also names the harness; the run's own label says it here.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RealOutcome {
-    pub harness: String,
     pub tool: String,
     pub prompt: String,
     pub should: bool,

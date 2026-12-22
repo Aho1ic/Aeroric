@@ -101,7 +101,7 @@ pub fn prune(data_dir: &Path, now_ms: u64) {
 
 fn secs(ms: u64) -> String {
     let tenths = ms / 100;
-    if tenths % 10 == 0 {
+    if tenths.is_multiple_of(10) {
         format!("{} 秒", tenths / 10)
     } else {
         format!("{}.{} 秒", tenths / 10, tenths % 10)

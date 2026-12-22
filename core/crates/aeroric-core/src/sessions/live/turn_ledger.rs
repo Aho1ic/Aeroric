@@ -336,7 +336,7 @@ impl TurnLedger {
                 }
             }
         }
-        all.sort_by(|a, b| b.1.ended_ms.cmp(&a.1.ended_ms));
+        all.sort_by_key(|(_, record)| std::cmp::Reverse(record.ended_ms));
         let dropped: Vec<(String, String)> = all
             .iter()
             .enumerate()

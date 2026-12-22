@@ -54,7 +54,7 @@ fn set_settings(live: &Live, request: &Request) -> Frame {
 fn copies(live: &Live, request: &Request) -> Frame {
     let dir = live.context.paths.data_dir().join("copies");
     let mut records = isolated_copy::list(&dir);
-    records.sort_by(|a, b| b.created_ms.cmp(&a.created_ms));
+    records.sort_by_key(|record| std::cmp::Reverse(record.created_ms));
     let titles = titles(live);
     let copies: Vec<Value> = records
         .iter()
@@ -87,7 +87,7 @@ fn titles(live: &Live) -> HashMap<String, String> {
                 continue;
             };
             let title = ["name", "prompt"].iter().find_map(|key| {
-                task.get(*key)
+                task.get(key)
                     .and_then(Value::as_str)
                     .and_then(|text| text.lines().map(str::trim).find(|line| !line.is_empty()))
                     .map(|line| line.chars().take(80).collect::<String>())

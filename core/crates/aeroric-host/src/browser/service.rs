@@ -610,12 +610,10 @@ impl Browsers {
                 host: &host,
             });
             let enter_commit = (n.in_form && matches!(n.role.as_str(), "textbox" | "searchbox"))
-                .then(|| {
-                    if n.form_has_password {
-                        CommitClass::Login
-                    } else {
-                        CommitClass::Submit
-                    }
+                .then_some(if n.form_has_password {
+                    CommitClass::Login
+                } else {
+                    CommitClass::Submit
                 });
             refs.insert(
                 reference.clone(),
@@ -749,7 +747,7 @@ impl Browsers {
                             ReceiptLayer::Refused,
                             e.message(),
                         );
-                        r.target = Some(format!("{reference}"));
+                        r.target = Some(reference.to_string());
                         self.keep(&r);
                         return refused(e.message());
                     }

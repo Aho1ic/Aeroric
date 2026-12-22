@@ -336,7 +336,7 @@ pub fn groups_with(
             sets.entry(r).or_default().push(item);
         }
         for mut set in sets.into_values().filter(|s| s.len() >= 2) {
-            set.sort_by(|a, b| b.updated_ms.cmp(&a.updated_ms));
+            set.sort_by_key(|item| std::cmp::Reverse(item.updated_ms));
             set.truncate(DREAM_GROUP_MAX);
             let ids: Vec<String> = set.iter().map(|i| i.id.clone()).collect();
             if !decided.contains(&group_key(&ids)) {

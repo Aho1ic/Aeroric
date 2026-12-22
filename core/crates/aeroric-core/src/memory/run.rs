@@ -193,7 +193,7 @@ impl Memory {
             });
         }
         plan.sessions
-            .sort_by(|a, b| b.last_at_ms.cmp(&a.last_at_ms));
+            .sort_by_key(|session| std::cmp::Reverse(session.last_at_ms));
         plan.cost_usd = model.map(|model| {
             crate::metrics::analytics::estimate_cost_usd(
                 &model,

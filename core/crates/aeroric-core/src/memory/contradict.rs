@@ -134,7 +134,7 @@ pub fn pairs(
             ));
         }
     }
-    out.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)));
+    out.sort_by_key(|pair| std::cmp::Reverse((pair.0, pair.1)));
     out.truncate(MAX_PAIRS);
     out.into_iter().map(|(_, _, p)| p).collect()
 }

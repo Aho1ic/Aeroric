@@ -686,7 +686,6 @@ fn last_user_text(request: &Value) -> String {
         .filter(|item| item["role"] == "user")
         .flat_map(|item| item["content"].as_array().cloned().unwrap_or_default())
         .filter_map(|part| part["text"].as_str().map(str::to_string))
-        .filter(|text| !text.trim_start().starts_with('<'))
-        .last()
+        .rfind(|text| !text.trim_start().starts_with('<'))
         .unwrap_or_default()
 }

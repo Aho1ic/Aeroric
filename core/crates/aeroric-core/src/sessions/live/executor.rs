@@ -1258,7 +1258,7 @@ impl StructuredExecutor {
             self.offered_tools(&spec.project_id),
             crate::clock::now_ms_u64(),
         );
-        tools.packs = self.give_packs(&route, &session);
+        tools.packs = self.give_packs(route, &session);
         self.tool_log.note(&spec.task_id, tools);
         self.registry
             .insert(&spec.task_id, Arc::clone(&session), log);
