@@ -112,15 +112,36 @@ jobs:
             cargo test --manifest-path "$crate/Cargo.toml" --locked --all-targets
           done
 
-      - name: Build and test AeroricKit (macOS)
-        run: swift test --package-path macos/AeroricKit
-
-      - name: Build and test AeroricCompanionKit (iOS)
-        run: |
-          swift build --package-path ios/AeroricCompanionKit
-          swift test --package-path ios/AeroricCompanionKit
-
       - name: Contracts and digest match their sources
         run: |
           node scripts/native/contracts.mjs --check
           node scripts/native/digest.mjs --check
+
+  swift:
+    # 单独一个任务：Rust 那边要跑半小时，Swift 的问题不用等它。
+    #
+    # Xcode 和构建机（scripts/native/remote.sh 用的 Mac）同一个版本。macos-latest 上是
+    # Xcode 26.6，它的 Swift 6.3 编 AeroricUI 时编译器自己会崩（2026-12-22）。
+    # 构建机升级 Xcode 时，这里跟着改。
+    runs-on: xcode-27
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Show the toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Build and test AeroricKit (macOS)
+        run: swift test --package-path macos/AeroricKit
+
+      - name: Build and test AeroricCompanionKit (iOS)
+        # AeroricKit 没过也照跑，一次看全。
+        if: ${{ !cancelled() }}
+        run: |
+          swift build --package-path ios/AeroricCompanionKit
+          swift test --package-path ios/AeroricCompanionKit

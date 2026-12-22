@@ -71,6 +71,7 @@ Status: implemented
 - 现在 `.github/workflows/checks.yml` 里的检查这里都有，另外多一项 `native:build`；
 - Clippy 用 `checks.yml` 里钉的 Rust 版本（从文件里读，不写第二份）。本机的 1.93 比 CI 的 1.97 少十几条规则，用本机版本跑仍然看不全。远端没装这个版本时，这一步算没过；
 - 分两路并行：Rust 全量测试一路，其余一路，总时间由 Rust 测试决定；
+- Swift 两边用同一个 Xcode（27.2）：CI 的 `swift` 任务跑在 `xcode-27` 镜像上，用 `DEVELOPER_DIR` 钉住。原来的 `macos-latest` 是 Xcode 26.6，编 AeroricUI 时编译器自己崩溃（`NativeKnowledgeReviewView.swift`，IR 生成），还把名叫 `State` 的泛型参数和 `@State` 弄混。构建机升级 Xcode 时，`checks.yml` 要跟着改；
 - Clippy 和远程 crate 的产物放在 `<远端目录>/checks-target`，不和测试产物混在一起，同步时也不会被 `--delete` 删掉。
 
 **提交仍在 MacBook 上做**，远端只有副本。审阅用的 App 仍按原规则：打包成功才重启。
@@ -84,6 +85,8 @@ Status: implemented
 **按固定名单排除。** 第一版就是这样，漏了 `.claude/worktrees`。按 git 的忽略规则排除，不会漏，也不用维护。
 
 **用 Mac mini 上 Homebrew 的最新 XcodeGen，放宽版本钉。** 没选：版本钉是因为 2.46.0 的 `-p` 参数语义经过实测（`generate.mjs` 的注释），换版本要重新核对，不在这件事的范围里。
+
+**改代码迁就 Xcode 26.6**（2026-12-22）。最强的理由是能一直用 `macos-latest`，也证明旧编译器编得过。没选：重名可以改，编译器崩溃只能靠试着改写界面绕开；App 只用构建机的 Xcode 打包，旧编译器编得过没有用处。
 
 **推送后看 GitHub 的结果，不在本地重复跑**（2026-12-22）。最强的理由是不用维护两份清单。没选：推送要用户点头才做，提交常常攒好几个，等到那时才发现问题就晚了；GitHub 的 macOS 机器跑完一次也要十几分钟。代价是 `checks.yml` 加了新检查时，`verify` 要跟着加。
 
