@@ -4,7 +4,7 @@ Status: implemented
 
 ## Problem
 
-2026-12-21 走 M5 第 4 步时（[主线笔记](../../proposed/feature/2026-12-04-mainline-cross-model-delivery.md)），Codex 主会话发起的委派晚了一轮才送回：
+2026-12-21 走 M5 第 4 步时（[主线笔记](../feature/2026-12-04-mainline-cross-model-delivery.md)），Codex 主会话发起的委派晚了一轮才送回：
 
 - 子会话 20:58 报告；主会话第一轮 21:04 结束；合并的 `[Aeroric 委派结果]` 没有送出去。
 - 直到手机发来一句补充、那一轮 21:09 结束，结果才送出，主会话又多跑了一轮。

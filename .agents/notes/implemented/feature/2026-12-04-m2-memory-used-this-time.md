@@ -4,7 +4,7 @@ Status: implemented
 
 ## Problem
 
-主线“跨模型交付走通”（[计划](../../proposed/feature/2026-12-04-mainline-cross-model-delivery.md)）的第二段：一次交付做完后，用户要能看到这次用了哪些记忆，用错了能当场改。
+主线“跨模型交付走通”（[主线笔记](2026-12-04-mainline-cross-model-delivery.md)）的第二段：一次交付做完后，用户要能看到这次用了哪些记忆，用错了能当场改。
 
 动手前（`main@81cbb78e` 加上 M1 的未提交改动）的情况：
 - 记忆库按任务记了“用过”：`uses(item_id, task_id, kind)`，每个任务每条每种只记一次（C3）；

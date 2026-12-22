@@ -300,21 +300,30 @@ async fn artifacts_read(handle: &dyn RemoteHostHandle, params: Value) -> Result<
     if let Some(version) = params.get("version").and_then(Value::as_u64) {
         ask["version"] = json!(version);
     }
-    let slice = handle.host_call("artifacts.read", ask).await?;
-    fits_a_phone(&slice)?;
-    Ok(slice)
+    phone_slice(handle.host_call("artifacts.read", ask).await?)
 }
 
-/// M4: a version a phone may have, by the size the slice reports.
-fn fits_a_phone(slice: &Value) -> Result<(), String> {
-    let size = slice.get("size").and_then(Value::as_u64).unwrap_or(0);
+/// M4: the host's `artifacts.read` answer (`{content: ArtifactContent}`) as
+/// a phone reads it: the slice itself, its text under `content`. Public so
+/// the host's own tests hold its real answer against it.
+pub fn phone_slice(mut answer: Value) -> Result<Value, String> {
+    let slice = answer
+        .get_mut("content")
+        .map(Value::take)
+        .filter(Value::is_object)
+        .ok_or("Mac 的回答里没有这个交付物的内容")?;
+    // No size means the limit cannot be checked: refused, not let through.
+    let size = slice
+        .get("size")
+        .and_then(Value::as_u64)
+        .ok_or("Mac 的回答里没有这个交付物的大小")?;
     if size > REMOTE_ARTIFACT_MAX {
         return Err(format!(
             "{ARTIFACT_TOO_LARGE}: {size} 字节，超过手机能看的 {} MB，到 Mac 上看",
             REMOTE_ARTIFACT_MAX / 1024 / 1024
         ));
     }
-    Ok(())
+    Ok(slice)
 }
 
 /// RPC `projects.setPinned { projectId, pinned }`:跨端同步的置顶开关。
@@ -442,13 +451,32 @@ mod tests {
         }
     }
 
-    /// M4: a deliverable over the phone's limit is refused with its size.
+    /// M4: a phone gets the slice itself, not the host's `{content}` around
+    /// it; one over the phone's limit is refused with its size.
     #[test]
-    fn a_deliverable_too_large_for_the_phone_is_refused() {
-        assert!(fits_a_phone(&json!({"size": 1024})).is_ok());
-        assert!(fits_a_phone(&json!({"size": REMOTE_ARTIFACT_MAX})).is_ok());
-        let refused = fits_a_phone(&json!({"size": REMOTE_ARTIFACT_MAX + 1})).unwrap_err();
+    fn a_deliverable_reaches_the_phone_as_its_slice_up_to_the_limit() {
+        use aeroric_protocol::artifacts::ArtifactContent;
+        let answer = |size: u64| {
+            json!({ "content": ArtifactContent {
+                artifact_id: "art-1".into(),
+                version: 2,
+                size,
+                encoding: "utf8".into(),
+                content: "# 报告\n".into(),
+                next_offset: Some(9),
+                ..Default::default()
+            }})
+        };
+        let slice = phone_slice(answer(1024)).unwrap();
+        assert_eq!(slice["content"], "# 报告\n");
+        assert_eq!(slice["encoding"], "utf8");
+        assert_eq!(slice["nextOffset"], 9);
+        assert!(phone_slice(answer(REMOTE_ARTIFACT_MAX)).is_ok());
+        let refused = phone_slice(answer(REMOTE_ARTIFACT_MAX + 1)).unwrap_err();
         assert!(refused.starts_with(ARTIFACT_TOO_LARGE), "{refused}");
         assert!(refused.contains("到 Mac 上看"), "{refused}");
+        // An answer whose size cannot be read is refused, not let through.
+        assert!(phone_slice(json!({ "content": { "content": "x" } })).is_err());
+        assert!(phone_slice(json!({ "size": 5, "content": "x" })).is_err());
     }
 }

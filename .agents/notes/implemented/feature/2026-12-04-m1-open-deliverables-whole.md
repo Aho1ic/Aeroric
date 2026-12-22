@@ -4,7 +4,7 @@ Status: implemented
 
 ## Problem
 
-主线“跨模型交付走通”（[计划](../../proposed/feature/2026-12-04-mainline-cross-model-delivery.md)）的第一段：做完以后，用户要能从原任务直接打开最终文件。
+主线“跨模型交付走通”（[主线笔记](2026-12-04-mainline-cross-model-delivery.md)）的第一段：做完以后，用户要能从原任务直接打开最终文件。
 
 动手前（`main@81cbb78e`）的情况：
 - 宿主的 `artifacts.read` 能分段读完整个版本，文本用 utf8，其他用 base64，带 `nextOffset`；

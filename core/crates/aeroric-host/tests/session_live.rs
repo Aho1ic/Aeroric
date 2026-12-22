@@ -4167,6 +4167,11 @@ async fn context_artifacts_read_the_tokens_task_and_refuse_strangers() {
         .await
         .unwrap();
     assert_eq!(app["content"]["content"].as_str().unwrap(), body);
+    // A phone gets the slice itself (`CompanionStore.applyArtifactSlice`).
+    let phone = aeroric_core::remote::rpc::phone_slice(app).unwrap();
+    assert_eq!(phone["content"].as_str().unwrap(), body);
+    assert_eq!(phone["encoding"], "utf8");
+    assert_eq!(phone["size"].as_u64().unwrap(), body.len() as u64);
 
     let stranger = host
         .call(

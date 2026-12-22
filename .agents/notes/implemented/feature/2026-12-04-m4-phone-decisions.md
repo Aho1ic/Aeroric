@@ -4,7 +4,7 @@ Status: implemented
 
 ## Problem
 
-主线“跨模型交付走通”（[计划](../../proposed/feature/2026-12-04-mainline-cross-model-delivery.md)）的第四段：手机只在需要你决定时提醒，你在手机上就能决定。
+主线“跨模型交付走通”（[主线笔记](2026-12-04-mainline-cross-model-delivery.md)）的第四段：手机只在需要你决定时提醒，你在手机上就能决定。
 
 动手前（`main@41897d7a`）的情况：
 - 手机能看任务、发消息、答审批（`task.respond`），审批随任务列表一起来；
@@ -37,7 +37,7 @@ Status: implemented
 - 读：`attention.list`、`artifacts.list`、`artifacts.read`；
 - 写（带 `commandId` 的命令，同一条只执行一次）：`checkpoint.setObligation`（只收 `passed` / `failed`）、`review.send`、`review.retry`；
 - 只放行列在 `HOST_METHODS` 里的方法；参数重新拼成宿主要的样子（手机发来的还带 `commandId`、`hostEpoch`、`projectId`，宿主拒收不认识的字段）；
-- `artifacts.read` 按 256 KB 一段读；整份超过 4 MB 的回 `ARTIFACT_TOO_LARGE: … 到 Mac 上看`；
+- `artifacts.read` 按 256 KB 一段读；宿主回答外面的 `content` 一层在这里拆掉，手机读到的就是那一段（见 [修复笔记](../bug-fix/2026-12-22-phone-reads-a-deliverable.md)）；整份超过 4 MB 的回 `ARTIFACT_TOO_LARGE: … 到 Mac 上看`；
 - 能力表加 `attention.decide`、`artifacts.read`。
 
 **手机：**
@@ -73,7 +73,7 @@ Status: implemented
 - Rust：
   - 协议 `a_reported_delegation_with_open_criteria_awaits_acceptance`、`a_review_waits_on_the_user_when_it_stopped_or_holds_findings`；
   - 宿主 `live::decisions::a_card_waiting_on_the_user_is_said_once`、`session_live` 的 `nothing_waits_on_a_quiet_host`；
-  - 远程 `a_phones_decision_reaches_the_host_with_only_what_it_takes`、`a_deliverable_too_large_for_the_phone_is_refused`；
+  - 远程 `a_phones_decision_reaches_the_host_with_only_what_it_takes`、`a_deliverable_reaches_the_phone_as_its_slice_up_to_the_limit`；
   - 推送 `a_decision_event_pushes_decision_needed_without_its_content`；`remote-protocol` 的种类名测试。
 - Swift（iOS）`CompanionAttentionTests`：
   - 列表解码；验收和审查各发出什么命令，回执文字；成功后重读；列表读不到时写原因；

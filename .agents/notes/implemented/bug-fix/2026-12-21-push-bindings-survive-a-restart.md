@@ -52,4 +52,7 @@ Status: implemented
 - `remote::push::tests::an_unreadable_bindings_file_starts_empty_and_is_rewritten`：文件内容坏掉时从空表开始，下一次登记把它重写成正确的内容。
 - 原有的 `bindings_track_registration_invalidation_and_revocation` 用 `new()`，行为不变。
 - Mac mini 全量验证（2026-12-21）全部通过：Rust 4224 过 0 失败（含宿主 `ap6_push_plane` 的 6 个），fmt、contracts、Swift、打包、笔记和文档校验都过。
-- 没有在实机上验证“重启后还能推”：要等新包装上、手机重新登记一次之后，再重启 Aeroric 看 `remote.pushStatus` 里的设备数。
+- 实机（2026-12-22，`5c45a2e8` 的包）：
+  - 手机连上后，`push-bindings.json` 里有这 1 台，权限 0600；
+  - 重启 Aeroric 后，手机还没重连，`remote.pushStatus` 仍是这 1 台，`registeredAtMs` 不变；
+  - 这时发 `remote.pushTest`，APNs 收下 1 条，没有记成“没有设备”，手机收到了。

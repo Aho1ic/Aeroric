@@ -4,7 +4,7 @@ Status: implemented
 
 ## Problem
 
-主线“跨模型交付走通”（[计划](../../proposed/feature/2026-12-04-mainline-cross-model-delivery.md)）的第三段：在手机上补一句话，要知道它到底进了哪一轮。
+主线“跨模型交付走通”（[主线笔记](2026-12-04-mainline-cross-model-delivery.md)）的第三段：在手机上补一句话，要知道它到底进了哪一轮。
 
 动手前的情况：
 - 投递记录（`Delivery`）有状态、送达依据、插话还是等这轮结束，但不记进了哪一轮；
