@@ -4173,6 +4173,19 @@ async fn context_artifacts_read_the_tokens_task_and_refuse_strangers() {
     assert_eq!(phone["encoding"], "utf8");
     assert_eq!(phone["size"].as_u64().unwrap(), body.len() as u64);
 
+    // 项目首页: the project's row for that session names the same version.
+    let home = host
+        .call("project.deliverables", json!({"projectId": "project-1"}))
+        .await
+        .unwrap();
+    assert_eq!(home["sessions"].as_array().unwrap().len(), 1, "{home}");
+    assert_eq!(home["sessions"][0]["taskId"], "task-1");
+    let file = &home["sessions"][0]["files"][0];
+    assert_eq!(file["path"], "out/report.md");
+    assert_eq!(file["artifactId"], id.as_str());
+    assert_eq!(file["version"], 1);
+    assert!(home.get("unavailable").is_none());
+
     let stranger = host
         .call(
             "context.artifactList",

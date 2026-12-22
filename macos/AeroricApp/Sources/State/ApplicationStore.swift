@@ -31,6 +31,8 @@ final class ProjectStore {
         var color: String? = nil
         var defaultAgent: String? = nil
         var group: String? = nil
+        /// 项目首页's 目标 (2026-12-22).
+        var goal: String? = nil
     }
 
     private(set) var projects: [ProjectEntry] = []
@@ -43,7 +45,7 @@ final class ProjectStore {
     func upsertProject(id: String, path: String) -> ProjectEntry {
         var entry = projects.first { $0.id == id } ?? ProjectEntry(id: id, path: path)
         entry = ProjectEntry(id: id, path: path, name: entry.name, color: entry.color,
-                             defaultAgent: entry.defaultAgent, group: entry.group)
+                             defaultAgent: entry.defaultAgent, group: entry.group, goal: entry.goal)
         return upsert(entry)
     }
 

@@ -16,6 +16,7 @@ SwiftUI 应用，Xcode 工程由 XcodeGen 从 `macos/project.yml` 生成（`.xco
 ## 界面规则
 
 - 导航：分组侧栏，见 [分组侧栏](../../.agents/notes/implemented/feature/2026-10-23-grouped-sidebar-navigation.md)。
+- 项目首页：侧栏点项目名打开，写目标、要你处理、进行中、最近成果；中间两段是“任务”页的行（`WorkBoardView.Embed`），见 [项目首页](../../.agents/notes/implemented/feature/2026-12-22-project-home.md)。
 - 相邻互斥选择用系统选择态或 `NativeSelection.swift` 的封装，新变体加在那里。
 - 用语义色与既有设计原语；尊重减少透明度、增强对比度、减少动态效果。
 - 界面不拼 Agent argv、不解析会话 JSONL、不直写共享数据；全部经 `AeroricClient` 调宿主。

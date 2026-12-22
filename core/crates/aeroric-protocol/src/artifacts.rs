@@ -16,6 +16,8 @@ pub const READ_METHOD: &str = "artifacts.read";
 pub const EXCLUDE_METHOD: &str = "artifacts.exclude";
 /// M1 (2026-12-04): write one version out whole and return its path.
 pub const EXPORT_METHOD: &str = "artifacts.export";
+/// 项目首页 (2026-12-22): a project's latest deliverables, by session.
+pub const PROJECT_METHOD: &str = "project.deliverables";
 /// B6 step 2: the context MCP's `artifact_list` / `artifact_read`.
 pub const CONTEXT_LIST_METHOD: &str = "context.artifactList";
 pub const CONTEXT_READ_METHOD: &str = "context.artifactRead";
@@ -118,6 +120,44 @@ pub struct ArtifactExport {
     pub version: u32,
     pub path: String,
     pub size: u64,
+}
+
+/// 项目首页: what one session and the ones under it (delegations, branches,
+/// reviews, discussion members) delivered and still stands.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionDeliverables {
+    /// The topmost session.
+    pub task_id: String,
+    /// When the newest of them was made.
+    pub at_ms: u64,
+    /// Files worth opening — documents, pictures, tables — newest first, at
+    /// most [`SESSION_FILES`].
+    pub files: Vec<DeliveredFile>,
+    /// More of those than `files` holds.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub more_files: u32,
+    /// Source files, counted only.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub code_files: u32,
+    /// Everything else (settings, project files, archives), counted only.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub other_files: u32,
+}
+
+/// How many files a session's row names.
+pub const SESSION_FILES: usize = 3;
+
+/// One file of [`SessionDeliverables`]: the version standing now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeliveredFile {
+    /// The session that made it (a child's may stand under its parent).
+    pub task_id: String,
+    pub artifact_id: String,
+    pub version: u32,
+    pub path: String,
+    pub kind: ArtifactKind,
 }
 
 /// One check that saw this version.

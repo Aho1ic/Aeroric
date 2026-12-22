@@ -366,10 +366,16 @@ public struct ProjectSidebar: View {
         let rows = sessions(of: project)
         ProjectRow(item: project, sessionCount: rows.count, expanded: expanded,
                    selected: selection == project.id, height: shell.projectRowHeight,
-                   // 2026-10-28: a click on the project folds or unfolds its
-                   // sessions; the task board stays under 任务.
+                   // 2026-12-22: a click on the name opens 项目首页 and unfolds
+                   // the sessions; on the open one it folds them again. The
+                   // glyph only folds (2026-10-28).
                    onSelect: {
-                       if expanded { expandedProjects.remove(project.id) } else { expandedProjects.insert(project.id) }
+                       if ProjectRowClick.unfolds(selected: selection == project.id, expanded: expanded) {
+                           expandedProjects.insert(project.id)
+                       } else {
+                           expandedProjects.remove(project.id)
+                       }
+                       selection = project.id
                    },
                    onToggle: {
                        if expanded { expandedProjects.remove(project.id) } else { expandedProjects.insert(project.id) }
@@ -736,6 +742,14 @@ struct NavigationLabel<Trailing: View>: View {
             Spacer(minLength: AeroricSpace.xs)
             trailing()
         }
+    }
+}
+
+/// What a click on a project's name does to its sessions.
+enum ProjectRowClick {
+    static func unfolds(selected: Bool, expanded: Bool) -> Bool {
+        // Arriving always shows them; a second click folds, a third unfolds.
+        !selected || !expanded
     }
 }
 

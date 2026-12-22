@@ -443,6 +443,13 @@ extension SessionsClient {
         return LiveArtifactPage.decode(frame.result)
     }
 
+    /// 项目首页: what the project's sessions delivered, the latest first.
+    public func projectDeliverables(projectId: String) async throws -> LiveProjectDeliverables {
+        let frame = try await connection.request("project.deliverables",
+                                                 params: .object(["projectId": .string(projectId)]))
+        return LiveProjectDeliverables.decode(frame.result)
+    }
+
     /// B6: every version of one artifact, newest first.
     public func artifactVersions(taskId: String, artifactId: String) async throws -> [LiveArtifactVersion] {
         let frame = try await connection.request(

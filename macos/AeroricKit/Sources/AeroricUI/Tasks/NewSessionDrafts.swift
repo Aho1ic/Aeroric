@@ -622,6 +622,13 @@ public enum SessionNavigation {
         guard let selection, selection.hasPrefix("imported.") else { return nil }
         return String(selection.dropFirst("imported.".count))
     }
+    /// A project's own row: 项目首页 (2026-12-22). Every other kind of row
+    /// carries a prefix; a project's id is the host's own.
+    public static func projectID(_ selection: String?) -> String? {
+        guard let selection, !selection.isEmpty,
+              !["section.", "draft.", "task.", "imported."].contains(where: selection.hasPrefix) else { return nil }
+        return selection
+    }
     public static func draftScope(_ selection: String?) -> SessionDraftScope? {
         guard let selection else { return nil }
         if selection == globalDraft { return .global }

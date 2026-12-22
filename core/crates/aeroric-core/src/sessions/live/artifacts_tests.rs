@@ -57,6 +57,10 @@ impl Fixture {
     /// One turn: `change` edits the work tree; the turn is recorded and
     /// registered as the tracker does it.
     fn turn(&mut self, turn_id: &str, change: impl FnOnce(&Path)) -> TurnRecord {
+        self.turn_of("task-1", turn_id, change)
+    }
+
+    fn turn_of(&mut self, task_id: &str, turn_id: &str, change: impl FnOnce(&Path)) -> TurnRecord {
         let (top, before) = snapshot_tree(&self.dir).unwrap();
         change(&self.dir);
         let (_, after) = snapshot_tree(&self.dir).unwrap();
@@ -83,8 +87,8 @@ impl Fixture {
             state_before_undo: None,
             check: None,
         };
-        self.ledger.record("task-1", record.clone());
-        self.registry.register("task-1", &record);
+        self.ledger.record(task_id, record.clone());
+        self.registry.register(task_id, &record);
         record
     }
 
@@ -473,4 +477,97 @@ fn a_version_is_exported_whole_once_under_its_own_name() {
         .registry
         .export("task-1", &artifact.id, Some(9), &cache)
         .is_err());
+}
+
+/// 项目首页 (2026-12-22): a project's deliverables by session. Children count
+/// in the topmost one; a file changed twice counts once; code and settings
+/// are counted, not named; undone and excluded ones are left out.
+#[test]
+fn a_projects_deliverables_are_rows_of_its_topmost_sessions() {
+    let mut f = Fixture::new();
+    f.turn_of("parent", "p1", |dir| {
+        std::fs::write(dir.join("report.md"), "# 1\n").unwrap();
+        std::fs::write(dir.join("src/a.rs"), "a\n").unwrap();
+        std::fs::write(dir.join("src/b.rs"), "b\n").unwrap();
+        std::fs::write(dir.join("Cargo.toml"), "[package]\n").unwrap();
+    });
+    // A delegate's delegate goes over the same report, and adds a table.
+    f.turn_of("grandchild", "g1", |dir| {
+        std::fs::write(dir.join("report.md"), "# 2\n").unwrap();
+        std::fs::write(dir.join("rows.csv"), "a,b\n").unwrap();
+    });
+    f.turn_of("code-only", "c1", write("src/c.rs", "c\n"));
+    f.turn_of("undone", "u1", write("gone.md", "x\n"));
+    f.ledger
+        .apply("undone", "u1", TurnAction::Undo, false)
+        .unwrap();
+    let tasks: Vec<(String, Option<String>)> = [
+        ("parent", None),
+        ("child", Some("parent")),
+        ("grandchild", Some("child")),
+        ("code-only", Some("not-in-this-project")),
+        ("undone", None),
+        ("quiet", None),
+    ]
+    .map(|(id, up)| (id.to_string(), up.map(str::to_string)))
+    .to_vec();
+
+    let rows = f.registry.by_session(&tasks, 8);
+    let ids: Vec<&str> = rows.iter().map(|r| r.task_id.as_str()).collect();
+    assert_eq!(ids, ["code-only", "parent"], "newest first: {rows:?}");
+    assert!(rows[0].files.is_empty());
+    assert_eq!((rows[0].code_files, rows[0].other_files), (1, 0));
+
+    let named: Vec<(&str, &str, u32)> = rows[1]
+        .files
+        .iter()
+        .map(|x| (x.path.as_str(), x.task_id.as_str(), x.version))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            ("report.md", "grandchild", 1),
+            ("rows.csv", "grandchild", 1)
+        ]
+    );
+    assert_eq!((rows[1].code_files, rows[1].other_files), (2, 1));
+    assert!(rows[1].at_ms < rows[0].at_ms);
+
+    // The user says the report does not count: the parent's own stands.
+    let report = rows[1].files[0].clone();
+    f.registry
+        .exclude("grandchild", &report.artifact_id, true)
+        .unwrap();
+    let rows = f.registry.by_session(&tasks, 8);
+    let names: Vec<(&str, &str)> = rows[1]
+        .files
+        .iter()
+        .map(|x| (x.path.as_str(), x.task_id.as_str()))
+        .collect();
+    assert_eq!(names, [("rows.csv", "grandchild"), ("report.md", "parent")]);
+
+    assert_eq!(f.registry.by_session(&tasks, 1).len(), 1);
+    // Records that point at each other still give an answer.
+    let loops = [
+        ("parent".to_string(), Some("grandchild".to_string())),
+        ("grandchild".to_string(), Some("parent".to_string())),
+    ];
+    assert!(!f.registry.by_session(&loops, 8).is_empty());
+}
+
+/// Undoing the newest turn puts a row back where its older one stands, so
+/// the limit is taken after that, not before.
+#[test]
+fn an_undone_turn_does_not_keep_its_session_ahead_of_newer_ones() {
+    let mut f = Fixture::new();
+    f.turn_of("old", "o1", write("old.md", "1\n"));
+    f.turn_of("mid", "m1", write("mid.md", "1\n"));
+    f.turn_of("old", "o2", write("old.md", "2\n"));
+    f.ledger
+        .apply("old", "o2", TurnAction::Undo, false)
+        .unwrap();
+    let tasks = ["old", "mid"].map(|id| (id.to_string(), None));
+    let rows = f.registry.by_session(&tasks, 1);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].task_id, "mid");
 }

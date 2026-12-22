@@ -47,6 +47,25 @@ public struct WorkBoardCalls {
 public struct WorkBoardView: View {
     public enum Mode: String, CaseIterable, Sendable { case list, board }
 
+    /// 项目首页 (2026-12-22): some lanes of one project as rows inside that
+    /// page — the same rows, buttons and sheets as here, no header.
+    public struct Embed {
+        let projectID: String
+        let lanes: [WorkLane]
+        /// Rows per lane; the rest is one "还有 N 条" away.
+        let limit: Int
+        /// The 任务 page on that lane, already kept to the project.
+        let onMore: (WorkLane) -> Void
+
+        public init(projectID: String, lanes: [WorkLane] = [.needsYou, .active], limit: Int = 5,
+                    onMore: @escaping (WorkLane) -> Void) {
+            self.projectID = projectID
+            self.lanes = lanes
+            self.limit = limit
+            self.onMore = onMore
+        }
+    }
+
     let tasks: [TaskStore.TaskEntry]
     let attention: [AttentionQueue.Item]
     let dreams: [AttentionQueue.DreamRow]
@@ -59,6 +78,7 @@ public struct WorkBoardView: View {
     @Binding var lane: WorkLane?
     @Binding var selectedTaskID: String?
     let calls: WorkBoardCalls
+    let embed: Embed?
 
     @AppStorage("tasks.viewMode") private var modeRawValue = Mode.board.rawValue
     @AppStorage("tasks.projectFilter") private var projectFilter = ""
@@ -75,7 +95,7 @@ public struct WorkBoardView: View {
     public init(tasks: [TaskStore.TaskEntry], attention: [AttentionQueue.Item], dreams: [AttentionQueue.DreamRow],
                 wiki: [LiveWikiBacklog], todoStore: TodoStore, projects: [TaskBoardProject], agents: [AgentChoice],
                 filterText: Binding<String>, lane: Binding<WorkLane?>, selectedTaskID: Binding<String?>,
-                calls: WorkBoardCalls) {
+                calls: WorkBoardCalls, embed: Embed? = nil) {
         self.tasks = tasks
         self.attention = attention
         self.dreams = dreams
@@ -87,28 +107,32 @@ public struct WorkBoardView: View {
         _lane = lane
         _selectedTaskID = selectedTaskID
         self.calls = calls
+        self.embed = embed
     }
 
     private var mode: Mode { Mode(rawValue: modeRawValue) ?? .board }
     private var chosenProject: String? {
-        projectFilter.isEmpty || !projects.contains(where: { $0.id == projectFilter }) ? nil : projectFilter
+        if let embed { return embed.projectID }
+        return projectFilter.isEmpty || !projects.contains(where: { $0.id == projectFilter }) ? nil : projectFilter
     }
 
     private var lanes: [WorkBoard.Lane] {
         WorkBoard.lanes(tasks: tasks, attention: attention, dreams: dreams, wiki: wiki, todos: todoStore.todos,
-                        query: filterText, projectID: chosenProject)
+                        query: embed == nil ? filterText : "", projectID: chosenProject)
     }
 
     public var body: some View {
         let lanes = self.lanes
         VStack(spacing: 0) {
-            header(lanes)
+            if embed == nil { header(lanes) }
             if let error = todoStore.errorText {
                 CapsuleErrorLine(error, identifier: "todo.error") { todoStore.errorText = nil }
                     .padding(.horizontal, AeroricSpace.xl)
                     .padding(.bottom, AeroricSpace.m)
             }
-            if lanes.allSatisfy(\.items.isEmpty) {
+            if let embed {
+                embedded(lanes, embed)
+            } else if lanes.allSatisfy(\.items.isEmpty) {
                 let filtered = !filterText.trimmingCharacters(in: .whitespaces).isEmpty || chosenProject != nil
                 AeroricEmptyState(
                     systemImage: filtered ? "magnifyingglass" : "checkmark.circle",
@@ -399,16 +423,47 @@ public struct WorkBoardView: View {
                 .padding(.horizontal, AeroricSpace.s)
         }
         if !folded {
-            ForEach(lane.items) { item in
-                WorkRow(item: item, look: look(item), expanded: expanded.contains(item.id),
-                        selected: item.taskID != nil && item.taskID == selectedTaskID,
-                        showOutput: item.todo.map { showOutput.contains($0.id) } ?? false,
-                        perform: { perform($0, on: item) }, onOpen: { open(item, board: false) },
-                        onToggle: { toggle(item.id) },
-                        onToggleOutput: { if let id = item.todo?.id { toggleOutput(id) } })
-                    .contextMenu { menu(item) }
+            ForEach(lane.items) { row($0) }
+        }
+    }
+
+    private func row(_ item: WorkItem) -> some View {
+        WorkRow(item: item, look: look(item), expanded: expanded.contains(item.id),
+                selected: embed == nil && item.taskID != nil && item.taskID == selectedTaskID,
+                showOutput: item.todo.map { showOutput.contains($0.id) } ?? false,
+                perform: { perform($0, on: item) }, onOpen: { open(item, board: false) },
+                onToggle: { toggle(item.id) },
+                onToggleOutput: { if let id = item.todo?.id { toggleOutput(id) } })
+            .contextMenu { menu(item) }
+    }
+
+    // MARK: 项目首页
+
+    /// Lanes with nothing in them are left out, title and all.
+    static func embeddedLanes(_ lanes: [WorkBoard.Lane], _ embed: Embed) -> [WorkBoard.Lane] {
+        lanes.filter { embed.lanes.contains($0.id) && !$0.items.isEmpty }
+    }
+
+    private func embedded(_ lanes: [WorkBoard.Lane], _ embed: Embed) -> some View {
+        VStack(alignment: .leading, spacing: AeroricSpace.s) {
+            ForEach(Self.embeddedLanes(lanes, embed)) { lane in
+                WorkLaneHeader(lane: lane.id, count: lane.items.count)
+                    .padding(.horizontal, AeroricSpace.s)
+                    .padding(.top, AeroricSpace.xxl)
+                ForEach(lane.items.prefix(embed.limit)) { row($0) }
+                if lane.items.count > embed.limit {
+                    Button("还有 \(lane.items.count - embed.limit) 条") {
+                        projectFilter = embed.projectID
+                        embed.onMore(lane.id)
+                    }
+                    .buttonStyle(AeroricCapsuleButtonStyle(.tinted, compact: true))
+                    .fixedSize()
+                    .padding(.leading, AeroricSpace.s)
+                    .accessibilityIdentifier("project.home.more.\(lane.id.rawValue)")
+                }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: Behaviour
@@ -494,7 +549,9 @@ public struct WorkBoardView: View {
     private func look(_ item: WorkItem) -> WorkLook.Item {
         var look = WorkLook.Item(status: WorkBoard.status(item), actions: WorkBoard.actions(item),
                                  running: WorkBoard.isRunning(item), time: WorkLook.time(item.atMs))
-        if let id = item.projectID {
+        if embed != nil {
+            // The whole page is this project's.
+        } else if let id = item.projectID {
             look.project = projectName(id)
             look.projectDot = projectColor(id)
         } else if case .dream = item {

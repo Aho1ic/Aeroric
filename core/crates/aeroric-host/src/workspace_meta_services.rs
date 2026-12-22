@@ -233,14 +233,21 @@ fn tags_assign(request: &Request, context: &Arc<CoreContext>, _: &TaskService) -
     }
 }
 
-/// `{projectId, name?, color?, defaultAgent?, group?}`: present keys apply,
-/// `null` (or an empty name) clears back to the default.
+/// `{projectId, name?, color?, defaultAgent?, goal?, group?}`: present keys
+/// apply, `null` (or an empty name) clears back to the default.
 fn project_update_meta(request: &Request, context: &Arc<CoreContext>, _: &TaskService) -> Frame {
     let Some(project_id) = text(request, "projectId") else {
         return invalid(request, "project.update_meta requires params.projectId");
     };
     let service = ProjectService::new(Arc::clone(context));
     let params = &request.params;
+    let goal = params.get(mutations::GOAL_KEY).and_then(Value::as_str);
+    if goal.is_some_and(|g| g.trim().chars().count() > mutations::GOAL_MAX_CHARS) {
+        return invalid(
+            request,
+            &format!("目标最多 {} 个字", mutations::GOAL_MAX_CHARS),
+        );
+    }
     let result = (|| -> Result<(), String> {
         if let Some(name) = params.get("name") {
             let name = name.as_str().map(str::trim).unwrap_or_default().to_string();
@@ -748,6 +755,65 @@ mod tests {
             json!({ "v": 1, "id": "r1", "method": "imports.continue", "params": params }),
         )
         .unwrap()
+    }
+
+    /// 项目首页: the 目标 is kept with the project, up to its length, and
+    /// clearing it leaves the other fields alone.
+    #[test]
+    fn a_projects_goal_is_kept_bounded_and_cleared_by_itself() {
+        let root = std::env::temp_dir().join(format!("aeroric-goal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let project_dir = root.join("work-app");
+        std::fs::create_dir_all(&project_dir).unwrap();
+        let context = Arc::new(
+            CoreContext::acquire(
+                AppPaths::with_data_dir(root.join("home"), Some(&root.join("data"))),
+                Arc::new(aeroric_core::clock::SystemClock),
+                &LeaseOwner {
+                    application: "goal-test".into(),
+                    version: "0-test".into(),
+                },
+                &Local,
+            )
+            .unwrap(),
+        );
+        let projects = ProjectService::new(Arc::clone(&context));
+        projects
+            .open_local(&project_dir.to_string_lossy(), "p1", 1)
+            .unwrap();
+        let tasks = TaskService::new(
+            Arc::clone(&context),
+            Arc::new(crate::families::SettingsFamiliesCli::new(Arc::clone(
+                &context,
+            ))),
+            Arc::new(NoExecutor),
+            Arc::new(NoLiveRuns),
+        )
+        .unwrap();
+        let update = |fields: Value| {
+            let mut params = fields;
+            params["projectId"] = json!("p1");
+            let frame = project_update_meta(&request(params), &context, &tasks);
+            serde_json::to_value(&frame).unwrap()
+        };
+        let field = |key: &str| {
+            projects.list().unwrap()[0]
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        };
+        assert_eq!(update(json!({"color": "blue"}))["ok"], true);
+        assert_eq!(update(json!({"goal": "  五分钟能跑起来\n"}))["ok"], true);
+        assert_eq!(field("goal").as_deref(), Some("五分钟能跑起来"));
+        assert_eq!(update(json!({"goal": "字".repeat(200)}))["ok"], true);
+        let refused = update(json!({"goal": "字".repeat(201), "color": "red"}));
+        assert_eq!(refused["ok"], false, "{refused}");
+        assert!(refused.to_string().contains("200"), "{refused}");
+        assert_eq!(field("color").as_deref(), Some("blue"), "nothing applied");
+        assert_eq!(update(json!({"goal": null}))["ok"], true);
+        assert_eq!(field("goal"), None);
+        assert_eq!(field("color").as_deref(), Some("blue"));
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]

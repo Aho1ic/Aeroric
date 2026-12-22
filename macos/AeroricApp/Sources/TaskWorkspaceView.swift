@@ -192,6 +192,8 @@ struct TaskWorkspaceView: View {
         nonmutating set { drafts.book = newValue }
     }
     @State private var projectContextID: String?
+    /// Set while `openProjectFile` selects the project the file is in.
+    @State private var openingProjectFile = false
     @State private var resourceBook = ProjectResourceBook()
     /// This window's Git snapshot (B4-24).
     @State private var gitStore = GitStore()
@@ -398,7 +400,11 @@ struct TaskWorkspaceView: View {
         .onChange(of: navigationEpoch) { _, _ in
             // An explicit task/draft navigation wins even when its sidebar
             // value was already selected. Preserve the reusable target.
-            if SessionNavigation.taskID(selection) != nil || draftScope != nil,
+            // 2026-12-22: 项目首页 too, except when the project was selected
+            // to show one of its files.
+            let showingFile = openingProjectFile
+            openingProjectFile = false
+            if SessionNavigation.taskID(selection) != nil || draftScope != nil || (homeProject != nil && !showingFile),
                let id = resourceProjectID { resourceBook.showTask(projectID: id) }
         }
         .onChange(of: taskSurfaceVisible, initial: true) { _, visible in
@@ -1335,6 +1341,7 @@ struct TaskWorkspaceView: View {
     /// A file opened from a full page (a Wiki source, a canvas card) shows on
     /// its project's task surface: full pages hide the central preview.
     private func openProjectFile(_ projectID: String, path: String) {
+        openingProjectFile = true
         selection = projectID
         openPreview(.init(projectID: projectID, path: path, kind: .file))
     }
@@ -1545,79 +1552,127 @@ struct TaskWorkspaceView: View {
             .opacity(SessionNavigation.taskID(selection) != nil ? 1 : 0)
             .allowsHitTesting(SessionNavigation.taskID(selection) != nil)
             .accessibilityHidden(SessionNavigation.taskID(selection) == nil)
-            if SessionNavigation.taskID(selection) == nil {
-                WorkBoardView(
-                    tasks: services.taskStore.tasks.filter { scopedProjectID == nil || $0.projectID == scopedProjectID },
-                    attention: AttentionQueue.items(services.taskStore.tasks, checkFailures: services.checkFailures,
-                                                    reviews: services.reviewNeeds,
-                                                    delegations: services.delegationNeeds,
-                                                    boards: services.boardNeeds,
-                                                    memories: services.memoryNeeds,
-                                                    skills: services.skillNeeds,
-                                                    deliveries: services.deliveryNeeds,
-                                                    retries: services.retryNeeds,
-                                                    nowMs: UInt64(Date().timeIntervalSince1970 * 1000)),
-                    dreams: services.dreamNeeds,
-                    wiki: services.wikiBacklog,
-                    todoStore: services.todoStore,
-                    projects: services.projectStore.projects.map { project in
-                        TaskBoardProject(id: project.id,
-                                         name: project.name ?? URL(fileURLWithPath: project.path).lastPathComponent,
-                                         color: project.color, group: project.group,
-                                         remote: project.path.hasPrefix("ssh://"))
-                    },
-                    agents: services.agentChoices(projectID: ""),
-                    filterText: $taskFilterText,
-                    lane: $workLane,
-                    selectedTaskID: Binding(
-                        get: { selectedTaskID },
-                        set: { id in
-                            selectedTaskID = id
-                            if let id { selection = SessionNavigation.task(id) }
+            if let project = homeProject {
+                projectHome(project)
+            } else if SessionNavigation.taskID(selection) == nil {
+                workBoard()
+                    .task {
+                        for project in services.projectStore.projects {
+                            await services.loadSessionConfigurations(projectID: project.id)
                         }
-                    ),
-                    calls: WorkBoardCalls(
-                        openDraft: { openNewSession() },
-                        cancelTask: { id in Task { await services.cancelTask(taskId: id) } },
-                        starTask: { id in
-                            let starred = services.taskStore.tasks.first { $0.id == id }?.starred ?? false
-                            services.sessionAction(SessionNavigation.task(id), starred ? .unpin : .pin)
-                        },
-                        archiveTask: { services.toggleArchived(taskId: $0) },
-                        openAttention: { item in
-                            switch item.reason {
-                            case .memoryNeedsYou: services.openMemory(projectID: item.task.projectID)
-                            case .skillProposalNeedsYou:
-                                services.openMemory(projectID: item.task.projectID, tab: .skills)
-                            default: return false
-                            }
-                            return true
-                        },
-                        openDreams: { dream in
-                            services.openMemory(projectID: dream.projectID,
-                                                tab: MemoryTab.allCases.first { $0.kind == dream.kind })
-                        },
-                        openWiki: { services.openWiki(projectID: $0) },
-                        continueTask: { id in await services.continueAfterRestart(taskID: id) },
-                        presetTitle: { services.presetTitle($0) },
-                        // 2026-11-17: 交办 picks a configuration that can start, and a model.
-                        targets: { projectID in
-                            services.sessionConfigurations(projectID: projectID)
-                                .filter { $0.blockedReasons.isEmpty }
-                                .map { RerunTarget(id: $0.id, title: $0.title, agent: $0.agent,
-                                                   models: $0.options.models, harness: $0.harness) }
-                        },
-                        loadTargets: { await services.loadSessionConfigurations(projectID: $0) }
-                    )
-                )
-                .task {
-                    for project in services.projectStore.projects {
-                        await services.loadSessionConfigurations(projectID: project.id)
                     }
-                }
             }
         }
         .accessibilityIdentifier("tasks.workspace")
+    }
+
+    /// 项目首页 (2026-12-22): the project whose own row is selected.
+    private var homeProject: ProjectStore.ProjectEntry? {
+        guard let id = SessionNavigation.projectID(selection) else { return nil }
+        return services.projectStore.projects.first { $0.id == id }
+    }
+
+    private func projectHome(_ project: ProjectStore.ProjectEntry) -> some View {
+        ProjectHomePage(
+            facts: ProjectHomeFacts(
+                id: project.id, name: project.name ?? URL(fileURLWithPath: project.path).lastPathComponent,
+                path: project.path, color: project.color, goal: project.goal,
+                remote: SidebarPreferences.remoteLabel(project.path)),
+            revision: homeRevision(project.id), actions: services,
+            sessionTitle: { id in services.taskStore.tasks.first { $0.id == id }?.title },
+            onNewSession: { selection = SessionNavigation.draft(projectID: project.id) },
+            onOpenSession: { selection = SessionNavigation.task($0) }
+        ) {
+            workBoard(embed: .init(projectID: project.id) { lane in
+                workLane = lane
+                selection = SessionNavigation.allTasks
+            })
+        }
+        .id(project.id)
+        .task(id: project.id) { await services.loadSessionConfigurations(projectID: project.id) }
+    }
+
+    /// Moves when a session of the project starts, stops or ends a turn, and
+    /// when the host comes back: the deliverables are read again.
+    private func homeRevision(_ projectID: String) -> Int {
+        var hasher = Hasher()
+        hasher.combine(services.phaseSnapshot == .ready)
+        for task in services.taskStore.tasks where task.projectID == projectID {
+            hasher.combine(task.id)
+            hasher.combine(task.status)
+            hasher.combine(task.updatedAtMs)
+        }
+        return hasher.finalize()
+    }
+
+    private func workBoard(embed: WorkBoardView.Embed? = nil) -> some View {
+        WorkBoardView(
+            tasks: services.taskStore.tasks.filter {
+                embed != nil || scopedProjectID == nil || $0.projectID == scopedProjectID
+            },
+            attention: AttentionQueue.items(services.taskStore.tasks, checkFailures: services.checkFailures,
+                                            reviews: services.reviewNeeds,
+                                            delegations: services.delegationNeeds,
+                                            boards: services.boardNeeds,
+                                            memories: services.memoryNeeds,
+                                            skills: services.skillNeeds,
+                                            deliveries: services.deliveryNeeds,
+                                            retries: services.retryNeeds,
+                                            nowMs: UInt64(Date().timeIntervalSince1970 * 1000)),
+            dreams: services.dreamNeeds,
+            wiki: services.wikiBacklog,
+            todoStore: services.todoStore,
+            projects: services.projectStore.projects.map { project in
+                TaskBoardProject(id: project.id,
+                                 name: project.name ?? URL(fileURLWithPath: project.path).lastPathComponent,
+                                 color: project.color, group: project.group,
+                                 remote: project.path.hasPrefix("ssh://"))
+            },
+            agents: services.agentChoices(projectID: ""),
+            filterText: $taskFilterText,
+            lane: $workLane,
+            selectedTaskID: Binding(
+                get: { selectedTaskID },
+                set: { id in
+                    selectedTaskID = id
+                    if let id { selection = SessionNavigation.task(id) }
+                }
+            ),
+            calls: WorkBoardCalls(
+                openDraft: { openNewSession() },
+                cancelTask: { id in Task { await services.cancelTask(taskId: id) } },
+                starTask: { id in
+                    let starred = services.taskStore.tasks.first { $0.id == id }?.starred ?? false
+                    services.sessionAction(SessionNavigation.task(id), starred ? .unpin : .pin)
+                },
+                archiveTask: { services.toggleArchived(taskId: $0) },
+                openAttention: { item in
+                    switch item.reason {
+                    case .memoryNeedsYou: services.openMemory(projectID: item.task.projectID)
+                    case .skillProposalNeedsYou:
+                        services.openMemory(projectID: item.task.projectID, tab: .skills)
+                    default: return false
+                    }
+                    return true
+                },
+                openDreams: { dream in
+                    services.openMemory(projectID: dream.projectID,
+                                        tab: MemoryTab.allCases.first { $0.kind == dream.kind })
+                },
+                openWiki: { services.openWiki(projectID: $0) },
+                continueTask: { id in await services.continueAfterRestart(taskID: id) },
+                presetTitle: { services.presetTitle($0) },
+                // 2026-11-17: 交办 picks a configuration that can start, and a model.
+                targets: { projectID in
+                    services.sessionConfigurations(projectID: projectID)
+                        .filter { $0.blockedReasons.isEmpty }
+                        .map { RerunTarget(id: $0.id, title: $0.title, agent: $0.agent,
+                                           models: $0.options.models, harness: $0.harness) }
+                },
+                loadTargets: { await services.loadSessionConfigurations(projectID: $0) }
+            ),
+            embed: embed
+        )
     }
 
     @ViewBuilder

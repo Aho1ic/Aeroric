@@ -60,9 +60,13 @@ public struct WorkspaceRootView<State: WorkspaceStateProviding>: View {
     @State private var inspectorNarrow = false
     /// 2026-12-08: the new-session page starts without the right sidebar,
     /// whatever the sessions use; opening it there lasts until you leave.
+    /// 2026-12-22: 项目首页 too — the panel is about one session.
     @State private var draftInspector = false
-    private var onDraft: Bool { SessionNavigation.draftScope(selection) != nil }
-    private var inspectorShown: Bool { onDraft ? draftInspector : inspectorVisible }
+    private var ownInspectorPage: String? {
+        SessionNavigation.draftScope(selection) != nil ? selection : SessionNavigation.projectID(selection)
+    }
+    private var onOwnPage: Bool { ownInspectorPage != nil }
+    private var inspectorShown: Bool { onOwnPage ? draftInspector : inspectorVisible }
     /// The current page's title, reported through `WindowTitleKey`.
     @State private var windowTitle: WindowTitle?
     /// Where the sidebar toggle ends, from the window's leading edge: a
@@ -76,7 +80,7 @@ public struct WorkspaceRootView<State: WorkspaceStateProviding>: View {
         Binding(
             get: { inspectorNarrow ? inspectorOverlay : inspectorShown },
             set: {
-                if inspectorNarrow { inspectorOverlay = $0 } else if onDraft { draftInspector = $0 } else { inspectorVisible = $0 }
+                if inspectorNarrow { inspectorOverlay = $0 } else if onOwnPage { draftInspector = $0 } else { inspectorVisible = $0 }
             }
         )
     }
@@ -172,7 +176,7 @@ public struct WorkspaceRootView<State: WorkspaceStateProviding>: View {
                          MainShellInspectorColumn(width: budget.inspectorWidth, totalWidth: budget.totalWidth))
             .environment(\.mainShellNavigationEpoch, navigationEpoch)
             .environment(\.mainShellInspectorWidth, $inspectorWidth)
-            .onChange(of: onDraft) { _, _ in draftInspector = false; inspectorOverlay = false }
+            .onChange(of: ownInspectorPage) { _, _ in draftInspector = false; inspectorOverlay = false }
             .environment(\.mainShellInspectorOverlay, inspectorNarrow ? $inspectorOverlay : nil)
             .onChange(of: geometry.size.width < NativePanelGeometry.mainShell.inspectorAutoCollapseWidth,
                       initial: true) { _, narrow in

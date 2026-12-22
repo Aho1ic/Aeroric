@@ -229,3 +229,84 @@ public struct LiveArtifactRef: Equatable, Sendable {
         return LiveArtifactRef(artifactId: id, version: version, path: path)
     }
 }
+
+/// 项目首页 (2026-12-22): one file a session delivered, the version that stands.
+public struct LiveDeliveredFile: Equatable, Sendable, Identifiable {
+    /// The session that made it; a child's file stands in its parent's row.
+    public var taskId: String
+    public var artifactId: String
+    public var version: Int
+    public var path: String
+    /// `document` / `image` / `data`.
+    public var kind: String
+
+    public init(taskId: String, artifactId: String, version: Int, path: String, kind: String) {
+        self.taskId = taskId
+        self.artifactId = artifactId
+        self.version = version
+        self.path = path
+        self.kind = kind
+    }
+
+    public var id: String { "\(taskId)/\(artifactId)" }
+    public var name: String { path.split(separator: "/").last.map(String.init) ?? path }
+
+    public static func decode(_ value: JSONValue) -> LiveDeliveredFile? {
+        let f = value.fields
+        guard let task = f["taskId"]?.stringValue, let id = f["artifactId"]?.stringValue,
+              let path = f["path"]?.stringValue,
+              let version = f["version"]?.numberText.flatMap({ Int($0) }) else { return nil }
+        return LiveDeliveredFile(taskId: task, artifactId: id, version: version, path: path,
+                                 kind: f["kind"]?.stringValue ?? "other")
+    }
+}
+
+/// What one topmost session and the ones under it delivered.
+public struct LiveSessionDeliverables: Equatable, Sendable, Identifiable {
+    public var taskId: String
+    public var atMs: UInt64
+    public var files: [LiveDeliveredFile]
+    /// More files worth opening than `files` names.
+    public var moreFiles: Int
+    public var codeFiles: Int
+    public var otherFiles: Int
+    public var id: String { taskId }
+
+    public init(taskId: String, atMs: UInt64 = 0, files: [LiveDeliveredFile] = [], moreFiles: Int = 0,
+                codeFiles: Int = 0, otherFiles: Int = 0) {
+        self.taskId = taskId
+        self.atMs = atMs
+        self.files = files
+        self.moreFiles = moreFiles
+        self.codeFiles = codeFiles
+        self.otherFiles = otherFiles
+    }
+
+    public static func decode(_ value: JSONValue) -> LiveSessionDeliverables? {
+        let f = value.fields
+        guard let task = f["taskId"]?.stringValue else { return nil }
+        func count(_ key: String) -> Int { f[key]?.numberText.flatMap { Int($0) } ?? 0 }
+        return LiveSessionDeliverables(
+            taskId: task, atMs: f["atMs"]?.numberText.flatMap { UInt64($0) } ?? 0,
+            files: (f["files"]?.arrayValue ?? []).compactMap(LiveDeliveredFile.decode),
+            moreFiles: count("moreFiles"), codeFiles: count("codeFiles"), otherFiles: count("otherFiles"))
+    }
+}
+
+/// `project.deliverables`' answer.
+public struct LiveProjectDeliverables: Equatable, Sendable {
+    public var sessions: [LiveSessionDeliverables]
+    /// Why nothing can be kept (the project is not a Git repository).
+    public var unavailable: String?
+
+    public init(sessions: [LiveSessionDeliverables] = [], unavailable: String? = nil) {
+        self.sessions = sessions
+        self.unavailable = unavailable
+    }
+
+    public static func decode(_ value: JSONValue) -> LiveProjectDeliverables {
+        LiveProjectDeliverables(
+            sessions: (value["sessions"]?.arrayValue ?? []).compactMap(LiveSessionDeliverables.decode),
+            unavailable: value["unavailable"]?.stringValue)
+    }
+}

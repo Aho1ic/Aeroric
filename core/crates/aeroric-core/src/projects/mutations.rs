@@ -707,8 +707,13 @@ pub fn set_avatar(projects: &[Record], project_id: &str, avatar: Option<Value>) 
 }
 
 /// Display fields the sidebar's 更多 menu sets (2026-10-28): the folder
-/// icon's tint and the Agent a new session starts with. `None` clears it.
-pub const META_KEYS: [&str; 2] = ["color", "defaultAgent"];
+/// icon's tint and the Agent a new session starts with; and (2026-12-22) the
+/// 目标 written on 项目首页, for the user only — no session is told it.
+/// `None` clears it.
+pub const META_KEYS: [&str; 3] = ["color", "defaultAgent", GOAL_KEY];
+pub const GOAL_KEY: &str = "goal";
+/// The longest 目标, in characters.
+pub const GOAL_MAX_CHARS: usize = 200;
 
 pub fn set_meta(
     projects: &[Record],

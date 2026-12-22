@@ -461,7 +461,8 @@ final class AppServices {
                 let name = project.name.flatMap { $0.isEmpty ? nil : $0 }
                 projectStore.upsert(ProjectStore.ProjectEntry(
                     id: project.id, path: project.path, name: name, color: project.color,
-                    defaultAgent: project.defaultAgent, group: project.group))
+                    defaultAgent: project.defaultAgent, group: project.group,
+                    goal: project.goal.flatMap { $0.isEmpty ? nil : $0 }))
                 _ = taskStore.upsertProject(id: project.id, path: project.path, name: name)
             }
             let ids = Set(projects.map(\.id))

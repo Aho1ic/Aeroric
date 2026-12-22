@@ -14,6 +14,8 @@ use aeroric_protocol::error::ErrorCode;
 use serde_json::{json, Value};
 
 use super::delegation::DELEGATE_OF_FIELD;
+use super::discussion::DISCUSSION_OF_FIELD;
+use super::review::REVIEW_OF_FIELD;
 use super::{blocking, ok, params, Live, BRANCH_OF_FIELD};
 use crate::dispatcher::ServiceSet;
 
@@ -29,6 +31,7 @@ pub(super) fn install(set: &mut ServiceSet, live: &Arc<Live>) {
     set.register(wire::READ_METHOD, blocking(live, read));
     set.register(wire::EXCLUDE_METHOD, blocking(live, exclude));
     set.register(wire::EXPORT_METHOD, blocking(live, export));
+    set.register(wire::PROJECT_METHOD, blocking(live, project));
     set.register(wire::CONTEXT_LIST_METHOD, blocking(live, context_list));
     set.register(wire::CONTEXT_READ_METHOD, blocking(live, context_read));
 }
@@ -50,6 +53,52 @@ fn list(live: &Live, request: &Request) -> Frame {
             .and_then(|cwd| artifacts::unavailable(&cwd));
     }
     ok(request, serde_json::to_value(&page).unwrap_or_default())
+}
+
+/// How many sessions 项目首页 shows, and the most it may ask for.
+const PROJECT_ROWS: usize = 8;
+const PROJECT_ROWS_MAX: usize = 50;
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProjectParams {
+    project_id: String,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+/// 项目首页 (2026-12-22): `project.deliverables {projectId, limit?}` →
+/// `{sessions, unavailable?}`: what the project's sessions delivered, a row
+/// per topmost session, the latest first.
+fn project(live: &Live, request: &Request) -> Frame {
+    let p: ProjectParams = match params(request) {
+        Ok(p) => p,
+        Err(frame) => return *frame,
+    };
+    let records = match live.service.load(&p.project_id) {
+        Ok(stamped) => stamped.records,
+        Err(e) => return failure(request, ErrorCode::IoError, &e.to_string()),
+    };
+    let tasks: Vec<(String, Option<String>)> = records
+        .iter()
+        .filter_map(|r| Some((id_of(r)?.to_string(), opened_from(r).map(str::to_string))))
+        .collect();
+    let limit = p.limit.unwrap_or(PROJECT_ROWS).clamp(1, PROJECT_ROWS_MAX);
+    let sessions = live.executor.artifacts().by_session(&tasks, limit);
+    // Nothing kept: say so when the sessions work outside Git.
+    let unavailable = if sessions.is_empty() {
+        tasks
+            .iter()
+            .find_map(|(id, _)| live.executor.task_cwd(id))
+            .and_then(|cwd| artifacts::unavailable(&cwd))
+    } else {
+        None
+    };
+    let mut out = json!({ "sessions": sessions });
+    if let Some(reason) = unavailable {
+        out["unavailable"] = json!(reason);
+    }
+    ok(request, out)
 }
 
 fn versions(live: &Live, request: &Request) -> Frame {
@@ -209,6 +258,17 @@ fn parent_of(record: &Record) -> Option<&str> {
         .iter()
         .find_map(|field| record.get(field).and_then(Value::as_str))
         .filter(|p| !p.is_empty())
+}
+
+/// The session a record was opened from, whatever for: the sidebar nests it
+/// there too.
+fn opened_from(record: &Record) -> Option<&str> {
+    parent_of(record).or_else(|| {
+        [REVIEW_OF_FIELD, DISCUSSION_OF_FIELD]
+            .iter()
+            .find_map(|field| record.get(field).and_then(Value::as_str))
+            .filter(|p| !p.is_empty())
+    })
 }
 
 /// How `other` is tied to `mine`; none: the agent may not read it.

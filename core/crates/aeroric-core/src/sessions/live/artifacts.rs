@@ -7,13 +7,14 @@
 //! Undone, superseded and the checks a version went through are worked out
 //! from the turn ledger when read, never stored.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use aeroric_protocol::artifacts::{
     Artifact, ArtifactContent, ArtifactExport, ArtifactKind, ArtifactPage, ArtifactVersion,
-    ValidationRecord, GONE, READ_DEFAULT, READ_MAX,
+    DeliveredFile, SessionDeliverables, ValidationRecord, GONE, READ_DEFAULT, READ_MAX,
+    SESSION_FILES,
 };
 use aeroric_protocol::checkpoint::{EvidenceKind, EvidenceRef};
 use aeroric_protocol::turn_ledger::{TurnRecord, TurnState};
@@ -215,6 +216,97 @@ impl ArtifactRegistry {
         }
     }
 
+    /// 项目首页: the latest deliverables of a project's sessions, newest
+    /// first, at most `limit` rows. `tasks` is every session of the project
+    /// with the one it was opened from, if any; a child's files stand in its
+    /// topmost session's row. A file two of them changed counts once, as the
+    /// later one left it. Undone, removed and excluded ones are left out.
+    pub fn by_session(
+        &self,
+        tasks: &[(String, Option<String>)],
+        limit: usize,
+    ) -> Vec<SessionDeliverables> {
+        let parents: HashMap<&str, &str> = tasks
+            .iter()
+            .filter_map(|(id, parent)| Some((id.as_str(), parent.as_deref()?)))
+            .collect();
+        let known: HashSet<&str> = tasks.iter().map(|(id, _)| id.as_str()).collect();
+        // The newest a session could show, from the books alone; the turn
+        // ledger is read only for the rows that are asked for.
+        let mut rows: HashMap<&str, (u64, Vec<(&str, Book)>)> = HashMap::new();
+        for (id, _) in tasks {
+            let book = self.load(id);
+            let Some(at) = book.artifacts.iter().map(latest_ms).max() else {
+                continue;
+            };
+            let row = rows.entry(topmost(id, &parents, &known)).or_default();
+            row.0 = row.0.max(at);
+            row.1.push((id, book));
+        }
+        let mut rows: Vec<_> = rows.into_iter().collect();
+        rows.sort_by(|a, b| b.1 .0.cmp(&a.1 .0).then(a.0.cmp(b.0)));
+        let mut out: Vec<SessionDeliverables> = Vec::new();
+        for (root, (newest, books)) in rows {
+            // Undone turns can only make a row older than its books say, so
+            // once the last kept row is newer than this one's best, stop.
+            if out.len() >= limit && out[limit - 1].at_ms >= newest {
+                break;
+            }
+            if let Some(row) = self.session_row(root, &books) {
+                out.push(row);
+                out.sort_by(|a, b| b.at_ms.cmp(&a.at_ms).then(a.task_id.cmp(&b.task_id)));
+            }
+        }
+        out.truncate(limit);
+        out
+    }
+
+    fn session_row(&self, root: &str, books: &[(&str, Book)]) -> Option<SessionDeliverables> {
+        // (repository, path) → the version that stands, made last.
+        let mut standing: HashMap<(&str, &str), (u64, DeliveredFile)> = HashMap::new();
+        for (task_id, book) in books {
+            let turns = self.ledger.list(task_id);
+            for a in book.artifacts.iter().filter(|a| !a.excluded && !a.removed) {
+                let Some(v) = current_index(a, &turns).map(|i| &a.versions[i]) else {
+                    continue;
+                };
+                let file = DeliveredFile {
+                    task_id: task_id.to_string(),
+                    artifact_id: a.id.clone(),
+                    version: v.version,
+                    path: a.path.clone(),
+                    kind: a.kind,
+                };
+                let slot = standing
+                    .entry((a.top.as_str(), a.path.as_str()))
+                    .or_insert((0, file.clone()));
+                if v.at_ms >= slot.0 {
+                    *slot = (v.at_ms, file);
+                }
+            }
+        }
+        let mut all: Vec<(u64, DeliveredFile)> = standing.into_values().collect();
+        all.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.path.cmp(&b.1.path)));
+        let mut row = SessionDeliverables {
+            task_id: root.to_string(),
+            at_ms: all.first()?.0,
+            ..Default::default()
+        };
+        for (_, file) in all {
+            if !worth_opening(&file) {
+                match file.kind {
+                    ArtifactKind::Code => row.code_files += 1,
+                    _ => row.other_files += 1,
+                }
+            } else if row.files.len() < SESSION_FILES {
+                row.files.push(file);
+            } else {
+                row.more_files += 1;
+            }
+        }
+        Some(row)
+    }
+
     /// Every version of one artifact, newest first.
     pub fn versions(&self, task_id: &str, artifact_id: &str) -> Option<Vec<ArtifactVersion>> {
         let book = self.load(task_id);
@@ -375,6 +467,37 @@ impl ArtifactRegistry {
             .lock()
             .as_ref()
             .map(|d| d.join(format!("{}.json", safe(task_id))))
+    }
+}
+
+/// The session `id` was opened under, all the way up; itself when nothing
+/// known is above it.
+fn topmost<'a>(
+    id: &'a str,
+    parents: &HashMap<&'a str, &'a str>,
+    known: &HashSet<&'a str>,
+) -> &'a str {
+    let mut at = id;
+    // Bounded: records that point at each other must not loop.
+    for _ in 0..parents.len() {
+        match parents.get(at) {
+            Some(up) if known.contains(up) && *up != id => at = up,
+            _ => break,
+        }
+    }
+    at
+}
+
+/// A file a person opens to read or look at. Settings (`package.json`,
+/// `Cargo.toml`) are data too, but nobody's result.
+fn worth_opening(file: &DeliveredFile) -> bool {
+    match file.kind {
+        ArtifactKind::Document | ArtifactKind::Image => true,
+        ArtifactKind::Data => {
+            let ext = file.path.rsplit('.').next().unwrap_or_default();
+            ["csv", "tsv", "xlsx", "parquet"].contains(&ext.to_ascii_lowercase().as_str())
+        }
+        ArtifactKind::Code | ArtifactKind::Other => false,
     }
 }
 

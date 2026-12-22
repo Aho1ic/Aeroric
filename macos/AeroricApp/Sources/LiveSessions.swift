@@ -6,6 +6,25 @@ import AeroricUI
 extension SessionsClient: ChangesActions {}
 /// B6: so does the 交付物 section.
 extension SessionsClient: ArtifactActions {}
+
+/// 项目首页 (2026-12-22).
+extension AppServices: ProjectHomeActions {
+    func projectDeliverables(projectID: String) async throws -> LiveProjectDeliverables {
+        guard let client = sessionsClient else { throw ProjectError.notConnected }
+        return try await client.projectDeliverables(projectId: projectID)
+    }
+
+    func exportDeliverable(_ file: LiveDeliveredFile) async throws -> LiveArtifactExport {
+        guard let client = sessionsClient else { throw ProjectError.notConnected }
+        return try await client.exportArtifact(taskId: file.taskId, artifactId: file.artifactId, version: file.version)
+    }
+
+    func setProjectGoal(projectID: String, goal: String?) async throws {
+        guard let client = workspaceClient else { throw ProjectError.notConnected }
+        try await client.updateProjectMeta(projectId: projectID, ["goal": goal.map { .string($0) } ?? .null])
+        await refreshWorkspace()
+    }
+}
 extension SessionsClient: MemoryUseActions {}
 /// 浏览器操作 v1：浏览器面板。
 extension SessionsClient: BrowserActions {}

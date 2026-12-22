@@ -21,6 +21,8 @@ public struct WorkspaceClient: Sendable {
         public var color: String? = nil
         public var defaultAgent: String? = nil
         public var group: String? = nil
+        /// The 目标 written on 项目首页 (2026-12-22).
+        public var goal: String? = nil
     }
 
     public func listProjects() async throws -> [Project] {
@@ -33,7 +35,7 @@ public struct WorkspaceClient: Sendable {
             let path = item["path"]?.stringValue ?? ""
             return Project(id: id, path: path, name: item["name"]?.stringValue,
                            color: item["color"]?.stringValue, defaultAgent: item["defaultAgent"]?.stringValue,
-                           group: item["group"]?.stringValue)
+                           group: item["group"]?.stringValue, goal: item["goal"]?.stringValue)
         }
     }
 
