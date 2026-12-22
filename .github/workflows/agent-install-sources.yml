@@ -19,7 +19,7 @@ jobs:
             "https://downloads.claude.ai/claude-code-releases/${version}/manifest.json" \
             | jq -e '
               . as $root
-              [
+              | [
                 "darwin-arm64",
                 "darwin-x64",
                 "linux-arm64",

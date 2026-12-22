@@ -107,35 +107,83 @@ EOF
 report() {
   cat <<'EOF'
 echo "--- 远端磁盘：$(df -h ~ | tail -1 | awk '{print "剩 " $4 "，已用 " $5}')（测试的临时目录在退出时清理）"
-for d in core/target .artifacts macos/AeroricKit/.build; do
+for d in core/target ../checks-target .artifacts macos/AeroricKit/.build; do
   [ -d "$d" ] && echo "    $d $(du -sh "$d" | cut -f1)"
 done
 EOF
 }
 
 verify_script() {
-  # 每一步的退出码都记下，任何一步没过，verify 以 1 退出（2026-11-29：以前总是 0，
-  # Rust 测试挂了只能靠读计数发现）。prelude 开了 pipefail，`| tail` 不会吞掉退出码。
+  # GitHub 的 Checks（.github/workflows/checks.yml）跑的每一项这里都跑，推送前就能看到
+  # 它会不会红（2026-12-22：以前没跑 Clippy，main 上的 Checks 连着红了几十次没人发现）。
+  # Clippy 用 checks.yml 里钉的 Rust 版本：新版本的规则更多，用本机的版本看不全。
+  #
+  # 分两路并行：Rust 全量测试最慢，自己一路；其余的一路。每一步的退出码都记下，任何
+  # 一步没过，verify 以 1 退出（2026-11-29：以前总是 0，Rust 测试挂了只能靠读计数发现）。
+  # 两路是子进程，没过的步骤记在文件里。prelude 开了 pipefail，`| tail` 不会吞掉退出码。
   cat <<'EOF'
 log=~/LOGDIR/verify-$(date +%Y%m%d-%H%M%S)
 mkdir -p "$log"
-bad=""
-step() { [ "$1" -eq 0 ] || bad="$bad $2"; }
-(cd core && cargo fmt --check >/dev/null 2>&1); r=$?; echo "fmt $r"; step $r fmt
-(cd core && cargo fmt --check 2>&1 | grep '^Diff in' | head -5)
-s=$(date +%s)
-(cd core && cargo test --workspace --no-fail-fast > "$log/ws.log" 2>&1); r=$?
-echo "ws rc=$r secs=$(( $(date +%s) - s ))"; step $r ws
-awk '/test result:/ {p+=$4; f+=$6} END {print "passed", p, "failed", f}' "$log/ws.log"
-grep -E '^test .* FAILED|panicked' "$log/ws.log" | head -10
+: > "$log/bad"
+step() { [ "$1" -eq 0 ] || printf ' %s' "$2" >> "$log/bad"; }
+since() { echo "secs=$(( $(date +%s) - $1 ))"; }
+ci_rust=$(sed -n 's/^ *toolchain: *//p' .github/workflows/checks.yml | head -1)
+# 另放一处：和 1.93 的测试产物分开，同步时也不会被 --delete 删掉。
+checks=~/LOGDIR/../checks-target
+
+core_lane() {
+  (cd core && cargo fmt --check >/dev/null 2>&1); r=$?; echo "fmt $r"; step $r fmt
+  (cd core && cargo fmt --check 2>&1 | grep '^Diff in' | head -5)
+  s=$(date +%s)
+  (cd core && cargo test --workspace --no-fail-fast > "$log/ws.log" 2>&1); r=$?
+  echo "ws rc=$r $(since $s)"; step $r ws
+  awk '/test result:/ {p+=$4; f+=$6} END {print "passed", p, "failed", f}' "$log/ws.log"
+  grep -E '^test .* FAILED|panicked' "$log/ws.log" | head -10
+}
+
+other_lane() {
+  s=$(date +%s)
+  found='^crates/[^ ]+: (warning|error)'
+  if cargo "+$ci_rust" clippy --version >/dev/null 2>&1; then
+    # 不带 -D warnings：带上它，第一个有问题的 crate 就停，后面的看不到。CI 里一条警告
+    # 就算没过，这里同样算，只是一次全列出来。
+    CARGO_TARGET_DIR="$checks/core" cargo "+$ci_rust" clippy --manifest-path core/Cargo.toml \
+      --locked --all-targets --message-format short > "$log/clippy.log" 2>&1; r=$?
+    if grep -qE "$found" "$log/clippy.log"; then r=1; fi
+  else
+    echo "远端没有 Rust $ci_rust 的 clippy（checks.yml 用的版本）" | tee "$log/clippy.log"; r=1
+  fi
+  echo "clippy rc=$r rust=$ci_rust $(since $s)"; step $r clippy
+  grep -E "$found" "$log/clippy.log" | sort -u | head -30
+  for crate in remote-protocol remote-push remote-relay; do
+    { cargo fmt --manifest-path "$crate/Cargo.toml" -- --check \
+      && CARGO_TARGET_DIR="$checks/remote" cargo "+$ci_rust" clippy --manifest-path "$crate/Cargo.toml" \
+        --locked --all-targets -- -D warnings \
+      && CARGO_TARGET_DIR="$checks/remote" cargo test --manifest-path "$crate/Cargo.toml" \
+        --locked --all-targets; } > "$log/$crate.log" 2>&1; r=$?
+    echo "$crate rc=$r"; step $r "$crate"
+  done
+  swift test --package-path ios/AeroricCompanionKit > "$log/ios.log" 2>&1; r=$?
+  echo "ios rc=$r"; step $r ios
+  s=$(date +%s)
+  swift test --package-path macos/AeroricKit > "$log/swift.log" 2>&1; r=$?
+  echo "swift rc=$r $(since $s)"; step $r swift
+  grep -E "Test Suite 'Aeroric[A-Za-z]+\.xctest' (passed|failed)" "$log/swift.log"
+  pnpm native:build > "$log/build.log" 2>&1; r=$?; echo "build rc=$r"; step $r build
+  tail -1 "$log/build.log"
+}
+
+core_lane > "$log/core-lane.out" 2>&1 &
+other_lane > "$log/other-lane.out" 2>&1 &
+wait
+cat "$log/core-lane.out" "$log/other-lane.out"
 node scripts/native/contracts.mjs --check 2>&1 | tail -1; step $? contracts
-swift test --package-path macos/AeroricKit > "$log/swift.log" 2>&1; r=$?; echo "swift rc=$r"; step $r swift
-grep -E "Test Suite 'Aeroric[A-Za-z]+\.xctest' (passed|failed)" "$log/swift.log"
-pnpm native:build > "$log/build.log" 2>&1; r=$?; echo "build rc=$r"; step $r build
-tail -1 "$log/build.log"
+node scripts/native/digest.mjs --check 2>&1 | tail -1; step $? digest
 pnpm -s verify-notes 2>&1 | tail -2; step $? notes
 pnpm -s verify-docs 2>&1 | tail -1; step $? docs
+node --test scripts/native/verify-docs.test.mjs > "$log/docs-test.log" 2>&1; r=$?; echo "docs-test rc=$r"; step $r docs-test
 echo "日志：$log"
+bad=$(cat "$log/bad")
 EOF
 }
 
@@ -160,7 +208,7 @@ case "$cmd" in
     ;;
   verify)
     sync
-    { prelude; verify_script | sed "s#LOGDIR#$dir/logs#"; report; verify_verdict; } | remote bash -s
+    { prelude; verify_script | sed "s#LOGDIR#$dir/logs#g"; report; verify_verdict; } | remote bash -s
     ;;
   build)
     sync

@@ -66,6 +66,13 @@ Status: implemented
 - 远端脚本开着 `pipefail`，`node … | tail -1` 这类管道会带回前面那条命令的退出码；
 - 核对：在 MacBook 的 bash 3.2 上，用替身命令渲染出远端脚本跑了四遍：全过的退出 0，cargo 测试、contracts、笔记校验各自失败的，都退出 1 并写出那一步；之后在 Mac mini 上实跑一次全量，全过，退出 0。
 
+**`verify` 跑 CI 跑的每一项**（2026-12-22 补）：
+- 以前它不跑 Clippy、远程三个 crate、iOS 包和摘要检查。GitHub 的 Checks 每次都停在 Clippy：能查到的最近 60 次里 59 次失败、1 次取消，没有一次通过，本地验证却一直说“全部通过”；
+- 现在 `.github/workflows/checks.yml` 里的检查这里都有，另外多一项 `native:build`；
+- Clippy 用 `checks.yml` 里钉的 Rust 版本（从文件里读，不写第二份）。本机的 1.93 比 CI 的 1.97 少十几条规则，用本机版本跑仍然看不全。远端没装这个版本时，这一步算没过；
+- 分两路并行：Rust 全量测试一路，其余一路，总时间由 Rust 测试决定；
+- Clippy 和远程 crate 的产物放在 `<远端目录>/checks-target`，不和测试产物混在一起，同步时也不会被 `--delete` 删掉。
+
 **提交仍在 MacBook 上做**，远端只有副本。审阅用的 App 仍按原规则：打包成功才重启。
 
 ## Alternatives considered
@@ -77,6 +84,8 @@ Status: implemented
 **按固定名单排除。** 第一版就是这样，漏了 `.claude/worktrees`。按 git 的忽略规则排除，不会漏，也不用维护。
 
 **用 Mac mini 上 Homebrew 的最新 XcodeGen，放宽版本钉。** 没选：版本钉是因为 2.46.0 的 `-p` 参数语义经过实测（`generate.mjs` 的注释），换版本要重新核对，不在这件事的范围里。
+
+**推送后看 GitHub 的结果，不在本地重复跑**（2026-12-22）。最强的理由是不用维护两份清单。没选：推送要用户点头才做，提交常常攒好几个，等到那时才发现问题就晚了；GitHub 的 macOS 机器跑完一次也要十几分钟。代价是 `checks.yml` 加了新检查时，`verify` 要跟着加。
 
 ## Consequences
 
