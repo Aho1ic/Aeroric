@@ -47,6 +47,15 @@ public struct AgentMark: Equatable, Identifiable, Sendable {
     /// "Claude（Agent 预设）" → "Claude 预设".
     static func short(_ place: String) -> String { place.replacingOccurrences(of: preset, with: " 预设") }
 
+    /// `marks`, but nobody gets it, for this reason; a mark that is not ready
+    /// already has one.
+    public static func blocked(_ marks: [AgentMark], _ why: String?) -> [AgentMark] {
+        guard let why else { return marks }
+        return marks.map {
+            $0.ready ? AgentMark(title: $0.title, ready: false, reasons: [Reason(place: $0.title, why: why)]) : $0
+        }
+    }
+
     /// Every reason once: one line when it is the same for all of them.
     public static func lines(_ marks: [AgentMark]) -> [(label: String, ready: Bool, why: String)] {
         let all = marks.flatMap { mark in mark.reasons.map { (label: $0.place, ready: mark.ready, why: $0.why) } }
@@ -67,7 +76,7 @@ public enum ServerText {
     public static func marks(_ view: LivePackView, server: String) -> [AgentMark] {
         AgentMark.fold(view.places.compactMap { place in
             place.items.first { $0.kind == "mcpServer" && $0.name == server }
-                .map { (place: place.place, ready: $0.ready, why: $0.basis) }
+                .map { (place: place.place, ready: $0.ready, why: PackText.basis($0, of: view.pack)) }
         })
     }
 
@@ -113,9 +122,35 @@ public enum ServerText {
     /// "GH_HOST=github.com  GH_TOKEN=••••••••".
     public static func env(_ env: [String: String]) -> String { envLines(env).joined(separator: "  ") }
 
-    /// The row's second line: what it is for, else what it runs.
+    /// "mcp.example.com", "localhost:3000". The rest of a URL can hold a key,
+    /// so it is shown only where it is asked for.
+    public static func host(_ url: String) -> String {
+        guard let parts = URLComponents(string: url), let host = parts.host, !host.isEmpty else { return "网址" }
+        return host + (parts.port.map { ":\($0)" } ?? "")
+    }
+
+    /// The names alone, "Authorization、X-Team".
+    public static func headerNames(_ headers: [String: String]) -> String {
+        headers.keys.sorted().joined(separator: "、")
+    }
+
+    /// The whole command, or the URL.
+    public static func target(_ server: LivePackServer) -> String {
+        server.url ?? commandLine(server.command, server.args)
+    }
+
+    public static func target(_ server: LiveServerCandidate) -> String {
+        server.url ?? (server.command.isEmpty ? "" : commandLine(server.command, server.args))
+    }
+
+    /// Of the command or the URL, what a row may show.
+    public static func short(_ server: LivePackServer) -> String {
+        server.url.map(host) ?? program(server.command, server.args)
+    }
+
+    /// The row's second line: what it is for, else what it runs or connects to.
     public static func purpose(_ server: LivePackServer) -> String {
-        server.description.isEmpty ? program(server.command, server.args) : server.description
+        server.description.isEmpty ? short(server) : server.description
     }
 
     /// Where it is from, short: "你添加的", "能力包“团队包”", "demo/.mcp.json".
@@ -129,9 +164,9 @@ public enum ServerText {
 
     // MARK: A test
 
-    public static func stage(_ stage: String) -> String {
+    public static func stage(_ stage: String, byURL: Bool = false) -> String {
         switch stage {
-        case "start": "启动"
+        case "start": byURL ? "连接" : "启动"
         case "initialize": "初始化"
         case "tools": "读取工具列表"
         default: stage
@@ -145,10 +180,15 @@ public enum ServerText {
     }
 
     /// "连上了 · 5 个工具 · 1.2 秒", "停在初始化 · 60 秒", "已取消，停在启动 · 3.0 秒".
-    public static func result(_ test: LiveServerTest) -> String {
+    public static func result(_ test: LiveServerTest, byURL: Bool = false) -> String {
         let time = seconds(test.elapsedMs)
         if test.ok { return "连上了 · \(test.tools.count) 个工具 · \(time)" }
-        return (test.cancelled ? "已取消，停在" : "停在") + "\(stage(test.stage)) · \(time)"
+        return (test.cancelled ? "已取消，停在" : "停在") + "\(stage(test.stage, byURL: byURL)) · \(time)"
+    }
+
+    /// What 测试 does.
+    public static func testing(_ server: LivePackServer) -> String {
+        server.url == nil ? "现在启动一次，看能不能连上、有哪些工具，然后关掉" : "现在连接一次，看能不能连上、有哪些工具，然后断开"
     }
 
     // MARK: Bringing servers in
@@ -168,7 +208,7 @@ public enum ServerText {
         case .text: "粘贴 MCP 服务器的 JSON 配置，再勾选要添加的。"
         case .claude: "只读取 Claude 的配置，不改它。以后那边改了，这里不会跟着变。"
         case .codex: "只读取 Codex 的配置，不改它。以后那边改了，这里不会跟着变。"
-        case .project: "读取项目里的 .mcp.json。项目里的文件别人也能改，所以添加后要先确认来源才会运行。"
+        case .project: "读取项目里的 .mcp.json。项目里的文件别人也能改，所以添加后要先确认来源才会用。"
         }
     }
 
@@ -180,6 +220,12 @@ public enum ServerText {
         case .codex: "Codex 的配置里没有 MCP 服务器"
         case .project: "这个项目没有配置 MCP 服务器"
         }
+    }
+
+    /// Under what was added; `project` is the one it was brought in from.
+    public static func afterAdding(project: String?) -> String {
+        project.map { "只在“\($0)”里用，可以在列表里改。先在列表里点“确认来源”，看过后会话才会用。" }
+            ?? "会话下次启动时生效；可以先在列表里点“测试”。"
     }
 }
 

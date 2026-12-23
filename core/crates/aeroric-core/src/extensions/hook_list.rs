@@ -17,9 +17,12 @@
 //! Only reads. Not listed: a managed machine's policy files, and hooks written
 //! in the front matter of a skill or an agent.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use aeroric_protocol::packs::{HookGroup, HookList, HookRun, HookSource, ListedHook, PackKind};
+use aeroric_protocol::packs::{
+    HookGroup, HookList, HookRun, HookSource, ListedHook, Pack, PackKind,
+};
 use aeroric_protocol::ProtocolFamily;
 use serde_json::Value;
 
@@ -35,10 +38,18 @@ const COMMAND_CHARS: usize = 600;
 const TEXT_CHARS: usize = 300;
 
 /// Every hook, by source: packs, the user's own, plugins, the project's.
-pub fn list(data_dir: &Path, homes: &UserHomes, project: Option<&Path>) -> HookList {
-    let claude = Claude::read(homes, project);
-    let codex = Codex::read(homes, project);
-    let mut groups = pack_groups(data_dir, &claude);
+/// `project`: the id and the folder of the one asked about. `registered`: the
+/// ids of the projects in Aeroric.
+pub fn list(
+    data_dir: &Path,
+    homes: &UserHomes,
+    project: Option<(&str, &Path)>,
+    registered: &[String],
+) -> HookList {
+    let (id, folder) = project.unzip();
+    let claude = Claude::read(homes, folder);
+    let codex = Codex::read(homes, folder);
+    let mut groups = pack_groups(data_dir, id, registered, &claude);
     groups.extend(claude.user_group());
     groups.extend(codex.user_groups());
     groups.extend(claude.plugin_groups());
@@ -80,7 +91,7 @@ pub(super) fn count(file: &Value) -> usize {
 type Verdict = Result<String, String>;
 
 fn runs(verdict: impl Fn(ProtocolFamily, bool) -> Verdict) -> Vec<HookRun> {
-    targets()
+    targets(None)
         .into_iter()
         .map(|(place, target)| {
             let verdict = verdict(target.family, target.managed);
@@ -275,17 +286,41 @@ fn join_notes(first: Option<String>, second: Option<String>) -> Option<String> {
 
 // ── Packs ───────────────────────────────────────────────────────────────
 
-fn pack_groups(data_dir: &Path, claude: &Claude) -> Vec<HookGroup> {
+/// Which projects a pack is limited to, in a few words.
+fn limit(pack: &Pack, registered: &[String]) -> Option<String> {
+    if pack.projects.as_ref()?.is_empty() {
+        return Some("没有选中任何项目".into());
+    }
+    Some(match packs::own_projects(pack, registered).count() {
+        0 => packs::ALL_REMOVED.into(),
+        left => format!("只在 {left} 个项目里用"),
+    })
+}
+
+/// The packs' hooks as a session of `project` gets them; without one, as a
+/// session of the pack's own.
+fn pack_groups(
+    data_dir: &Path,
+    project: Option<&str>,
+    registered: &[String],
+    claude: &Claude,
+) -> Vec<HookGroup> {
     let (found, _) = packs::load(data_dir);
-    let plans: Vec<_> = targets()
-        .into_iter()
-        .map(|(place, target)| (place, target, packs::plan(data_dir, &found, target)))
-        .collect();
+    let plans = |pack| -> Vec<_> {
+        targets(project.or_else(|| packs::own_project(pack, registered)))
+            .into_iter()
+            .map(|(place, target)| {
+                let plan = packs::plan(data_dir, &found, target, &BTreeSet::new());
+                (place, target, plan)
+            })
+            .collect()
+    };
     let off = claude.off(false);
     found
         .iter()
         .filter(|pack| !pack.hooks.is_empty())
         .map(|pack| {
+            let plans = plans(pack);
             let hooks = pack
                 .hooks
                 .iter()
@@ -304,7 +339,7 @@ fn pack_groups(data_dir: &Path, claude: &Claude) -> Vec<HookGroup> {
                         matcher: event.and_then(packs::claude_matcher).map(str::to_string),
                         command: cut(&shown(&hook.command), COMMAND_CHARS),
                         enabled: pack.enabled && off.is_none(),
-                        note,
+                        note: join_notes(note, limit(pack, registered)),
                         runs: plans
                             .iter()
                             .filter_map(|(place, target, plan)| {

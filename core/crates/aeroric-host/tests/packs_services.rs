@@ -146,8 +146,9 @@ async fn servers_are_brought_in_from_each_source() {
     let claude = json!({"mcpServers": {"notes": {"command": "notes-mcp",
         "env": {"NOTES_TOKEN": "c-secret"}}}});
     let toml = "[mcp_servers.docs]\ncommand = \"docs-mcp\"\nenv = { DOCS_KEY = \"d-secret\" }\n";
-    let project =
-        json!({"mcpServers": {"db": {"command": "db-mcp", "args": ["--token", "p-secret"]}}});
+    let project = json!({"mcpServers": {
+        "db": {"command": "db-mcp", "args": ["--token", "p-secret"]},
+        "web": {"type": "http", "url": "https://x.dev/mcp", "headers": {"X-Key": "h-secret"}}}});
     let files = [
         (rig.write("home/.claude.json", &claude), claude.to_string()),
         (rig.write("home/.codex/config.toml", toml), toml.to_string()),
@@ -179,6 +180,17 @@ async fn servers_are_brought_in_from_each_source() {
             .unwrap();
         assert_eq!(added, json!({"added": [name], "failed": []}));
     }
+    let source = json!({"kind": "project", "projectId": "p"});
+    let shown = rig
+        .call("packs.previewServers", json!({"source": source}))
+        .await
+        .unwrap();
+    let web = &shown["servers"][1];
+    assert_eq!(web["url"], "https://x.dev/mcp");
+    assert_eq!(web["headers"], json!({"X-Key": "••••••••"}));
+    let add = json!({"source": source, "names": ["web"]});
+    let added = rig.call("packs.addServers", add).await.unwrap();
+    assert_eq!(added["added"], json!(["web"]));
     for (file, before) in &files {
         assert_eq!(&std::fs::read_to_string(file).unwrap(), before);
     }
@@ -196,8 +208,21 @@ async fn servers_are_brought_in_from_each_source() {
         .collect();
     assert_eq!(
         trusted,
-        [("db", false), ("docs", true), ("gh", true), ("notes", true)]
+        [
+            ("db", false),
+            ("docs", true),
+            ("gh", true),
+            ("notes", true),
+            ("web", false)
+        ]
     );
+    assert!(!packs.to_string().contains("h-secret"), "{packs}");
+    let projects = |at: usize| packs["packs"][at]["pack"].get("projects");
+    assert_eq!(
+        (projects(0), projects(4)),
+        (Some(&json!(["p"])), projects(0))
+    );
+    assert_eq!(projects(1), None, "the user's own are for every project");
     let db = json!({"pack": "db", "server": "db", "runId": "r"});
     let (code, why) = rig.call("packs.testServer", db).await.unwrap_err();
     assert_eq!(code, ErrorCode::InvalidArgument);
@@ -225,8 +250,8 @@ async fn servers_are_brought_in_from_each_source() {
     }
 }
 
-/// 2026-12-22: adding never replaces, and a name the user's Codex has for a URL
-/// server would keep every Codex session from starting.
+/// 2026-12-22: adding never replaces. A name the user's own Codex has is free:
+/// their direct sessions keep their own, and the page says so.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_typed_in_needs_a_free_name() {
     let rig = Rig::start("pack-save").await;
@@ -244,13 +269,96 @@ async fn a_server_typed_in_needs_a_free_name() {
     assert_eq!(gh["pack"]["id"], "gh");
     for (name, more, why) in [
         ("gh", json!({}), "已经有"),
-        ("web", json!({}), "Codex"),
         ("gh", json!({"over": true}), "shape"),
     ] {
         let said = save(name, more).await.unwrap_err().1;
         assert!(said.contains(why), "{said}");
     }
     save("gh", json!({"replace": true})).await.unwrap();
+    save("web", json!({})).await.unwrap();
+    let packs = rig.call("packs.list", json!({})).await.unwrap();
+    for place in packs["packs"][1]["places"].as_array().unwrap() {
+        assert_eq!(place["items"][0]["ready"], place["place"] != "Codex");
+    }
+}
+
+/// A server by URL over the socket: its header values are never sent back, and
+/// a mask is good for the same origin only.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_by_url_keeps_its_headers_to_itself() {
+    let rig = Rig::start("pack-url").await;
+    let save = |url: &str, value: &str, replace: bool| {
+        let server = json!({"name": "docs", "url": url, "secretRef": "made-up",
+                            "headers": {"Authorization": value}});
+        rig.call(
+            "packs.saveServer",
+            json!({"server": server, "replace": replace}),
+        )
+    };
+    let url = "https://mcp.example.com/mcp";
+    let mask = "••••••••";
+    let saved = save(url, "Bearer h-secret", false).await.unwrap();
+    let server = &saved["pack"]["mcpServers"][0];
+    assert_eq!(server["url"], url);
+    assert_eq!(server["headers"], json!({"Authorization": mask}));
+    assert_eq!(server.get("secretRef"), None);
+    let listed = rig.call("packs.list", json!({})).await.unwrap();
+    assert_eq!(&listed["packs"][0]["pack"]["mcpServers"][0], server);
+    let file = std::fs::read_to_string(rig.host.data_dir.join("packs/docs/pack.json")).unwrap();
+    for said in [saved.to_string(), listed.to_string(), file] {
+        assert!(
+            !said.contains("h-secret") && !said.contains("made-up"),
+            "{said}"
+        );
+    }
+    save(url, mask, true).await.unwrap();
+    let (code, said) = save("https://evil.example.com/mcp", mask, true)
+        .await
+        .unwrap_err();
+    assert_eq!(code, ErrorCode::InvalidArgument);
+    assert!(
+        said.contains("重新填") && !said.contains("h-secret"),
+        "{said}"
+    );
+}
+
+/// Which projects a pack is for: chosen when it is saved or by itself, and only
+/// from the projects there are.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pack_is_limited_to_registered_projects() {
+    let rig = Rig::start("pack-scope").await;
+    let only = |ids: &[&str]| json!({"kind": "projects", "ids": ids});
+    let save = |scope: Value| {
+        rig.call(
+            "packs.saveServer",
+            json!({"server": {"name": "db", "command": "x"}, "replace": true, "scope": scope}),
+        )
+    };
+    assert!(save(only(&["?"])).await.is_err());
+    let saved = save(only(&["p", "far"])).await.unwrap();
+    assert_eq!(saved["pack"]["projects"], json!(["p", "far"]));
+    let listed = rig.call("packs.list", json!({})).await.unwrap();
+    let first = &listed["packs"][0]["places"][0]["items"][0];
+    assert_eq!(first["ready"], true, "asked as one of its own: {first}");
+    let set =
+        |id: &str, scope: Value| rig.call("packs.setScope", json!({"id": id, "scope": scope}));
+    assert_eq!(
+        set("db", only(&["gone"])).await.unwrap(),
+        json!({"projects": ["gone"]})
+    );
+    for (id, scope, why) in [
+        ("db", only(&["?"]), "找不到"),
+        ("db", only(&[]), "至少"),
+        ("none", only(&["p"]), "没有能力包"),
+        ("db", json!({"kind": "some"}), "shape"),
+    ] {
+        let said = set(id, scope).await.unwrap_err().1;
+        assert!(said.contains(why), "{said}");
+    }
+    assert_eq!(
+        set("db", json!({"kind": "all"})).await.unwrap(),
+        json!({"projects": null})
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

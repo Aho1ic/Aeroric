@@ -1,7 +1,9 @@
 //! Where the user's own Claude Code and Codex keep their settings, and reading
 //! them. Aeroric only reads these files, when the user opens the page or
-//! presses the button that asks for them; nothing here writes one.
+//! presses the button that asks for them; nothing here writes one. A launch
+//! takes names from them, and from the files omp reads its variables in.
 
+use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -124,9 +126,181 @@ pub(super) fn toml(path: &Path) -> Result<Option<Value>, String> {
     read(path, SETTINGS_LIMIT, parse_toml)
 }
 
+/// The names of the MCP servers in these Codex `config.toml` files; none from
+/// one that is missing or cannot be read. Codex merges a server it is given for
+/// a session into its own of that name, key by key: a `url` and a `command`
+/// then start no session, and two URLs send the user's own key to ours
+/// (`config/src/merge.rs`, `mcp_types.rs`).
+pub fn codex_server_names(files: &[PathBuf]) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for file in files {
+        let config = toml(file).ok().flatten().unwrap_or_default();
+        let servers = config.get("mcp_servers").and_then(Value::as_object);
+        names.extend(
+            servers
+                .into_iter()
+                .flat_map(|servers| servers.keys().cloned()),
+        );
+    }
+    names
+}
+
+/// The names of the variables an omp process started with `env` has: those, and
+/// those of the `.env` files omp reads by itself, in its own folder, in the
+/// folder it is started in (Bun reads the variants there too) and in the user's
+/// home (`packages/utils/src/env.ts`). More names than there are does no harm.
+pub fn omp_variables(
+    env: &[(String, String)],
+    agent_dir: Option<&Path>,
+    cwd: Option<&Path>,
+) -> BTreeSet<String> {
+    let set = |name: &str| {
+        let mut held = env
+            .iter()
+            .filter(|(key, value)| key == name && !value.is_empty());
+        held.next_back().map(|(_, value)| value.as_str())
+    };
+    let mut files: Vec<PathBuf> = agent_dir.iter().map(|dir| dir.join(".env")).collect();
+    if let Some(home) = set("HOME").map(Path::new) {
+        let own = home.join(set("PI_CONFIG_DIR").unwrap_or(".omp"));
+        files.extend([own.join(".env"), home.join(".env")]);
+    }
+    let project = cwd.and_then(|dir| std::fs::read_dir(dir).ok());
+    let project = project.into_iter().flatten().flatten();
+    let named = project.filter(|file| file.file_name().to_string_lossy().starts_with(".env"));
+    files.extend(named.map(|file| file.path()));
+
+    let given = env.iter().filter(|(_, value)| !value.is_empty());
+    let mut names: BTreeSet<String> = given.map(|(name, _)| name.clone()).collect();
+    for file in files {
+        let text = text(&file, SETTINGS_LIMIT).ok().flatten();
+        for (before, _) in text
+            .iter()
+            .flat_map(|t| t.lines())
+            .filter_map(|l| l.split_once('='))
+        {
+            let name = before.trim();
+            let name = name.strip_prefix("export ").unwrap_or(name).trim();
+            // omp reads its own settings under both spellings.
+            names.extend(name.strip_prefix("OMP_").map(|rest| format!("PI_{rest}")));
+            names.insert(name.to_string());
+        }
+    }
+    names
+}
+
+/// The `config.toml` files Codex reads for a session in `cwd` beside the one in
+/// its own folder: one in each folder from the repository's top down
+/// (`config/src/loader/mod.rs`).
+pub fn codex_project_files(cwd: &Path) -> Vec<PathBuf> {
+    let top = cwd.ancestors().find(|dir| dir.join(".git").exists());
+    let top = top.unwrap_or(cwd);
+    cwd.ancestors()
+        .take_while(|dir| dir.starts_with(top))
+        .map(|dir| dir.join(".codex/config.toml"))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_names_of_codex_servers_are_read() {
+        let dir = std::env::temp_dir().join(format!("aeroric-codex-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, text: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let files = [
+            file(
+                "user.toml",
+                "[mcp_servers.web]\nurl = \"https://x.dev\"\nhttp_headers = { K = \"h-secret\" }\n[mcp_servers.docs]\ncommand = \"d\"\n",
+            ),
+            file("project.toml", "[mcp_servers.db]\ncommand = \"db\"\nenabled = false\n"),
+            file("broken.toml", "[mcp_servers"),
+            file("other.toml", "mcp_servers = 3\n"),
+            dir.join("missing.toml"),
+        ];
+        let names: Vec<String> = codex_server_names(&files).into_iter().collect();
+        assert_eq!(names, ["db", "docs", "web"]);
+        assert!(codex_server_names(&files[2..]).is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_projects_codex_files_reach_up_to_the_repositorys_top() {
+        let dir = std::env::temp_dir().join(format!("aeroric-codex-{}", uuid::Uuid::new_v4()));
+        let inner = dir.join("repo/app/web");
+        std::fs::create_dir_all(&inner).unwrap();
+        let file = |at: &Path| at.join(".codex/config.toml");
+        assert_eq!(codex_project_files(&inner), [file(&inner)], "no repository");
+        // A worktree's `.git` is a file.
+        std::fs::write(dir.join("repo/.git"), "gitdir: x").unwrap();
+        assert_eq!(
+            codex_project_files(&inner),
+            [
+                file(&inner),
+                file(&dir.join("repo/app")),
+                file(&dir.join("repo"))
+            ]
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// omp has what it is started with and what its `.env` files name; a
+    /// variable that is set and empty fills nothing in.
+    #[test]
+    fn omps_variables_are_its_environments_and_its_files() {
+        let dir = std::env::temp_dir().join(format!("aeroric-omp-env-{}", uuid::Uuid::new_v4()));
+        let write = |at: &str, text: &str| {
+            let path = dir.join(at);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("home/.env", "HOME_KEY=h-secret\n");
+        write("home/.omp/.env", "OMP_TOKEN = \"a\"\n");
+        write("agent/.env", "AGENT_KEY=\n");
+        write("work/.env", "# note\nexport DB_URL='a=b'\n\nnot a line\n");
+        write("work/.env.local", "LOCAL_KEY=1\r\nOTHER_KEY=2");
+        write("work/other", "NOT_READ=1\n");
+        let env = [
+            ("HOME".to_string(), dir.join("home").display().to_string()),
+            ("OPENAI_API_KEY".into(), "sk-secret".into()),
+            ("EMPTY".into(), String::new()),
+        ];
+        let names = |agent: Option<&Path>, cwd: Option<&Path>| -> Vec<String> {
+            omp_variables(&env, agent, cwd).into_iter().collect()
+        };
+        assert_eq!(
+            names(Some(&dir.join("agent")), Some(&dir.join("work"))),
+            [
+                "AGENT_KEY",
+                "DB_URL",
+                "HOME",
+                "HOME_KEY",
+                "LOCAL_KEY",
+                "OMP_TOKEN",
+                "OPENAI_API_KEY",
+                "OTHER_KEY",
+                "PI_TOKEN"
+            ]
+        );
+        assert_eq!(
+            names(None, None),
+            [
+                "HOME",
+                "HOME_KEY",
+                "OMP_TOKEN",
+                "OPENAI_API_KEY",
+                "PI_TOKEN"
+            ]
+        );
+        assert!(omp_variables(&[], None, Some(&dir.join("none"))).is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn a_login_shell_can_move_either_folder() {

@@ -263,6 +263,12 @@ final class CanvasBookTests: XCTestCase {
         XCTAssertEqual(content(fake, "one-4"), "新")
     }
 
+    /// Until `done`, at most 20 seconds: on a busy machine the first text field
+    /// to take the focus can hold the main thread for many.
+    private func wait(until done: () -> Bool) async throws {
+        for _ in 0..<400 where !done() { try await Task.sleep(for: .milliseconds(50)) }
+    }
+
     /// The real page: a note is being written, letters still composed, when
     /// another board is chosen (or made) in the 画布 menu.
     func testChoosingAnotherBoardSavesTheNoteBeingWritten() async throws {
@@ -275,15 +281,22 @@ final class CanvasBookTests: XCTestCase {
             window.isReleasedWhenClosed = false
             window.contentView = NSHostingView(rootView: CanvasPage(book: book, resolver: resolver, editing: "one-0"))
             defer { window.close() }
-            try await Task.sleep(for: .milliseconds(300))
             func views(in view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
-            let view = try XCTUnwrap(views(in: window.contentView!).lazy.compactMap { $0 as? NSTextView }
-                .first { $0.accessibilityIdentifier() == "canvas.note.editor" })
+            func editor() -> NSTextView? {
+                views(in: window.contentView!).lazy.compactMap { $0 as? NSTextView }
+                    .first { $0.accessibilityIdentifier() == "canvas.note.editor" }
+            }
+            try await wait { editor() != nil }
+            // A moment for the page to finish: it gives the note its text.
+            try await Task.sleep(for: .milliseconds(300))
+            let view = try XCTUnwrap(editor())
             window.makeFirstResponder(view)
             let here = NSRange(location: NSNotFound, length: 0)
             view.insertText("你", replacementRange: here)
             view.setMarkedText("hao", selectedRange: NSRange(location: 3, length: 0), replacementRange: here)
             if let next { await book.select(next) } else { await book.createBoard(name: nil) }
+            try await wait { !fake.upserts.isEmpty }
+            // A second save would come in this time.
             try await Task.sleep(for: .milliseconds(300))
             XCTAssertEqual(content(fake, "one-0"), "旧你hao")
             XCTAssertEqual(fake.upserts, ["one-0"], "once")

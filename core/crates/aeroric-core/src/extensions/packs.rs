@@ -7,11 +7,14 @@
 //! An untrusted pack's MCP servers and event handlers are never projected:
 //! they run commands. Nothing here runs anything.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use aeroric_protocol::delegation::Role;
 use aeroric_protocol::packs::{Pack, PackItem, PackKind, PackServer};
 use aeroric_protocol::ProtocolFamily;
+
+use super::mcp;
 
 /// `<data>/packs/<id>/pack.json`.
 pub const DIR: &str = "packs";
@@ -47,8 +50,7 @@ pub fn load(data_dir: &Path) -> (Vec<Pack>, Vec<(String, String)>) {
         let read = std::fs::read_to_string(&file)
             .map_err(|e| format!("读不到 {MANIFEST}：{e}"))
             .and_then(|text| {
-                serde_json::from_str::<Pack>(&text)
-                    .map_err(|e| format!("{MANIFEST} 不是有效的能力包清单：{e}"))
+                parse(&text).map_err(|why| format!("{MANIFEST} 不是有效的能力包清单：{why}"))
             });
         match read {
             Ok(pack) if pack.id != folder => {
@@ -66,6 +68,18 @@ pub fn load(data_dir: &Path) -> (Vec<Pack>, Vec<(String, String)>) {
     (packs, broken)
 }
 
+/// Read a manifest. What is wrong is said without quoting the text, where a key
+/// can stand.
+pub(super) fn parse(text: &str) -> Result<Pack, String> {
+    serde_json::from_str(text).map_err(|e| {
+        let said = e.to_string();
+        if said.starts_with("missing field") {
+            return said;
+        }
+        format!("第 {} 行第 {} 列附近写得不对", e.line(), e.column())
+    })
+}
+
 /// May its MCP servers and event handlers run: a built-in or official pack
 /// at a known revision, or one whose source the user confirmed.
 pub fn trusted(pack: &Pack) -> bool {
@@ -76,50 +90,102 @@ pub fn trusted(pack: &Pack) -> bool {
         ) && pack.source.revision.is_some())
 }
 
-/// A server's name as every harness can take it, and not Aeroric's own.
-pub(super) fn server_name_problem(name: &str) -> Option<&'static str> {
-    if name == crate::sessions::live::context_server::SERVER_NAME {
-        return Some("名字和 Aeroric 自己的工具服务器相同");
-    }
-    if name.is_empty()
-        || name.len() > 64
-        || !name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-    {
-        return Some("名字只能用字母、数字、- 和 _，最长 64 个字符");
-    }
-    None
-}
-
 /// Who is launching.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Target {
+pub struct Target<'a> {
     pub family: ProtocolFamily,
     /// The agent runs on another machine: a pack's commands are this Mac's.
     pub remote: bool,
     /// The session runs in a home Aeroric manages (an Agent configuration,
     /// OMP, DSH), not the user's own Claude or Codex.
     pub managed: bool,
+    /// The id of the session's project. A launch always has one; the page has
+    /// none for a pack whose projects were all removed ([`own_project`]).
+    pub project: Option<&'a str>,
 }
 
-impl Target {
-    fn harness(self) -> &'static str {
-        match self.family {
-            ProtocolFamily::Claude => "Claude",
-            ProtocolFamily::Codex => "Codex",
-            ProtocolFamily::Omp => "OMP",
-            ProtocolFamily::Dsh => "DSH",
+/// Who reads the place that a pack's skills, commands, roles and event handlers
+/// are put in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope<'a> {
+    /// The sessions of several projects: the folder of an Agent configuration,
+    /// of OMP or of DSH. A pack limited to some projects stays out of it.
+    Shared,
+    /// One session, of this project.
+    Session(Option<&'a str>),
+}
+
+impl<'a> Scope<'a> {
+    /// Who reads the folders a session of `project` has its skills, roles and
+    /// handlers put in. Only a direct Claude or Codex session has its own.
+    pub fn of(family: ProtocolFamily, managed: bool, project: Option<&'a str>) -> Self {
+        match (family, managed) {
+            (ProtocolFamily::Claude | ProtocolFamily::Codex, false) => Self::Session(project),
+            _ => Self::Shared,
         }
+    }
+}
+
+/// Why nothing of `pack` is put in a place read by `scope`.
+fn closed(pack: &Pack, scope: Scope) -> Option<&'static str> {
+    if !pack.enabled {
+        return Some(OFF);
+    }
+    let projects = pack.projects.as_ref()?;
+    match scope {
+        _ if projects.is_empty() => Some("没有选中任何项目，谁都不给"),
+        Scope::Shared => Some("这个目录由几个项目的会话共用，只给部分项目的能力包不放进去"),
+        Scope::Session(None) => Some(ALL_REMOVED),
+        Scope::Session(Some(project)) => {
+            let chosen = projects.iter().any(|id| id == project);
+            (!chosen).then_some("只给选中的项目，不包括这个项目")
+        }
+    }
+}
+
+/// The projects a limited pack is for that are still in Aeroric.
+pub(super) fn own_projects<'a>(
+    pack: &'a Pack,
+    registered: &'a [String],
+) -> impl Iterator<Item = &'a str> {
+    let listed = pack.projects.iter().flatten();
+    listed
+        .filter(|id| registered.contains(id))
+        .map(String::as_str)
+}
+
+/// The project the page asks as, to say what a limited pack gives: one of its
+/// own.
+pub(super) fn own_project<'a>(pack: &'a Pack, registered: &'a [String]) -> Option<&'a str> {
+    own_projects(pack, registered).next()
+}
+
+fn harness(family: ProtocolFamily) -> &'static str {
+    match family {
+        ProtocolFamily::Claude => "Claude",
+        ProtocolFamily::Codex => "Codex",
+        ProtocolFamily::Omp => "OMP",
+        ProtocolFamily::Dsh => "DSH",
+    }
+}
+
+impl<'a> Target<'a> {
+    /// Who reads the folders this launch puts skills, roles and handlers in.
+    /// Its MCP servers are always its own.
+    fn scope(self) -> Scope<'a> {
+        Scope::of(self.family, self.managed, self.project)
     }
 
     /// Where an MCP server goes for this harness.
     fn server_place(self) -> &'static str {
         match self.family {
             ProtocolFamily::Claude => "本次启动的 MCP 配置（--mcp-config）",
+            ProtocolFamily::Codex if self.managed => {
+                "本次会话的 config.mcp_servers（Agent 配置自己的 Codex 里的同名服务器优先）"
+            }
             ProtocolFamily::Codex => "本次会话的 config.mcp_servers",
             ProtocolFamily::Omp => {
-                "受管目录的 mcp.json（OMP 从其他 Harness 导入的同名服务器让位，项目里 .omp/mcp.json 的同名服务器优先）"
+                "这次启动自己的文件夹（-e；受管目录和项目 .omp/mcp.json 里的同名服务器优先）"
             }
             ProtocolFamily::Dsh => "session/new 的 mcpServers",
         }
@@ -145,6 +211,7 @@ pub struct Plan {
 }
 
 pub(super) const OFF: &str = "能力包已停用";
+pub(super) const ALL_REMOVED: &str = "选的项目都已移除";
 /// Why no command is ever an event handler of these two.
 pub(super) const NO_OMP_HOOKS: &str = "OMP 的事件处理是 JS/TS 模块，不接受命令";
 pub(super) const NO_DSH_HOOKS: &str = "DSH 没有事件处理的入口";
@@ -160,11 +227,15 @@ fn item(pack: &Pack, kind: PackKind, name: &str, ready: bool, basis: String) -> 
 }
 
 /// Decide every item of every pack for `target`. `data_dir` holds the packs'
-/// skill folders and the role library.
-pub fn plan(data_dir: &Path, packs: &[Pack], target: Target) -> Plan {
+/// skill folders and the role library. The servers' header values are filled in
+/// ([`super::pack_secrets::fill`]). `names`: what the harness of this launch has
+/// that a server of ours would be mixed up with — for Codex the servers in the
+/// settings it reads ([`super::user_config::codex_server_names`]), for OMP its
+/// variables ([`super::user_config::omp_variables`]).
+pub fn plan(data_dir: &Path, packs: &[Pack], target: Target, names: &BTreeSet<String>) -> Plan {
     let mut out = Plan::default();
-    plan_servers(packs, target, &mut out);
-    for (pack, kind, name, skill) in skills(data_dir, packs) {
+    plan_servers(packs, target, names, &mut out);
+    for (pack, kind, name, skill) in skills(data_dir, packs, target.scope()) {
         let withheld = match skill {
             Err(why) => Some(why),
             Ok(_) if target.remote => Some("远端会话不投影这台 Mac 上的技能".into()),
@@ -193,47 +264,91 @@ pub fn plan(data_dir: &Path, packs: &[Pack], target: Target) -> Plan {
     out
 }
 
-fn plan_servers(packs: &[Pack], target: Target, out: &mut Plan) {
+/// Claude Code skips a server with one of these names.
+const CLAUDE_KEEPS: [&str; 3] = ["workspace", "claude-in-chrome", "computer-use"];
+/// OMP leaves these out while its own browser or Exa tools are on, and says so
+/// nowhere.
+const OMP_MAY_SKIP: [&str; 7] = [
+    "playwright",
+    "puppeteer",
+    "browserbase",
+    "browser-tools",
+    "browser-use",
+    "browser",
+    "exa",
+];
+
+/// Why this server is not given to `target`, whatever the other packs have.
+fn withheld(
+    pack: &Pack,
+    server: &PackServer,
+    target: Target,
+    names: &BTreeSet<String>,
+) -> Option<String> {
+    let family = target.family;
+    if let Some(why) = closed(pack, Scope::Session(target.project)) {
+        return Some(why.into());
+    }
+    if !server.enabled {
+        return Some("这个服务器已停用".into());
+    }
+    if !trusted(pack) {
+        return Some("能力包的来源还没有确认，它的 MCP 服务器先不给".into());
+    }
+    if target.remote {
+        return Some("远端会话不投影这台 Mac 上的 MCP 服务器".into());
+    }
+    if let Err(why) = mcp::check_server(server) {
+        return Some(why);
+    }
+    if let Some(header) = mcp::header_without_value(server) {
+        return Some(no_value(header));
+    }
+    if family == ProtocolFamily::Claude && CLAUDE_KEEPS.contains(&server.name.as_str()) {
+        return Some("Claude 自己留着这个名字，换一个名字才能给它".into());
+    }
+    match family {
+        ProtocolFamily::Codex if names.contains(&server.name) => {
+            Some("你的 Codex 里已有同名的服务器，用你自己的".into())
+        }
+        ProtocolFamily::Omp => mcp::changed_by_omp(server, names),
+        _ => None,
+    }
+}
+
+/// The value of `header` is not in the vault: the pack came back from the
+/// Trash or from another Mac, or the vault cannot be read.
+pub(super) fn no_value(header: &str) -> String {
+    format!("请求头 {header} 的值不在这台 Mac 的凭据库里，要重新填")
+}
+
+fn plan_servers(packs: &[Pack], target: Target, names: &BTreeSet<String>, out: &mut Plan) {
     let mut taken: Vec<(String, String)> = Vec::new();
     for pack in packs {
         for server in &pack.mcp_servers {
-            let withheld = if !pack.enabled {
-                Some(OFF.to_string())
-            } else if !server.enabled {
-                Some("这个服务器已停用".to_string())
-            } else if !trusted(pack) {
-                Some("能力包的来源还没有确认，会运行命令的 MCP 服务器不投影".to_string())
-            } else if target.remote {
-                Some("远端会话不投影这台 Mac 上的 MCP 服务器".to_string())
-            } else if let Some(problem) = server_name_problem(&server.name) {
-                Some(problem.to_string())
-            } else if let Err(why) =
-                super::mcp::validate_server(&server.name, &server.command, &server.env)
-            {
-                Some(why)
-            } else {
+            let withheld = withheld(pack, server, target, names).or_else(|| {
                 taken
                     .iter()
                     .find(|(name, _)| *name == server.name)
                     .map(|(_, by)| format!("同名服务器已由能力包“{by}”提供"))
-            };
-            match withheld {
-                Some(why) => {
-                    out.items
-                        .push(item(pack, PackKind::McpServer, &server.name, false, why))
-                }
+            });
+            let (ready, basis) = match withheld {
+                Some(why) => (false, why),
                 None => {
                     taken.push((server.name.clone(), pack.name.clone()));
                     out.servers.push(server.clone());
-                    out.items.push(item(
-                        pack,
-                        PackKind::McpServer,
-                        &server.name,
-                        true,
-                        format!("已写进{}", target.server_place()),
-                    ));
+                    let skipped = target.family == ProtocolFamily::Omp
+                        && OMP_MAY_SKIP.contains(&server.name.as_str());
+                    let but = if skipped {
+                        "；OMP 自己的浏览器或 Exa 工具开着时，会跳过叫这个名字的服务器"
+                    } else {
+                        ""
+                    };
+                    (true, format!("已写进{}{but}", target.server_place()))
                 }
-            }
+            };
+            out.items
+                .push(item(pack, PackKind::McpServer, &server.name, ready, basis));
         }
     }
 }
@@ -248,11 +363,12 @@ pub enum SkillSource {
 }
 
 /// The skills and commands of all packs, in order, each with where it comes
-/// from or why it is not offered. A name is offered once: a built-in skill
-/// keeps its name, an earlier pack keeps one it took.
+/// from or why it is not offered in a place read by `scope`. A name is offered
+/// once: a built-in skill keeps its name, an earlier pack keeps one it took.
 pub fn skills<'a>(
     data_dir: &Path,
     packs: &'a [Pack],
+    scope: Scope,
 ) -> Vec<(&'a Pack, PackKind, String, Result<SkillSource, String>)> {
     let builtin: Vec<String> = super::builtin_skills::catalog()
         .into_iter()
@@ -292,8 +408,8 @@ pub fn skills<'a>(
                 (PackKind::Command, command.name.clone(), source)
             }));
         for (kind, name, source) in entries {
-            let source = if !pack.enabled {
-                Err(OFF.to_string())
+            let source = if let Some(why) = closed(pack, scope) {
+                Err(why.to_string())
             } else if !valid_id(&name) {
                 Err("名字只能用字母、数字、- 和 _".to_string())
             } else if builtin.contains(&name) {
@@ -351,11 +467,11 @@ pub fn materialize(
     })
 }
 
-/// The skills a session on this Mac is offered from the packs; one that
-/// cannot be placed is logged and left out.
-pub fn skill_offers(data_dir: &Path) -> Vec<super::builtin_skills::Offer> {
+/// The skills the packs offer in a place read by `scope`; one that cannot be
+/// placed is logged and left out.
+pub fn skill_offers(data_dir: &Path, scope: Scope) -> Vec<super::builtin_skills::Offer> {
     let (packs, _) = load(data_dir);
-    skills(data_dir, &packs)
+    skills(data_dir, &packs, scope)
         .into_iter()
         .filter_map(|(pack, _, name, source)| {
             let source = source.ok()?;
@@ -369,15 +485,19 @@ pub fn skill_offers(data_dir: &Path) -> Vec<super::builtin_skills::Offer> {
 }
 
 /// The packs' roles that join the role library for the harnesses' own
-/// subagents: those of enabled packs whose id the library (or an earlier
-/// pack) does not have yet.
-pub fn roles(packs: &[Pack], library: &[Role]) -> Vec<(String, Role, Result<(), String>)> {
+/// subagents in a place read by `scope`: those whose id the library (or an
+/// earlier pack) does not have yet.
+pub fn roles(
+    packs: &[Pack],
+    library: &[Role],
+    scope: Scope,
+) -> Vec<(String, Role, Result<(), String>)> {
     let mut taken: Vec<String> = library.iter().map(|r| r.id.clone()).collect();
     let mut out = Vec::new();
     for pack in packs {
         for role in &pack.roles {
-            let state = if !pack.enabled {
-                Err(OFF.to_string())
+            let state = if let Some(why) = closed(pack, scope) {
+                Err(why.to_string())
             } else if taken.contains(&role.id) {
                 Err("角色库里已有同 id 的角色".to_string())
             } else {
@@ -393,7 +513,7 @@ pub fn roles(packs: &[Pack], library: &[Role]) -> Vec<(String, Role, Result<(), 
 fn plan_roles(data_dir: &Path, packs: &[Pack], target: Target, out: &mut Plan) {
     let library =
         crate::sessions::live::delegation::roles::list(Some(&data_dir.join("delegations")));
-    for (pack_id, role, state) in roles(packs, &library) {
+    for (pack_id, role, state) in roles(packs, &library, target.scope()) {
         let pack = packs
             .iter()
             .find(|p| p.id == pack_id)
@@ -412,7 +532,7 @@ fn plan_roles(data_dir: &Path, packs: &[Pack], target: Target, out: &mut Plan) {
             (_, None) if target.family == ProtocolFamily::Codex => {
                 Some("Codex 的自定义代理不能收窄父会话的沙盒，不投影".into())
             }
-            (_, None) => Some(format!("{} 没有原生子代理定义", target.harness())),
+            (_, None) => Some(format!("{} 没有原生子代理定义", harness(target.family))),
             (Ok(()), Some(_)) => super::native_roles::not_projected(&role).map(str::to_string),
         };
         out.items.push(match (withheld, target_of) {
@@ -456,8 +576,8 @@ pub(super) fn claude_matcher(event: &str) -> Option<&'static str> {
 fn plan_hooks(packs: &[Pack], target: Target, out: &mut Plan) {
     for pack in packs {
         for hook in &pack.hooks {
-            let withheld = if !pack.enabled {
-                Some(OFF.to_string())
+            let withheld = if let Some(why) = closed(pack, target.scope()) {
+                Some(why.to_string())
             } else if !trusted(pack) {
                 Some("能力包的来源还没有确认，会运行命令的事件处理不投影".to_string())
             } else if target.remote {
@@ -494,12 +614,13 @@ fn plan_hooks(packs: &[Pack], target: Target, out: &mut Plan) {
     }
 }
 
-/// The `hooks/hooks.json` a direct Claude session's plugin holds: every
-/// trusted, enabled pack's handler for an event Claude has. `None` when
-/// there are none.
-pub fn claude_hooks(packs: &[Pack]) -> Option<serde_json::Value> {
+/// The `hooks/hooks.json` a direct Claude session's plugin holds: the handlers
+/// of every trusted pack open to `scope`, for the events Claude has. `None`
+/// when there are none.
+pub fn claude_hooks(packs: &[Pack], scope: Scope) -> Option<serde_json::Value> {
     let mut events = serde_json::Map::new();
-    for pack in packs.iter().filter(|p| p.enabled && trusted(p)) {
+    let open = |pack: &&Pack| closed(pack, scope).is_none() && trusted(pack);
+    for pack in packs.iter().filter(open) {
         for hook in &pack.hooks {
             let Some(event) = claude_event(&hook.event) else {
                 continue;
@@ -525,12 +646,7 @@ pub fn claude_hooks(packs: &[Pack]) -> Option<serde_json::Value> {
 
 /// The driver did not take the servers: each one planned is not given.
 pub fn refused(items: &mut [PackItem], family: ProtocolFamily) {
-    let harness = Target {
-        family,
-        remote: false,
-        managed: false,
-    }
-    .harness();
+    let harness = harness(family);
     for item in items
         .iter_mut()
         .filter(|i| i.ready && i.kind == PackKind::McpServer)

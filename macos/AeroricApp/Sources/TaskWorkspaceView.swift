@@ -1717,7 +1717,8 @@ struct TaskWorkspaceView: View {
         case .extensions:
             ExtensionsPage(book: services.extensionsBook, packs: services.packBook, skills: services.skillCatalogBook,
                            projects: services.taskStore.projects.map { (id: $0.id, name: $0.name) },
-                           localProjects: services.settingsProjects.map { (id: $0.id, name: $0.name) })
+                           localProjects: services.taskStore.projects.filter { !$0.path.hasPrefix("ssh://") }
+                               .map { (id: $0.id, name: $0.name, path: $0.path) })
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .remote:
             ScrollView {

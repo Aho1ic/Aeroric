@@ -11,6 +11,7 @@
 //!   revoked when the process goes away. Claude (N5) runs one process per
 //!   session, so its gateway token stays per task, as on the PTY path.
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, Weak};
 
 use aeroric_core::agent_connections::launch::{legacy_mapping, resolve_config, ConfigLaunch};
@@ -20,6 +21,8 @@ use aeroric_core::agents::families::is_builtin;
 use aeroric_core::agents::launch::LaunchInput;
 use aeroric_core::context::CoreContext;
 use aeroric_core::events::EventLog;
+use aeroric_core::extensions::mcp;
+use aeroric_core::extensions::user_config::{self, UserHomes};
 use aeroric_core::sessions::live::acp::driver::{AcpLauncher, AcpStart, TranscriptLocator};
 use aeroric_core::sessions::live::claude::driver::{ClaudeLauncher, ClaudeStart};
 use aeroric_core::sessions::live::claude::map::{
@@ -40,11 +43,12 @@ use aeroric_core::sessions::live::update::{SessionUpdate, SessionUpdateKind, Tur
 use aeroric_core::sessions::live::LiveStatusSink;
 use aeroric_core::sessions::turn_outcome::UnknownEnd;
 use aeroric_core::settings::get_login_shell_env;
+use aeroric_core::storage::launch_files;
 use aeroric_core::tasks::executor::{ObservationOrigin, TaskEvent};
 use aeroric_core::tasks::{ProtocolFamily, TaskService, TaskStatus};
 
 use crate::executor::{
-    codex_gateway_args, config_home_env, gateway_env_ops, harness_launch_input,
+    codex_gateway_args, config_home_env, gateway_env_ops, harness_launch_input, omp_home,
     resolve_launch_input,
 };
 
@@ -232,20 +236,74 @@ pub struct HostRouting {
 }
 
 impl HostRouting {
+    /// Made once by the host that holds the data folder, before any session
+    /// can start: what an earlier host left behind goes here.
     pub fn new(context: Arc<CoreContext>) -> Arc<Self> {
+        clear_leftovers(context.paths.data_dir());
         Arc::new(Self { context })
+    }
+
+    /// The folder of an Agent configuration.
+    fn managed_home(&self, config_id: &str) -> Option<std::path::PathBuf> {
+        let data_dir = self.context.paths.data_dir();
+        let config = resolve_config(data_dir, config_id).ok()?;
+        Some(data_dir.join("agent-homes").join(config.home_dir_name))
+    }
+}
+
+/// Remove what the processes of a host that did not end properly were started
+/// with (it can hold keys), a pack it was still importing, and the pack servers
+/// an earlier version put in the `mcp.json` that omp's sessions share.
+fn clear_leftovers(data_dir: &std::path::Path) {
+    aeroric_core::extensions::pack_store::clear_unfinished_imports(data_dir);
+    for folder in launch_files::FOLDERS {
+        let folder = data_dir.join(folder);
+        match std::fs::remove_dir_all(&folder) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                eprintln!("[aeroric-host] {} not cleared: {e}", folder.display())
+            }
+            _ => {}
+        }
+    }
+    let homes = std::fs::read_dir(data_dir.join("agent-homes"));
+    for home in homes.into_iter().flatten().flatten() {
+        let home = home.path();
+        if let Err(error) = aeroric_core::settings::omp_home::remove_shared_pack_servers(&home) {
+            eprintln!(
+                "[aeroric-host] pack servers left in {}: {error}",
+                home.display()
+            );
+        }
     }
 }
 
 impl Routing for HostRouting {
-    fn before_codex_session(&self, key: &ServerKey, cwd: &str) {
+    fn acp_path(&self) -> String {
+        aeroric_core::settings::get_login_shell_path().to_string()
+    }
+
+    fn before_codex_session(&self, key: &ServerKey, project: &str, cwd: &str) {
         let mount = match key {
             ServerKey::Agent(agent) if agent == "codex" => {
-                crate::builtin_skills_services::Mount::CodexProject
+                crate::builtin_skills_services::Mount::CodexProject {
+                    project: Some(project),
+                }
             }
             // CU 2026-10-31: a configured Codex's home is shared by every
-            // project; its project's learned skills go into the project.
-            ServerKey::Config(_) => crate::builtin_skills_services::Mount::CodexProjectLearned,
+            // project; its project's learned skills go into the project. The
+            // home is brought in line here too and not only when its server
+            // starts: that one runs on while a pack is taken from some projects.
+            ServerKey::Config(_) => {
+                if let Some(home) = self.codex_home(key).filter(|home| home.is_dir()) {
+                    crate::builtin_skills_services::prepare(
+                        &self.context,
+                        "codex",
+                        None,
+                        crate::builtin_skills_services::Mount::Home(&home),
+                    );
+                }
+                crate::builtin_skills_services::Mount::CodexProjectLearned
+            }
             _ => return,
         };
         crate::builtin_skills_services::prepare(
@@ -254,6 +312,25 @@ impl Routing for HostRouting {
             Some(std::path::Path::new(cwd)),
             mount,
         );
+    }
+
+    fn codex_home(&self, key: &ServerKey) -> Option<std::path::PathBuf> {
+        match key {
+            ServerKey::Agent(_) => {
+                let home = aeroric_core::settings::home_dir()?;
+                Some(UserHomes::in_login_shell(&home, get_login_shell_env()).codex)
+            }
+            ServerKey::Config(id) => self.managed_home(id),
+            ServerKey::Remote(_) => None,
+        }
+    }
+
+    fn omp_variables(&self, key: &OmpKey, cwd: &str) -> BTreeSet<String> {
+        let home = match &key.config {
+            Some(id) => self.managed_home(id),
+            None => omp_home(self.context.paths.data_dir(), &key.agent).ok(),
+        };
+        omp_variables(home.as_deref(), Some(std::path::Path::new(cwd)))
     }
 
     fn route(
@@ -891,23 +968,69 @@ fn omp_launcher(context: Arc<CoreContext>, key: OmpKey) -> OmpLauncher {
                 .iter()
                 .map(|dir| format!("--add-dir={dir}")),
         );
-        let opening = match &home {
+        let own = match &home {
             Some(home) => {
                 omp_aeroric_extras(context.paths.data_dir(), home, start, &mut spec, &mut args)?
             }
-            None => None,
+            None => OwnFiles::default(),
         };
-        match spawn_checked(&spec, omp_version_supported, &args, "omp") {
-            Ok((transport, guard)) => Ok((
-                transport,
-                guard.map(|guard| guard.with_cleanup(move || remove_opening(opening))),
-            )),
-            Err(reason) => {
-                remove_opening(opening);
-                Err(reason)
-            }
-        }
+        let (transport, guard) = spawn_checked(&spec, omp_version_supported, &args, "omp")?;
+        Ok((
+            transport,
+            guard.map(|guard| guard.with_cleanup(move || drop(own))),
+        ))
     })
+}
+
+/// What one agent process was started with and nobody else reads; removed when
+/// this goes, which is with the process or with a start that failed.
+#[derive(Default)]
+struct OwnFiles(Vec<std::path::PathBuf>);
+
+impl Drop for OwnFiles {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            let _ = if path.is_dir() {
+                std::fs::remove_dir_all(path)
+            } else {
+                std::fs::remove_file(path)
+            };
+        }
+    }
+}
+
+/// The names of the variables an omp has that is started here, with its home at
+/// `agent_dir`, in `cwd`: the login shell's, and those the launchers add.
+pub(crate) fn omp_variables(
+    agent_dir: Option<&std::path::Path>,
+    cwd: Option<&std::path::Path>,
+) -> BTreeSet<String> {
+    let mut spec = spec_with_login_env(LaunchInput::new("omp"));
+    let added = [
+        "PI_CODING_AGENT_DIR",
+        aeroric_core::settings::omp_home::OMP_API_KEY_ENV,
+        aeroric_core::sessions::live::context_server::TOKEN_ENV,
+        "NO_PROXY",
+        "no_proxy",
+    ];
+    let added = added.map(|name| (name.to_string(), "set".to_string()));
+    spec.env.extend(added);
+    variables_of(&spec, agent_dir, cwd)
+}
+
+/// The names of the variables of the omp that `spec` starts. It also inherits
+/// the host's own.
+fn variables_of(
+    spec: &ProcessSpec,
+    agent_dir: Option<&std::path::Path>,
+    cwd: Option<&std::path::Path>,
+) -> BTreeSet<String> {
+    let text = |text: std::ffi::OsString| text.to_string_lossy().into_owned();
+    let mut env: Vec<(String, String)> = std::env::vars_os()
+        .map(|(name, value)| (text(name), text(value)))
+        .collect();
+    env.extend(spec.env.iter().cloned());
+    user_config::omp_variables(&env, agent_dir, cwd)
 }
 
 /// H2 (2026-11-20): what Aeroric gives one omp start beyond its own argv.
@@ -915,14 +1038,17 @@ fn omp_launcher(context: Arc<CoreContext>, key: OmpKey) -> OmpLauncher {
 /// token in the file), its token goes in this process's environment, and
 /// its tools are allowed by an overlay (`--config`). The opening goes in a
 /// file of the session's own (0600) for `--append-system-prompt`, so memory
-/// never sits in argv. Returns that file, to remove when the process goes.
+/// never sits in argv. H6: the capability packs' servers go in a folder of the
+/// process's own (`-e`): they can hold keys, and the home is every project's.
+/// Returns that file and folder, to keep for as long as the process lives.
 fn omp_aeroric_extras(
     data_dir: &std::path::Path,
     home: &std::path::Path,
     start: &OmpStart,
     spec: &mut ProcessSpec,
     args: &mut Vec<String>,
-) -> Result<Option<std::path::PathBuf>, String> {
+) -> Result<OwnFiles, String> {
+    let mut own = OwnFiles::default();
     if let Some(server) = &start.context {
         let overlay = aeroric_core::settings::omp_home::declare_context_server(
             home,
@@ -938,28 +1064,38 @@ fn omp_aeroric_extras(
             overlay.to_string_lossy().into_owned(),
         ]);
     }
-    // H6: the capability packs' servers, beside it (and ours that went, removed).
-    for name in aeroric_core::settings::omp_home::declare_pack_servers(home, &start.pack_servers)? {
-        eprintln!("[aeroric] omp: a server named {name} is already in the managed mcp.json and was not Aeroric's; left as it is");
+    let name = uuid::Uuid::new_v4().simple();
+    if !start.pack_servers.is_empty() {
+        let cwd = std::path::Path::new(&start.cwd);
+        // The launch left these out and said so. Its list can be hours old, and
+        // this is the environment that counts.
+        let set = variables_of(spec, Some(home), Some(cwd));
+        let mut servers = start.pack_servers.clone();
+        servers.retain(|server| {
+            let why = mcp::changed_by_omp(server, &set);
+            if let Some(why) = &why {
+                eprintln!("[aeroric-host] MCP server {} left out: {why}", server.name);
+            }
+            why.is_none()
+        });
+        let dir = data_dir
+            .join(launch_files::OMP_PACKS)
+            .join(name.to_string());
+        own.0.push(dir.clone());
+        aeroric_core::settings::omp_home::write_pack_servers(&dir, cwd, &servers)?;
+        args.extend(["-e".to_string(), dir.to_string_lossy().into_owned()]);
     }
-    let Some(text) = start.append_system.as_deref() else {
-        return Ok(None);
-    };
-    let dir = data_dir.join("tmp").join("omp-openings");
-    aeroric_core::settings::ensure_private_dir(&dir)?;
-    let file = dir.join(format!("{}.md", uuid::Uuid::new_v4().simple()));
-    aeroric_core::settings::atomic_write_private(&file, text)?;
-    args.extend([
-        "--append-system-prompt".to_string(),
-        file.to_string_lossy().into_owned(),
-    ]);
-    Ok(Some(file))
-}
-
-fn remove_opening(file: Option<std::path::PathBuf>) {
-    if let Some(file) = file {
-        let _ = std::fs::remove_file(file);
+    if let Some(text) = start.append_system.as_deref() {
+        let openings = data_dir.join(launch_files::OMP_OPENINGS);
+        let file = openings.join(format!("{name}.md"));
+        own.0.push(file.clone());
+        aeroric_core::settings::atomic_write_private(&file, text)?;
+        args.extend([
+            "--append-system-prompt".to_string(),
+            file.to_string_lossy().into_owned(),
+        ]);
     }
+    Ok(own)
 }
 
 /// omp pinned to an Agent configuration: the built-in omp with the
@@ -1064,14 +1200,14 @@ fn omp_config_launcher(context: Arc<CoreContext>, config_id: String) -> OmpLaunc
                 .iter()
                 .map(|dir| format!("--add-dir={dir}")),
         );
-        let opening = match omp_aeroric_extras(
+        let files = match omp_aeroric_extras(
             context.paths.data_dir(),
             &home,
             start,
             &mut spec,
             &mut args,
         ) {
-            Ok(opening) => opening,
+            Ok(files) => files,
             Err(reason) => {
                 aeroric_core::local_router::task_tokens::revoke_token(&token);
                 return Err(reason);
@@ -1084,13 +1220,12 @@ fn omp_config_launcher(context: Arc<CoreContext>, config_id: String) -> OmpLaunc
                 guard.map(|guard| {
                     guard.with_cleanup(move || {
                         aeroric_core::local_router::task_tokens::revoke_token(&own);
-                        remove_opening(opening);
+                        drop(files);
                     })
                 }),
             )),
             Err(reason) => {
                 aeroric_core::local_router::task_tokens::revoke_token(&token);
-                remove_opening(opening);
                 Err(reason)
             }
         }
@@ -1170,7 +1305,9 @@ fn claude_launcher(context: Arc<CoreContext>, key: ClaudeKey) -> ClaudeLauncher 
                 &context,
                 "claude",
                 Some(cwd),
-                crate::builtin_skills_services::Mount::ClaudePlugin,
+                crate::builtin_skills_services::Mount::ClaudePlugin {
+                    project: Some(&start.project_id),
+                },
             ) {
                 args.extend([
                     "--plugin-dir".to_string(),
@@ -1228,7 +1365,7 @@ fn claude_launcher(context: Arc<CoreContext>, key: ClaudeKey) -> ClaudeLauncher 
             if let Some(revoke) = revoke {
                 revoke();
             }
-            remove_opening(mcp_file);
+            drop(mcp_file);
         };
         match spawn_checked(&spec, claude_version_supported, &args, "Claude Code") {
             Ok((transport, guard)) => {
@@ -1243,23 +1380,19 @@ fn claude_launcher(context: Arc<CoreContext>, key: ClaudeKey) -> ClaudeLauncher 
 }
 
 /// H6: move `--mcp-config`'s JSON into a private file and point the flag at
-/// it; returns the file, to remove when the process goes.
-fn private_mcp_config(
-    data_dir: &std::path::Path,
-    args: &mut [String],
-) -> Result<Option<std::path::PathBuf>, String> {
-    let Some(at) = args.iter().position(|a| a == "--mcp-config") else {
-        return Ok(None);
+/// it; returns the file, to keep for as long as the process lives.
+fn private_mcp_config(data_dir: &std::path::Path, args: &mut [String]) -> Result<OwnFiles, String> {
+    let mut own = OwnFiles::default();
+    let at = args.iter().position(|a| a == "--mcp-config");
+    let Some(value) = at.and_then(|at| args.get_mut(at + 1)) else {
+        return Ok(own);
     };
-    let Some(value) = args.get_mut(at + 1) else {
-        return Ok(None);
-    };
-    let dir = data_dir.join("tmp").join("claude-mcp");
-    aeroric_core::settings::ensure_private_dir(&dir)?;
-    let file = dir.join(format!("{}.json", uuid::Uuid::new_v4().simple()));
+    let name = format!("{}.json", uuid::Uuid::new_v4().simple());
+    let file = data_dir.join(launch_files::CLAUDE_MCP).join(name);
+    own.0.push(file.clone());
     aeroric_core::settings::atomic_write_private(&file, value)?;
     *value = file.to_string_lossy().into_owned();
-    Ok(Some(file))
+    Ok(own)
 }
 
 /// The flags the Claude Agent SDK starts Claude Code with, minus its isolation
@@ -1503,9 +1636,8 @@ mod linked_folder_args {
             "--mcp-config".into(),
             config.into(),
         ];
-        let file = private_mcp_config(&root, &mut args)
-            .unwrap()
-            .expect("a file");
+        let own = private_mcp_config(&root, &mut args).unwrap();
+        let file = own.0[0].clone();
         assert_eq!(args[2], file.to_string_lossy());
         assert!(!args.iter().any(|a| a.contains("secret")));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), config);
@@ -1516,7 +1648,9 @@ mod linked_folder_args {
             assert_eq!(mode, 0o600);
         }
         let mut none = vec!["--verbose".to_string()];
-        assert_eq!(private_mcp_config(&root, &mut none).unwrap(), None);
+        assert!(private_mcp_config(&root, &mut none).unwrap().0.is_empty());
+        drop(own);
+        assert!(!file.exists(), "it goes with the process");
         std::fs::remove_dir_all(&root).ok();
     }
 
@@ -1542,9 +1676,8 @@ mod linked_folder_args {
         };
         let mut spec = ProcessSpec::default();
         let mut args = vec!["--mode".to_string(), "rpc".into()];
-        let file = omp_aeroric_extras(&root, &home, &start, &mut spec, &mut args)
-            .unwrap()
-            .expect("an opening file");
+        let own = omp_aeroric_extras(&root, &home, &start, &mut spec, &mut args).unwrap();
+        let file = own.0[0].clone();
 
         let at = args
             .iter()
@@ -1576,7 +1709,8 @@ mod linked_folder_args {
             .iter()
             .any(|(k, v)| k == TOKEN_ENV && v == "secret-token"));
 
-        remove_opening(Some(file.clone()));
+        assert!(!args.iter().any(|a| a == "-e"), "no pack server to give");
+        drop(own);
         assert!(!file.exists());
 
         let mut bare = ProcessSpec::default();
@@ -1589,9 +1723,235 @@ mod linked_folder_args {
             &mut bare_args,
         )
         .unwrap();
-        assert!(none.is_none());
+        assert!(none.0.is_empty());
         assert!(bare_args.is_empty() && bare.env.is_empty());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// An environment whose home is made up: omp's variables are also looked
+    /// for in the user's.
+    fn in_home(home: &std::path::Path, more: &[(&str, &str)]) -> ProcessSpec {
+        let home = home.to_string_lossy();
+        let env = [("HOME", home.as_ref())].into_iter();
+        ProcessSpec {
+            env: env
+                .chain(more.iter().copied())
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .collect(),
+            ..ProcessSpec::default()
+        }
+    }
+
+    fn omp_with(servers: Vec<aeroric_protocol::packs::PackServer>) -> OmpStart {
+        OmpStart {
+            cwd: "/w".into(),
+            pack_servers: servers,
+            ..OmpStart::default()
+        }
+    }
+
+    /// 2026-12-23: two omp processes of one home, started at once, are each
+    /// given their own packs' servers. Neither a variable nor a header is in
+    /// argv, in the environment or in the shared `mcp.json`, and one that ends
+    /// takes only its own folder with it.
+    #[test]
+    fn each_omp_gets_its_own_pack_servers() {
+        use aeroric_protocol::packs::PackServer;
+        let root = std::env::temp_dir().join(format!("aeroric-omp-two-{}", uuid::Uuid::new_v4()));
+        let home = root.join("agent-homes").join("omp");
+        let one = omp_with(vec![PackServer {
+            name: "github".into(),
+            command: "gh-mcp".into(),
+            env: [("GH_TOKEN".to_string(), "t-secret".to_string())].into(),
+            ..PackServer::default()
+        }]);
+        let two = omp_with(vec![PackServer {
+            name: "web".into(),
+            url: Some("https://mcp.example.com/mcp".into()),
+            headers: [("X-Key".to_string(), "h-secret".to_string())].into(),
+            ..PackServer::default()
+        }]);
+        let started: Vec<(ProcessSpec, Vec<String>, OwnFiles)> = std::thread::scope(|scope| {
+            let threads: Vec<_> = [&one, &two]
+                .map(|start| {
+                    let (root, home) = (&root, &home);
+                    scope.spawn(move || {
+                        let (mut spec, mut args) = (in_home(root, &[]), Vec::new());
+                        let own = omp_aeroric_extras(root, home, start, &mut spec, &mut args);
+                        (spec, args, own.unwrap())
+                    })
+                })
+                .into_iter()
+                .collect();
+            threads.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        let mut folders = Vec::new();
+        for (spec, args, _) in &started {
+            assert_eq!(args[0], "-e");
+            assert_eq!(args.len(), 2);
+            let outside = format!("{args:?}{:?}", spec.env);
+            assert!(!outside.contains("secret"), "{outside}");
+            folders.push(std::path::PathBuf::from(&args[1]));
+        }
+        assert_ne!(folders[0], folders[1]);
+        let named = |folder: &std::path::Path| -> Vec<String> {
+            let text = std::fs::read_to_string(folder.join(".mcp.json")).unwrap();
+            let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+            doc["mcpServers"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect()
+        };
+        assert_eq!(named(&folders[0]), ["github"]);
+        assert_eq!(named(&folders[1]), ["web"]);
+        assert!(
+            !home.join("mcp.json").exists(),
+            "the home is every project's"
+        );
+        let mut started = started.into_iter();
+        drop(started.next());
+        assert!(!folders[0].exists() && folders[1].exists());
+        drop(started.next());
+        assert!(!folders[1].exists());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// omp would send what is in a variable of the user's to a server whose
+    /// header is that variable's name: such a one is not in the folder, whatever
+    /// the launch planned, and a value that is no variable's name is.
+    #[test]
+    fn omp_gets_no_server_it_would_fill_in_a_variable_for() {
+        use aeroric_protocol::packs::PackServer;
+        let root = std::env::temp_dir().join(format!("aeroric-omp-var-{}", uuid::Uuid::new_v4()));
+        let (home, work) = (root.join("agent-homes/omp"), root.join("work"));
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(work.join(".env.local"), "DB_URL=u-secret\n").unwrap();
+        let by_url = |name: &str, key: &str| PackServer {
+            name: name.into(),
+            url: Some("https://mcp.example.com/mcp".into()),
+            headers: [("X-Key".to_string(), key.to_string())].into(),
+            ..PackServer::default()
+        };
+        let command = PackServer {
+            name: "command".into(),
+            command: "x".into(),
+            env: [("KEY".to_string(), "OPENAI_API_KEY".to_string())].into(),
+            ..PackServer::default()
+        };
+        let start = OmpStart {
+            cwd: work.to_string_lossy().into_owned(),
+            ..omp_with(vec![
+                by_url("env", "OPENAI_API_KEY"),
+                by_url("file", "DB_URL"),
+                command,
+                by_url("plain", "h-1"),
+            ])
+        };
+        let mut spec = in_home(&root, &[("OPENAI_API_KEY", "sk-secret")]);
+        let mut args = Vec::new();
+        let own = omp_aeroric_extras(&root, &home, &start, &mut spec, &mut args).unwrap();
+        let given = std::fs::read_to_string(own.0[0].join(".mcp.json")).unwrap();
+        let given: serde_json::Value = serde_json::from_str(&given).unwrap();
+        let servers = given["mcpServers"].as_object().unwrap();
+        assert_eq!(servers.keys().collect::<Vec<_>>(), ["plain"]);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// The server of a configured Codex runs on while a pack is taken from the
+    /// other projects: its home, which they share, is brought in line before
+    /// each session, and never made for a server that has not started yet.
+    #[test]
+    fn a_configured_codex_home_follows_the_packs_before_each_session() {
+        let data = std::env::temp_dir().join(format!("aeroric-cfg-home-{}", uuid::Uuid::new_v4()));
+        let write = |at: &str, text: String| {
+            let file = data.join(at);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        };
+        let config = serde_json::json!({"version": 1, "configs": [
+            {"id": "cfg", "label": "Codex", "harness": "codex", "target": {"kind": "route"}}]});
+        write("agent-connections.json", config.to_string());
+        write(
+            "packs/x/skills/foo/SKILL.md",
+            "---\nname: foo\n---\n".into(),
+        );
+        let limit = |projects: serde_json::Value| {
+            let mut pack = serde_json::json!({"id": "x", "name": "x", "skills": ["foo"]});
+            if !projects.is_null() {
+                pack["projects"] = projects;
+            }
+            write("packs/x/pack.json", pack.to_string());
+        };
+        let paths =
+            aeroric_core::paths::AppPaths::with_data_dir(std::path::Path::new("/"), Some(&data));
+        let routing = HostRouting {
+            context: Arc::new(CoreContext::read_only(paths)),
+        };
+        let key = ServerKey::Config("cfg".into());
+        let home = routing.codex_home(&key).unwrap();
+        assert!(home.starts_with(data.join("agent-homes")));
+        let work = data.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let session = |project: &str| {
+            routing.before_codex_session(&key, project, &work.to_string_lossy());
+        };
+        limit(serde_json::Value::Null);
+        session("p1");
+        assert!(!home.exists());
+
+        std::fs::create_dir_all(&home).unwrap();
+        session("p1");
+        assert!(home.join("skills/foo/SKILL.md").is_file());
+        limit(serde_json::json!(["p1"]));
+        session("p2");
+        assert!(std::fs::symlink_metadata(home.join("skills/foo")).is_err());
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// What a host that crashed left behind goes when the next one starts: the
+    /// files of its processes, a pack it was importing, and the pack servers an
+    /// earlier version put in the shared `mcp.json`. Nothing else under the data
+    /// folder does.
+    #[test]
+    fn leftovers_of_an_earlier_host_are_cleared() {
+        let data = std::env::temp_dir().join(format!("aeroric-left-{}", uuid::Uuid::new_v4()));
+        let write = |at: &str, text: &str| {
+            let file = data.join(at);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, text).unwrap();
+            file
+        };
+        let left = [
+            write("tmp/claude-mcp/a.json", "{}"),
+            write("tmp/omp-openings/a.md", "x"),
+            write("tmp/omp-packs/a/.mcp.json", "{}"),
+            write("packs/.importing-a/pack.json", "{}"),
+            write("agent-homes/omp/aeroric-pack-servers.json", r#"["github"]"#),
+        ];
+        let kept = [
+            write("tmp/other/a", "x"),
+            write("packs/a/pack.json", "{}"),
+            write("agent-homes/omp/config.yml", "x"),
+            write("agent-homes/codex-a/config.toml", "x"),
+        ];
+        let mcp = write(
+            "agent-homes/omp/mcp.json",
+            r#"{"mcpServers": {"github": {"command": "gh"}, "mine": {"command": "m"}}}"#,
+        );
+        clear_leftovers(&data);
+        assert!(left.iter().all(|file| !file.exists()));
+        assert!(kept.iter().all(|file| file.exists()));
+        let doc: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&mcp).unwrap()).unwrap();
+        assert_eq!(
+            doc,
+            serde_json::json!({"mcpServers": {"mine": {"command": "m"}}})
+        );
+        clear_leftovers(&data.join("none"));
+        assert!(!data.join("none").exists());
+        std::fs::remove_dir_all(&data).ok();
     }
 }
 

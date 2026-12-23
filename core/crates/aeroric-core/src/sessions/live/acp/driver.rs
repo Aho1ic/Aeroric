@@ -9,20 +9,23 @@
 //! during a turn is held and goes out as the next turn. A session that cannot
 //! be resumed is a failure, never a fresh session in its place.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use serde_json::{json, Value};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
-use super::dialect::Dialect;
+use super::dialect::{Dialect, Pin};
 use super::map::{AcpMapper, Tool};
+use crate::extensions::mcp_probe::find_command;
 use crate::sessions::live::codex::rpc::{
     ChildGuard, Inbound, ProcessWatch, RpcClient, RpcError, Transport,
 };
 use crate::sessions::live::context_server::{ContextServer, SERVER_NAME};
+use crate::sessions::live::mcp_startup::GivenUrls;
 use crate::sessions::live::omp::map::tool_title;
 use crate::sessions::live::update::{
     PermissionSendState, PlanEntry, SessionUpdateKind, ToolKind, TurnEndReason,
@@ -34,6 +37,7 @@ use crate::sessions::live::{
 };
 use crate::tasks::TaskStatus;
 use aeroric_protocol::delivery::{DeliveredTurn, ReceiptOutcome};
+use aeroric_protocol::packs::PackServer;
 
 /// What one agent process is started with (the host builds argv and environment).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -49,12 +53,19 @@ pub struct AcpStart {
 pub type AcpLauncher =
     Arc<dyn Fn(&AcpStart) -> Result<(Transport, Option<ChildGuard>), String> + Send + Sync>;
 
+/// The PATH a pack's command is looked up in: the one the agent is started
+/// with. Asked for only when there is a command to find.
+pub type SearchPath = Arc<dyn Fn() -> String + Send + Sync>;
+
 /// Where the agent keeps a session's transcript, once it exists (the host
 /// knows the agent's home). The page reads history from it.
 pub type TranscriptLocator = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 const PROTOCOL_VERSION: u64 = 1;
 const HANDSHAKE: Duration = Duration::from_secs(30);
+/// How long a process that was ended may take to go: its group is killed two
+/// seconds after it is asked to stop.
+const GONE: Duration = Duration::from_secs(3);
 
 /// 2026-11-17: how long each step of an ACP handshake took, for the host
 /// log. A DSH handshake timed out twice in a discussion's next round while
@@ -139,13 +150,14 @@ enum Step<T> {
     Stopped,
 }
 
-/// B1-4: one handshake step, at most [`HANDSHAKE`], cut short by `stop`.
+/// B1-4: one handshake step, at most `limit`, cut short by `stop`.
 async fn step<T>(
     stop: &tokio::sync::Notify,
+    limit: Duration,
     future: impl std::future::Future<Output = T>,
 ) -> Step<T> {
     tokio::select! {
-        done = tokio::time::timeout(HANDSHAKE, future) => match done {
+        done = tokio::time::timeout(limit, future) => match done {
             Ok(value) => Step::Done(value),
             Err(_) => Step::TimedOut,
         },
@@ -200,6 +212,7 @@ pub struct AcpSessionSpec {
     pub session: Option<String>,
     pub dialect: &'static Dialect,
     pub transcript: Option<TranscriptLocator>,
+    pub path: SearchPath,
 }
 
 #[derive(Debug)]
@@ -248,7 +261,7 @@ struct State {
     context_limit: Option<u64>,
     context: Option<ContextServer>,
     /// H6: the capability packs' MCP servers, given beside it.
-    pack_servers: Vec<aeroric_protocol::packs::PackServer>,
+    pack_servers: Vec<PackServer>,
     idle_since: u64,
     closed: bool,
 }
@@ -266,6 +279,18 @@ pub struct AcpSession {
 
 impl AcpSession {
     pub fn start(
+        spec: AcpSessionSpec,
+        launcher: AcpLauncher,
+        sink: Arc<dyn LiveStatusSink>,
+        log: SharedLog,
+        runtime: &tokio::runtime::Handle,
+    ) -> Arc<Self> {
+        Self::start_within(HANDSHAKE, spec, launcher, sink, log, runtime)
+    }
+
+    /// `limit`: how long each step of a handshake may wait for an answer.
+    fn start_within(
+        limit: Duration,
         spec: AcpSessionSpec,
         launcher: AcpLauncher,
         sink: Arc<dyn LiveStatusSink>,
@@ -297,6 +322,8 @@ impl AcpSession {
         let stop = Arc::new(tokio::sync::Notify::new());
         let actor = Actor {
             stop: Arc::clone(&stop),
+            limit,
+            path: spec.path,
             task_id: spec.task_id.clone(),
             dialect: spec.dialect,
             launcher,
@@ -487,20 +514,41 @@ impl SessionDriver for AcpSession {
         true
     }
 
-    fn set_pack_servers(&self, servers: Vec<aeroric_protocol::packs::PackServer>) -> bool {
+    fn set_pack_servers(&self, servers: Vec<PackServer>) -> bool {
         self.state.lock().pack_servers = servers;
         true
     }
 }
 
-/// H6: a capability pack's server, in the same stdio form.
-fn pack_entry(server: &aeroric_protocol::packs::PackServer) -> Value {
-    json!({
-        "name": server.name,
-        "command": server.command,
-        "args": server.args,
-        "env": server.env.iter().map(|(name, value)| json!({"name": name, "value": value})).collect::<Vec<_>>(),
-    })
+/// H6: a capability pack's server as the session is given it, or why it is left
+/// out: DSH opens no session with one whose command is not a full path. `http`:
+/// the agent says it takes servers by URL.
+fn pack_entry(server: &PackServer, http: bool, path: &str, cwd: &str) -> Result<Value, String> {
+    let pairs = |of: &BTreeMap<String, String>| -> Vec<Value> {
+        of.iter()
+            .map(|(name, value)| json!({"name": name, "value": value}))
+            .collect()
+    };
+    match &server.url {
+        // `headers` is there even when empty: without it the agent drops the
+        // server and says nothing.
+        Some(url) if http => Ok(json!({
+            "type": "http",
+            "name": server.name,
+            "url": url,
+            "headers": pairs(&server.headers),
+        })),
+        Some(_) => Err("它没有声明支持网址类的服务器".into()),
+        None => {
+            let command = find_command(&server.command, path, Path::new(cwd))?;
+            Ok(json!({
+                "name": server.name,
+                "command": command.to_string_lossy(),
+                "args": server.args,
+                "env": pairs(&server.env),
+            }))
+        }
+    }
 }
 
 /// An ACP stdio MCP server entry.
@@ -651,6 +699,35 @@ fn approval_summary(tool: Option<&Tool>) -> String {
     }
 }
 
+/// A process whose session is open.
+struct Opened {
+    process: Process,
+    session_id: String,
+    /// `configOptions` of the session.
+    options: Value,
+    /// The packs' servers the agent refused, and what it said.
+    without: Option<(Vec<String>, String)>,
+}
+
+/// Why a process has no session.
+enum Unopened {
+    /// `session/new` or `session/resume` was not answered in time.
+    NoAnswer {
+        error: String,
+        /// The packs' servers it was asked with.
+        given: Vec<String>,
+        /// Ends once the process has gone.
+        gone: oneshot::Receiver<()>,
+    },
+    Failed(String),
+}
+
+impl From<String> for Unopened {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
+}
+
 struct Process {
     client: Arc<RpcClient>,
     /// Where `session/prompt` answers go, in order with the agent's messages.
@@ -673,6 +750,9 @@ enum Inbox {
 struct Actor {
     /// B1-4: see [`AcpSession::stop`].
     stop: Arc<tokio::sync::Notify>,
+    /// How long each step of a handshake may wait for an answer.
+    limit: Duration,
+    path: SearchPath,
     task_id: String,
     dialect: &'static Dialect,
     launcher: AcpLauncher,
@@ -807,7 +887,7 @@ impl Actor {
         if self.crashes.len() >= CRASH_LIMIT {
             return Err(format!("{label} 进程在 1 分钟内连续退出 {CRASH_LIMIT} 次，已停止自动重启；请检查安装与登录后再试"));
         }
-        let (permission, start, resume, context, packs) = {
+        let (permission, start, resume, context, mut packs) = {
             let state = self.state.lock();
             (
                 state.permission.clone(),
@@ -829,10 +909,86 @@ impl Actor {
             env: pin.env.clone(),
             ..start
         };
+        let said = GivenUrls::of(&packs);
+        let mut unanswered = None;
+        let opened = loop {
+            let own = context.as_ref();
+            match self
+                .open(&start, &pin, resume.as_deref(), own, &packs)
+                .await
+            {
+                Ok(opened) => break opened,
+                Err(Unopened::NoAnswer { given, gone, .. }) if !given.is_empty() => {
+                    // Waiting on one of the packs' servers takes DSH longer than
+                    // this. It is still at it and takes no second
+                    // `session/resume` of the session, so the process goes, and
+                    // the next starts when it no longer holds the session's file.
+                    if let Step::Stopped = step(&self.stop, GONE, gone).await {
+                        return Err(format!("{label} 握手被停止"));
+                    }
+                    unanswered = Some((given, format!("{} 秒没有回答", self.limit.as_secs())));
+                    packs.clear();
+                }
+                Err(Unopened::NoAnswer { error, .. } | Unopened::Failed(error)) => {
+                    return Err(error)
+                }
+            }
+        };
+        let session_id = opened.session_id;
+        let client = Arc::clone(&opened.process.client);
+        self.options = opened.options;
+        self.process = Some(opened.process);
+        let (report, project_id, agent) = {
+            let mut state = self.state.lock();
+            state.alive = true;
+            let report = state.session_id.as_deref() != Some(session_id.as_str());
+            state.session_id = Some(session_id.clone());
+            (report, state.project_id.clone(), state.agent.clone())
+        };
+        if report {
+            self.sink.session(
+                &project_id,
+                &self.task_id,
+                self.dialect.family,
+                &agent,
+                &session_id,
+                None,
+            );
+        }
+        if let Some((names, error)) = opened.without.or(unanswered) {
+            self.push(SessionUpdateKind::Notice {
+                level: "error".into(),
+                message: format!(
+                    "{label} 带着能力包的 MCP 服务器 {} 时{}失败（{}），这次没带它们，会话照常打开；请到“扩展 → MCP 服务器”测试这些服务器",
+                    names.join("、"),
+                    if resume.is_some() { "恢复会话" } else { "新建会话" },
+                    said.masked(&error),
+                ),
+            });
+        }
+        let (model, effort) = {
+            let state = self.state.lock();
+            (state.model.clone(), state.effort.clone())
+        };
+        self.apply(&client, model, effort).await;
+        Ok(client)
+    }
+
+    /// Start one process and open the session in it (`resume`: that one), with
+    /// Aeroric's `own` server and those of the `packs` this agent can be given.
+    async fn open(
+        &mut self,
+        start: &AcpStart,
+        pin: &Pin,
+        resume: Option<&str>,
+        own: Option<&ContextServer>,
+        packs: &[PackServer],
+    ) -> Result<Opened, Unopened> {
+        let label = self.label();
         let task = self.task_id.clone();
         let mut handshake = Handshake::default();
         let since = Instant::now();
-        let (transport, guard) = (self.launcher)(&start)
+        let (transport, guard) = (self.launcher)(start)
             .map_err(|error| stopped(&handshake, label, &task, None, "启动", since, error))?;
         handshake.record("启动", since.elapsed());
         let watch = guard.as_ref().map(ChildGuard::watch);
@@ -841,7 +997,9 @@ impl Actor {
         let epoch = self.epoch;
         let inbox = self.inbox.clone();
         let (prompted, mut answers) = mpsc::unbounded_channel();
+        let (running, gone) = oneshot::channel::<()>();
         tokio::spawn(async move {
+            let _running = running;
             // CU 2026-11-13: a turn's end overtook its last message chunk.
             // `biased`: a prompt's answer goes on only once every message the
             // agent wrote before it (queued first by the RPC reader) has.
@@ -877,32 +1035,29 @@ impl Actor {
         let at = |step: &'static str, since: Instant, error: String| {
             stopped(&handshake, label, &task, watch.as_ref(), step, since, error)
         };
-        let stop = Arc::clone(&self.stop);
+        let (stop, limit) = (Arc::clone(&self.stop), self.limit);
         let waited = |step_name: &str| {
             format!(
                 "{label} 握手超时：{step_name} {} 秒没有回答",
-                HANDSHAKE.as_secs()
+                limit.as_secs()
             )
         };
         let cut = format!("{label} 握手被停止");
-        let init = match step(&stop, init).await {
-            Step::Stopped => return Err(at("initialize", since, cut.clone())),
+        let init = match step(&stop, limit, init).await {
+            Step::Stopped => return Err(at("initialize", since, cut).into()),
             Step::Done(Ok(init)) => init,
             Step::Done(Err(error)) => {
                 self.crashes.push_back(now_ms());
-                return Err(at(
-                    "initialize",
-                    since,
-                    format!("{label} 握手失败：{error}"),
-                ));
+                return Err(at("initialize", since, format!("{label} 握手失败：{error}")).into());
             }
             Step::TimedOut => {
                 self.crashes.push_back(now_ms());
                 return Err(at(
                     "initialize",
                     since,
-                    format!("{label} 握手超时（{} 秒没有回答）", HANDSHAKE.as_secs()),
-                ));
+                    format!("{label} 握手超时（{} 秒没有回答）", limit.as_secs()),
+                )
+                .into());
             }
         };
         let version = init.get("protocolVersion").and_then(Value::as_u64);
@@ -914,120 +1069,85 @@ impl Actor {
                     "{label} 说的 ACP 协议版本是 {}，Aeroric 只支持 {PROTOCOL_VERSION}",
                     version.map_or("未知".to_string(), |v| v.to_string())
                 ),
-            ));
+            )
+            .into());
         }
         handshake.record("initialize", since.elapsed());
         let capabilities = init
             .get("agentCapabilities")
             .cloned()
             .unwrap_or(Value::Null);
-        let cwd = start.cwd.clone();
-        let own: Vec<Value> = context.iter().map(mcp_entry).collect();
-        let mut servers = own.clone();
-        servers.extend(packs.iter().map(pack_entry));
+        let servers: Vec<Value> = own.map(mcp_entry).into_iter().collect();
+        let (mut given, mut entries) = self.pack_entries(packs, &capabilities, &start.cwd);
         // 2026-11-22 (目检): an agent may refuse the whole session over one
         // pack server it cannot start (DSH: "Internal error (-32603)"). Then
         // it is asked once more without the packs' servers, and told.
-        let mut without_packs: Option<String> = None;
+        let mut without = None;
         let since = Instant::now();
         let at = |step: &'static str, since: Instant, error: String| {
             stopped(&handshake, label, &task, watch.as_ref(), step, since, error)
         };
-        let opened = match &resume {
-            Some(id) => {
-                let resumable = capabilities
-                    .get("sessionCapabilities")
-                    .and_then(|c| c.get("resume"))
-                    .is_some();
-                if !resumable {
-                    return Err(at(
-                        "session/resume",
-                        since,
-                        format!(
-                            "{label} 不支持恢复会话（没有声明 session/resume），没有另开新会话"
-                        ),
-                    ));
+        let (method, verb, mut params) = match resume {
+            Some(id) => (
+                "session/resume",
+                "恢复会话",
+                json!({"sessionId": id, "cwd": start.cwd}),
+            ),
+            None => ("session/new", "新建会话", json!({"cwd": start.cwd})),
+        };
+        let resumable = capabilities
+            .get("sessionCapabilities")
+            .and_then(|c| c.get("resume"))
+            .is_some();
+        if resume.is_some() && !resumable {
+            return Err(at(
+                method,
+                since,
+                format!("{label} 不支持恢复会话（没有声明 session/resume），没有另开新会话"),
+            )
+            .into());
+        }
+        let opened = loop {
+            let offered: Vec<&Value> = servers.iter().chain(&entries).collect();
+            params["mcpServers"] = json!(offered);
+            let asked = client.request(method, params.clone());
+            match step(&stop, limit, asked).await {
+                Step::Done(Ok(result)) => break result,
+                Step::Done(Err(error)) if !entries.is_empty() => {
+                    without = Some((std::mem::take(&mut given), error.to_string()));
+                    entries.clear();
                 }
-                let mut offered = servers.clone();
-                let result = loop {
-                    let asked = client.request(
-                        "session/resume",
-                        json!({"sessionId": id, "cwd": cwd, "mcpServers": offered}),
-                    );
-                    match step(&stop, asked).await {
-                        Step::Done(Ok(result)) => break result,
-                        Step::Done(Err(error)) if without_packs.is_none() && !packs.is_empty() => {
-                            without_packs = Some(error.to_string());
-                            offered = own.clone();
-                        }
-                        Step::Done(Err(error)) => {
-                            return Err(at(
-                                "session/resume",
-                                since,
-                                format!("{label} 恢复会话失败：{error}"),
-                            ))
-                        }
-                        Step::TimedOut => {
-                            return Err(at("session/resume", since, waited("session/resume")))
-                        }
-                        Step::Stopped => return Err(at("session/resume", since, cut.clone())),
-                    }
-                };
-                if let Some(other) = s(&result, "sessionId").filter(|other| other != id) {
-                    return Err(at(
-                        "session/resume",
-                        since,
-                        format!("{label} 恢复出的会话 {other} 不是原来的 {id}，没有接着用"),
-                    ));
+                Step::Done(Err(error)) => {
+                    let error = format!("{label} {verb}失败：{error}");
+                    return Err(at(method, since, error).into());
                 }
-                result
-            }
-            None => {
-                let mut offered = servers.clone();
-                let result = loop {
-                    let asked =
-                        client.request("session/new", json!({"cwd": cwd, "mcpServers": offered}));
-                    match step(&stop, asked).await {
-                        Step::Done(Ok(result)) => break result,
-                        Step::Done(Err(error)) if without_packs.is_none() && !packs.is_empty() => {
-                            without_packs = Some(error.to_string());
-                            offered = own.clone();
-                        }
-                        Step::Done(Err(error)) => {
-                            return Err(at(
-                                "session/new",
-                                since,
-                                format!("{label} 新建会话失败：{error}"),
-                            ))
-                        }
-                        Step::TimedOut => {
-                            return Err(at("session/new", since, waited("session/new")))
-                        }
-                        Step::Stopped => return Err(at("session/new", since, cut.clone())),
-                    }
-                };
-                if s(&result, "sessionId").is_none_or(|id| id.trim().is_empty()) {
-                    return Err(at(
-                        "session/new",
-                        since,
-                        format!("{label} 新建会话没有给出会话 id"),
-                    ));
+                Step::TimedOut => {
+                    return Err(Unopened::NoAnswer {
+                        error: at(method, since, waited(method)),
+                        given,
+                        gone,
+                    })
                 }
-                result
+                Step::Stopped => return Err(at(method, since, cut).into()),
             }
         };
-        handshake.record(
-            if resume.is_some() {
-                "session/resume"
-            } else {
-                "session/new"
-            },
-            since.elapsed(),
-        );
-        let session_id = resume
-            .clone()
-            .or_else(|| s(&opened, "sessionId").map(str::to_string))
-            .unwrap_or_default();
+        let named = s(&opened, "sessionId").filter(|id| !id.trim().is_empty());
+        let session_id = match (resume, named) {
+            (Some(id), Some(other)) if other != id => {
+                return Err(at(
+                    method,
+                    since,
+                    format!("{label} 恢复出的会话 {other} 不是原来的 {id}，没有接着用"),
+                )
+                .into())
+            }
+            (Some(id), _) | (None, Some(id)) => id.to_string(),
+            (None, None) => {
+                let error = format!("{label} 新建会话没有给出会话 id");
+                return Err(at(method, since, error).into());
+            }
+        };
+        handshake.record(method, since.elapsed());
         if let Some(mode) = &pin.mode {
             let offered = opened
                 .get("modes")
@@ -1035,21 +1155,6 @@ impl Actor {
                 .and_then(Value::as_array)
                 .is_some_and(|modes| modes.iter().any(|m| s(m, "id") == Some(mode)));
             let since = Instant::now();
-            if !offered {
-                return Err(stopped(
-                    &handshake,
-                    label,
-                    &task,
-                    watch.as_ref(),
-                    "session/set_mode",
-                    since,
-                    format!("{label} 没有提供模式 {mode}，无法守住所选权限，已拒绝连接"),
-                ));
-            }
-            let asked = client.request(
-                "session/set_mode",
-                json!({"sessionId": session_id, "modeId": mode}),
-            );
             let failed = |error: String| {
                 stopped(
                     &handshake,
@@ -1061,14 +1166,24 @@ impl Actor {
                     error,
                 )
             };
-            match step(&stop, asked).await {
+            if !offered {
+                return Err(failed(format!(
+                    "{label} 没有提供模式 {mode}，无法守住所选权限，已拒绝连接"
+                ))
+                .into());
+            }
+            let asked = client.request(
+                "session/set_mode",
+                json!({"sessionId": session_id, "modeId": mode}),
+            );
+            match step(&stop, limit, asked).await {
                 Step::Done(result) => {
                     result.map_err(|error| {
                         failed(format!("{label} 拒绝了权限模式 {mode}：{error}"))
                     })?;
                 }
-                Step::TimedOut => return Err(failed(waited("session/set_mode"))),
-                Step::Stopped => return Err(failed(cut.clone())),
+                Step::TimedOut => return Err(failed(waited("session/set_mode")).into()),
+                Step::Stopped => return Err(failed(cut).into()),
             }
             handshake.record("session/set_mode", since.elapsed());
         }
@@ -1076,47 +1191,57 @@ impl Actor {
             "{}",
             handshake.summary(label, &task, watch.as_ref().and_then(ProcessWatch::pid))
         );
-        self.options = opened.get("configOptions").cloned().unwrap_or(Value::Null);
-        self.process = Some(Process {
-            client: Arc::clone(&client),
-            prompted,
-            capabilities,
-            _guard: guard,
-        });
-        let (report, project_id, agent) = {
-            let mut state = self.state.lock();
-            state.alive = true;
-            let report = state.session_id.as_deref() != Some(session_id.as_str());
-            state.session_id = Some(session_id.clone());
-            (report, state.project_id.clone(), state.agent.clone())
+        Ok(Opened {
+            options: opened.get("configOptions").cloned().unwrap_or(Value::Null),
+            process: Process {
+                client,
+                prompted,
+                capabilities,
+                _guard: guard,
+            },
+            session_id,
+            without,
+        })
+    }
+
+    /// The names of the `packs`' servers this agent can be given and what it is
+    /// given for each; the others are named in the session, with why.
+    fn pack_entries(
+        &self,
+        packs: &[PackServer],
+        capabilities: &Value,
+        cwd: &str,
+    ) -> (Vec<String>, Vec<Value>) {
+        let http = capabilities
+            .pointer("/mcpCapabilities/http")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let path = if packs.iter().any(|server| server.url.is_none()) {
+            (self.path)()
+        } else {
+            String::new()
         };
-        if report {
-            self.sink.session(
-                &project_id,
-                &self.task_id,
-                self.dialect.family,
-                &agent,
-                &session_id,
-                None,
-            );
+        let (mut given, mut entries, mut left_out) = (Vec::new(), Vec::new(), Vec::new());
+        for server in packs {
+            match pack_entry(server, http, &path, cwd) {
+                Ok(entry) => {
+                    given.push(server.name.clone());
+                    entries.push(entry);
+                }
+                Err(why) => left_out.push(format!("{}（{why}）", server.name)),
+            }
         }
-        if let Some(error) = without_packs {
-            let names: Vec<&str> = packs.iter().map(|p| p.name.as_str()).collect();
+        if !left_out.is_empty() {
             self.push(SessionUpdateKind::Notice {
-                level: "error".into(),
+                level: "warning".into(),
                 message: format!(
-                    "{label} 带着能力包的 MCP 服务器 {} 时{}失败（{error}），这次没带它们，会话照常打开；请到“扩展 → MCP 服务器”测试这些服务器",
-                    names.join("、"),
-                    if resume.is_some() { "恢复会话" } else { "新建会话" },
+                    "{} 这次没带能力包的 MCP 服务器：{}",
+                    self.label(),
+                    left_out.join("、")
                 ),
             });
         }
-        let (model, effort) = {
-            let state = self.state.lock();
-            (state.model.clone(), state.effort.clone())
-        };
-        self.apply(&client, model, effort).await;
-        Ok(client)
+        (given, entries)
     }
 
     /// Set the model and effort through `session/set_config_option`; what

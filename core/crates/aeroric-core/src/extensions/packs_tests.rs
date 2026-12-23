@@ -38,12 +38,18 @@ fn full(id: &str, confirmed: bool) -> Pack {
     }
 }
 
-fn local(family: ProtocolFamily) -> Target {
+fn local(family: ProtocolFamily) -> Target<'static> {
     Target {
         family,
         remote: false,
         managed: matches!(family, ProtocolFamily::Omp | ProtocolFamily::Dsh),
+        project: None,
     }
+}
+
+/// No server in the user's own Codex.
+fn plan(data_dir: &Path, packs: &[Pack], target: Target) -> Plan {
+    super::plan(data_dir, packs, target, &BTreeSet::new())
 }
 
 /// A data folder holding `packs`, each pack's skill folders written.
@@ -119,7 +125,7 @@ fn every_item_is_given_or_says_why() {
         (
             ProtocolFamily::Omp,
             true,
-            "mcp.json",
+            "自己的文件夹（-e",
             "受管目录的 skills/",
             Some("aeroric-triager"),
             false,
@@ -138,6 +144,7 @@ fn every_item_is_given_or_says_why() {
             family,
             remote: false,
             managed,
+            project: None,
         };
         let plan = plan_for(std::slice::from_ref(&pack), target);
         let case = format!("{family:?} managed={managed}");
@@ -222,6 +229,7 @@ fn a_skill_is_withheld_with_its_reason() {
         family: ProtocolFamily::Claude,
         remote: true,
         managed: false,
+        project: None,
     };
     let far = plan(&data, &packs, remote);
     assert!(
@@ -238,7 +246,7 @@ fn a_skill_is_withheld_with_its_reason() {
 fn a_pack_skill_is_placed_in_the_store_by_content() {
     let pack = full("gh", true);
     let data = data_with(std::slice::from_ref(&pack));
-    let offers = skill_offers(&data);
+    let offers = skill_offers(&data, Scope::Shared);
     let ids: Vec<&str> = offers.iter().map(|o| o.id.as_str()).collect();
     assert_eq!(ids, ["triage", "sort"]);
     for offer in &offers {
@@ -255,7 +263,7 @@ fn a_pack_skill_is_placed_in_the_store_by_content() {
     );
     assert!(command.trim_end().ends_with("分拣议题"));
     assert_eq!(
-        skill_offers(&data),
+        skill_offers(&data, Scope::Shared),
         offers,
         "the same content, the same folder"
     );
@@ -264,7 +272,7 @@ fn a_pack_skill_is_placed_in_the_store_by_content() {
         "---\nname: triage\ndescription: y\n---\n改过",
     )
     .unwrap();
-    let changed = skill_offers(&data);
+    let changed = skill_offers(&data, Scope::Shared);
     assert_ne!(changed[0].dir, offers[0].dir);
     assert!(std::fs::read_to_string(changed[0].dir.join("SKILL.md"))
         .unwrap()
@@ -286,7 +294,7 @@ fn claude_hooks_hold_only_trusted_handlers_for_its_events() {
         command: "x".into(),
     });
     let untrusted = full("b", false);
-    let hooks = claude_hooks(&[trusted_pack, untrusted]).unwrap();
+    let hooks = claude_hooks(&[trusted_pack, untrusted], Scope::Shared).unwrap();
     assert_eq!(
         hooks,
         serde_json::json!({"hooks": {
@@ -294,7 +302,7 @@ fn claude_hooks_hold_only_trusted_handlers_for_its_events() {
             "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "audit"}]}],
         }})
     );
-    assert_eq!(claude_hooks(&[full("c", false)]), None);
+    assert_eq!(claude_hooks(&[full("c", false)], Scope::Shared), None);
 }
 
 /// Pack roles join the library for native subagents when their id is new.
@@ -306,7 +314,7 @@ fn pack_roles_join_the_library_when_their_id_is_new() {
         ..Role::default()
     });
     let data = data_with(std::slice::from_ref(&pack));
-    let library = crate::extensions::native_roles::library(&data);
+    let library = crate::extensions::native_roles::library(&data, Scope::Shared);
     assert!(library.iter().any(|r| r.id == "triager"));
     assert_eq!(library.iter().filter(|r| r.id == "researcher").count(), 1);
     let plan = plan(
@@ -375,6 +383,7 @@ fn a_server_is_withheld_with_its_reason() {
         family: ProtocolFamily::Claude,
         remote: true,
         managed: false,
+        project: None,
     };
     assert!(reason(&[pack.clone()], remote)[0].2.contains("远端会话"));
 
@@ -404,8 +413,185 @@ fn a_server_is_withheld_with_its_reason() {
     );
     assert!(got[0].2.contains("Aeroric 自己的"));
     assert!(got[1].2.contains("字母、数字"));
-    assert!(got[2].2.contains("empty command"));
+    assert!(got[2].2.contains("没有写要运行的命令"));
     assert_eq!(got[4].2, "同名服务器已由能力包“包 a”提供");
+}
+
+fn web(name: &str, headers: &[(&str, &str)]) -> PackServer {
+    PackServer {
+        command: String::new(),
+        url: Some("https://mcp.example.com/mcp".into()),
+        headers: headers
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect(),
+        ..server(name)
+    }
+}
+
+/// A server by URL goes to all six places, never without its key, and stays
+/// away from a remote session.
+#[test]
+fn a_server_by_url_is_given_with_its_headers_or_not_at_all() {
+    let mut pack = full("web", true);
+    pack.mcp_servers = vec![
+        web("open", &[]),
+        web("keyed", &[("X-Key", "h-secret"), ("X-Team", "demo")]),
+        web("lost", &[("X-Key", ""), ("X-Team", "demo")]),
+        PackServer {
+            url: Some("https://mcp.example.com/mcp?token=u-secret".into()),
+            ..web("leaky", &[])
+        },
+    ];
+    for (place, target) in crate::extensions::pack_store::targets(None) {
+        let given = plan_for(std::slice::from_ref(&pack), target);
+        let names: Vec<&str> = given.servers.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["open", "keyed"], "{place}");
+        assert_eq!(given.servers[1].headers["X-Key"], "h-secret");
+        assert!(given.items[2].basis.contains("请求头 X-Key"), "{place}");
+        assert!(given.items[2].basis.contains("重新填"), "{place}");
+        assert!(given.items[3].basis.contains("放到请求头里"), "{place}");
+        assert!(!format!("{:?}", given.items).contains("secret"), "{place}");
+        let far = plan_for(
+            std::slice::from_ref(&pack),
+            Target {
+                remote: true,
+                ..target
+            },
+        );
+        assert!(far.servers.is_empty(), "{place}");
+    }
+}
+
+/// What one harness alone does with a name or a value.
+#[test]
+fn a_server_one_harness_cannot_take_goes_to_the_others() {
+    let mut pack = full("odd", true);
+    pack.mcp_servers = vec![
+        server("computer-use"),
+        server("playwright"),
+        PackServer {
+            env: [("KEY".to_string(), "!say hi".to_string())].into(),
+            ..server("bang")
+        },
+        server("mine"),
+    ];
+    let data = data_with(std::slice::from_ref(&pack));
+    let codex_names = BTreeSet::from(["mine".to_string()]);
+    for (place, target) in crate::extensions::pack_store::targets(None) {
+        let given = super::plan(&data, std::slice::from_ref(&pack), target, &codex_names);
+        let why = |name: &str| {
+            let item = given.items.iter().find(|i| i.name == name).unwrap();
+            (!item.ready).then_some(item.basis.as_str())
+        };
+        let (claude, codex, omp) = (
+            target.family == ProtocolFamily::Claude,
+            target.family == ProtocolFamily::Codex,
+            target.family == ProtocolFamily::Omp,
+        );
+        assert_eq!(why("computer-use").is_some(), claude, "{place}");
+        assert_eq!(why("bang").is_some(), omp, "{place}");
+        assert_eq!(
+            why("mine"),
+            codex.then_some("你的 Codex 里已有同名的服务器，用你自己的"),
+            "{place}"
+        );
+        assert_eq!(why("playwright"), None, "{place}");
+        let browser = given.items.iter().find(|i| i.name == "playwright");
+        assert_eq!(browser.unwrap().basis.contains("会跳过"), omp, "{place}");
+    }
+    std::fs::remove_dir_all(&data).ok();
+}
+
+/// A pack for some projects: its servers go to their sessions in all six
+/// places; the rest only where one session alone reads it. Nobody else gets
+/// anything, nor anybody when no project is chosen; and a name it holds is free
+/// for the packs of the others.
+#[test]
+fn a_limited_pack_goes_only_to_its_projects() {
+    let only = |projects: &[&str]| Pack {
+        projects: Some(projects.iter().map(|p| p.to_string()).collect()),
+        ..full("a", true)
+    };
+    let everyone = full("b", true);
+    let packs = [only(&["p1", "p2"]), everyone.clone()];
+    let data = data_with(&packs);
+    let by = |given: &Plan, kind: PackKind| -> Vec<String> {
+        let ready = given.items.iter().filter(|i| i.ready && i.kind == kind);
+        ready.map(|i| i.pack.clone()).collect()
+    };
+    for project in ["p1", "p2"] {
+        for (place, target) in crate::extensions::pack_store::targets(Some(project)) {
+            let given = plan(&data, &packs, target);
+            assert_eq!(by(&given, PackKind::McpServer), ["a"], "{place}");
+            let alone = matches!(place, "Claude" | "Codex");
+            let holder = if alone { "a" } else { "b" };
+            assert_eq!(by(&given, PackKind::Skill), [holder], "{place}");
+            assert_eq!(by(&given, PackKind::Command), [holder], "{place}");
+            if !by(&given, PackKind::Role).is_empty() {
+                assert_eq!(by(&given, PackKind::Role), [holder], "{place}");
+            }
+            let hooks = by(&given, PackKind::Hook);
+            let both = ["a".to_string(), "b".to_string()];
+            assert_eq!(hooks == both, place == "Claude", "{place}: {hooks:?}");
+            for item in given.items.iter().filter(|i| i.pack == "a" && !alone) {
+                let shared = item.basis.contains("几个项目的会话共用");
+                assert_eq!(shared, item.kind != PackKind::McpServer, "{place}");
+            }
+        }
+    }
+    for project in [Some("p3"), None] {
+        for (place, target) in crate::extensions::pack_store::targets(project) {
+            let given = plan(&data, &packs, target);
+            let mut of_a = given.items.iter().filter(|i| i.pack == "a");
+            assert!(of_a.all(|i| !i.ready), "{place}");
+            assert_eq!(by(&given, PackKind::McpServer), ["b"], "{place}");
+        }
+    }
+    let nobody = [only(&[]), everyone];
+    for (place, target) in crate::extensions::pack_store::targets(Some("p1")) {
+        let given = plan(&data, &nobody, target);
+        let mut of_a = given.items.iter().filter(|i| i.pack == "a");
+        assert!(
+            of_a.all(|i| !i.ready && i.basis.contains("没有选中任何项目")),
+            "{place}"
+        );
+    }
+
+    // What a launch puts in place follows the same rule.
+    let hooks = |scope| claude_hooks(&packs, scope).unwrap()["hooks"]["SessionStart"].clone();
+    let from = |scope| -> Vec<bool> {
+        let offers = skill_offers(&data, scope);
+        let of_a = |o: &crate::extensions::builtin_skills::Offer| {
+            o.dir.parent().unwrap().ends_with("packs/a")
+        };
+        offers.iter().map(of_a).collect()
+    };
+    for (scope, open) in [
+        (Scope::Session(Some("p1")), true),
+        (Scope::Session(Some("p3")), false),
+        (Scope::Session(None), false),
+        (Scope::Shared, false),
+    ] {
+        assert_eq!(from(scope), [open, open], "{scope:?}");
+        let handlers = if open { 2 } else { 1 };
+        assert_eq!(hooks(scope).as_array().unwrap().len(), handlers);
+        let role = &roles(&packs, &[], scope)[0];
+        assert_eq!((role.0.as_str(), role.2.is_ok()), ("a", open));
+    }
+    std::fs::remove_dir_all(&data).ok();
+}
+
+/// What is wrong with a manifest is said without quoting it.
+#[test]
+fn a_broken_manifest_is_not_quoted() {
+    let said = parse("{\"id\": \"a\", \"name\": \"a\",\n\"mcpServers\": [{\"name\": \"x\", \"headers\": \"Bearer h-secret\"}]}")
+        .unwrap_err();
+    assert!(
+        said.contains("第 2 行") && !said.contains("h-secret"),
+        "{said}"
+    );
+    assert!(parse(r#"{"id": "a"}"#).unwrap_err().contains("name"));
 }
 
 /// A driver that will not take them leaves each planned server not given.
@@ -457,7 +643,7 @@ fn mounting_places_what_the_plan_says() {
     use crate::extensions::builtin_skills::{mount, Mount};
     let pack = full("gh", true);
     let data = data_with(std::slice::from_ref(&pack));
-    let plugin = mount(&data, "claude", None, Mount::ClaudePlugin)
+    let plugin = mount(&data, "claude", None, Mount::ClaudePlugin { project: None })
         .unwrap()
         .unwrap();
     for skill in ["triage", "sort"] {
@@ -489,7 +675,7 @@ fn mounting_places_what_the_plan_says() {
         serde_json::to_string(&off).unwrap(),
     )
     .unwrap();
-    let plugin = mount(&data, "claude", None, Mount::ClaudePlugin)
+    let plugin = mount(&data, "claude", None, Mount::ClaudePlugin { project: None })
         .unwrap()
         .unwrap();
     assert!(!plugin.join("skills/triage").exists());

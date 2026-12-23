@@ -31,7 +31,7 @@ public struct LiveServerTool: Equatable, Sendable {
 /// The reply of `packs.testServer`.
 public struct LiveServerTest: Equatable, Sendable {
     public var ok: Bool
-    /// How far it got: `start` `initialize` `tools` `done`.
+    /// How far it got: `start` (for a URL, connecting) `initialize` `tools` `done`.
     public var stage: String
     public var elapsedMs: UInt64
     public var tools: [LiveServerTool]
@@ -72,12 +72,17 @@ public struct LiveServerCandidate: Equatable, Sendable {
     public var args: [String]
     /// Values come masked.
     public var env: [String: String]
+    /// Set for a server reached by URL, which has no command.
+    public var url: String?
+    /// Values come masked.
+    public var headers: [String: String]
     /// Why it cannot be brought in; nil when it can.
     public var problem: String?
 
-    public init(name: String, command: String, args: [String] = [], env: [String: String] = [:],
-                problem: String? = nil) {
-        self.name = name; self.command = command; self.args = args; self.env = env; self.problem = problem
+    public init(name: String, command: String = "", args: [String] = [], env: [String: String] = [:],
+                url: String? = nil, headers: [String: String] = [:], problem: String? = nil) {
+        self.name = name; self.command = command; self.args = args; self.env = env
+        self.url = url; self.headers = headers; self.problem = problem
     }
 }
 
@@ -97,6 +102,8 @@ public struct LiveServerPreview: Equatable, Sendable {
             return LiveServerCandidate(name: name, command: entry["command"]?.stringValue ?? "",
                                        args: (entry["args"]?.arrayValue ?? []).compactMap(\.stringValue),
                                        env: (entry["env"]?.objectValue ?? [:]).compactMapValues(\.stringValue),
+                                       url: entry["url"]?.stringValue,
+                                       headers: (entry["headers"]?.objectValue ?? [:]).compactMapValues(\.stringValue),
                                        problem: entry["problem"]?.stringValue)
         }, origin: value["origin"]?.stringValue)
     }

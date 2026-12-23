@@ -336,6 +336,89 @@ struct ExtensionWaiting: View {
     }
 }
 
+/// A sheet that saves: the title and the buttons stay put, and what is between
+/// scrolls once the sheet would be taller than `room`, the page behind it.
+struct SavingSheet<Content: View>: View {
+    let title: String
+    /// Beside the buttons.
+    let note: String
+    let room: CGFloat
+    let ready: Bool
+    let identifier: String
+    let onCancel: () -> Void
+    /// Nil when saved, or when the sheet says itself why not; else the error.
+    let onSave: @MainActor (ScrollViewProxy) async -> String?
+    @ViewBuilder let content: (ScrollViewProxy) -> Content
+    @State private var errorText: String?
+    @State private var saving = false
+    @State private var contentHeight: CGFloat = 0
+    @State private var shownHeight: CGFloat = 0
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            VStack(alignment: .leading, spacing: 0) {
+                Text(title)
+                    .font(.system(size: AeroricType.headline, weight: .semibold))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .padding([.horizontal, .top], AeroricSpace.xl)
+                    .padding(.bottom, AeroricSpace.l)
+                ScrollView {
+                    content(proxy)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, AeroricSpace.xl)
+                        .padding(.bottom, AeroricSpace.l)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+                }
+                .scrollIndicators(.hidden)
+                .scrollBounceBehavior(.basedOnSize)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { shownHeight = $0 }
+                .overlay(alignment: .bottom) { if contentHeight > shownHeight + 1 { HairlineDivider() } }
+                if let errorText {
+                    CapsuleErrorLine(errorText, identifier: "\(identifier).error") { self.errorText = nil }
+                        .padding(.horizontal, AeroricSpace.xl)
+                        .padding(.top, AeroricSpace.m)
+                }
+                buttons(proxy)
+            }
+            .frame(width: 500)
+            .frame(maxHeight: room)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(identifier)
+    }
+
+    private func buttons(_ proxy: ScrollViewProxy) -> some View {
+        HStack(spacing: AeroricSpace.m) {
+            Text(note)
+                .font(.system(size: AeroricType.caption))
+                .foregroundStyle(AeroricColor.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Button("取消", action: onCancel)
+                .buttonStyle(AeroricCapsuleButtonStyle(.tinted))
+                .keyboardShortcut(.cancelAction)
+                .fixedSize()
+                .disabled(saving)
+            Button("保存") {
+                saving = true
+                Task {
+                    errorText = await onSave(proxy)
+                    saving = false
+                }
+            }
+            .buttonStyle(AeroricCapsuleButtonStyle(.primary))
+            .fixedSize()
+            .disabled(!ready || saving)
+            .accessibilityIdentifier("\(identifier).save")
+        }
+        .padding(.horizontal, AeroricSpace.xl)
+        .padding(.top, AeroricSpace.m)
+        .padding(.bottom, AeroricSpace.xl)
+    }
+}
+
 /// Which project's own files count.
 struct ProjectScopePicker: View {
     @Binding var projectID: String?

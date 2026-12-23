@@ -254,6 +254,14 @@ fn start(live: &Live, request: &Request) -> Frame {
                 &aeroric_core::extensions::catalog::plan(
                     live.context.paths.data_dir(),
                     aeroric_core::extensions::catalog::harness_of(&configuration.agent),
+                    aeroric_core::extensions::packs::Scope::of(
+                        live.families.session_family(&configuration.agent),
+                        aeroric_core::agent_connections::launch::config_id_from_catalog(
+                            &configuration.id,
+                        )
+                        .is_some(),
+                        Some(&project_id),
+                    ),
                     Some(std::path::Path::new(&copy.path)),
                     home.as_deref(),
                 ),

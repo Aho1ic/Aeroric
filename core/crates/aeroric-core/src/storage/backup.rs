@@ -18,9 +18,10 @@
 //!
 //! ## 不复制的东西,以及各自不进备份的理由
 //!
-//! 见 [`EPHEMERAL`]。这不是"顺手过滤":`.write.lock` 是**进程租约**,把它恢复出来等于
+//! 见 [`EPHEMERAL`] 与 [`launch_files::FOLDERS`]。这不是"顺手过滤":`.write.lock` 是**进程租约**,把它恢复出来等于
 //! 伪造一个不存在的写者(ADR-027 的机器形状);`host.token` 是**凭据**,备份目录可能落在
-//! 比数据目录更松的位置,复制它等于扩散密钥。
+//! 比数据目录更松的位置,复制它等于扩散密钥。每个 agent 进程启动时各自拿到的文件
+//! (`tmp/claude-mcp` 等)同理:里面是明文的密钥,进程结束就删,副本却会一直留着。
 //!
 //! ## 恢复不许静默覆盖
 //!
@@ -38,6 +39,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::storage::atomic::{write_atomic, FileMode, StorageError};
+use crate::storage::launch_files;
 
 /// 清单文件名(落在备份目录根部)。
 pub const MANIFEST_NAME: &str = "manifest.json";
@@ -171,7 +173,7 @@ fn to_rel(root: &Path, path: &Path) -> String {
         .join("/")
 }
 
-/// 递归列出数据根下的全部文件(排序 → 确定性清单)。
+/// 递归列出数据根下的全部文件(排序 → 确定性清单),[`launch_files::FOLDERS`] 除外。
 fn walk_files(root: &Path) -> Result<Vec<PathBuf>, StorageError> {
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];
@@ -188,7 +190,10 @@ fn walk_files(root: &Path) -> Result<Vec<PathBuf>, StorageError> {
                 continue;
             }
             if meta.is_dir() {
-                stack.push(path);
+                // 整个跳过,不先列出来再过滤:里面的文件随时会跟着进程消失。
+                if !launch_files::FOLDERS.contains(&to_rel(root, &path).as_str()) {
+                    stack.push(path);
+                }
             } else if meta.is_file() {
                 out.push(path);
             }
@@ -727,6 +732,34 @@ mod tests {
             !dest.join("host.token").exists(),
             "a credential must not be copied"
         );
+        fs::remove_dir_all(root).ok();
+    }
+
+    /// 会话开着时备份:它启动时拿到的明文密钥不进副本,`tmp` 下别的照常备份。
+    #[test]
+    fn what_an_agent_process_was_started_with_never_enters_the_backup() {
+        let root = scratch("launch");
+        let source = root.join("src");
+        for at in [
+            "tmp/claude-mcp/a.json",
+            "tmp/omp-packs/a/.mcp.json",
+            "tmp/omp-openings/a.md",
+            "tmp/other/a.json",
+            "packs/x/claude-mcp/a.json",
+        ] {
+            let file = source.join(at);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, b"Bearer h-secret").unwrap();
+        }
+        let dest = root.join("out");
+        let manifest = create(&source, &dest, 1, true).unwrap();
+        assert_eq!(
+            manifest.covered_paths(),
+            vec!["packs/x/claude-mcp/a.json", "tmp/other/a.json"]
+        );
+        for folder in launch_files::FOLDERS {
+            assert!(!dest.join(folder).exists(), "{folder}");
+        }
         fs::remove_dir_all(root).ok();
     }
 

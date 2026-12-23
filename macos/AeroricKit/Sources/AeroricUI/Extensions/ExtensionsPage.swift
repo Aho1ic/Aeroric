@@ -11,18 +11,22 @@ public struct ExtensionsPage: View {
     let skills: SkillCatalogBook
     let projects: [(id: String, name: String)]
     /// Those whose files are on this Mac.
-    let localProjects: [(id: String, name: String)]
+    let localProjects: [PackProject]
     @State private var sheets = ServerSheets()
     @State private var importing = false
+    /// The most a sheet over the page may take.
+    @State private var height = CGFloat.infinity
 
     public init(book: ExtensionsBook, packs: PackBook, skills: SkillCatalogBook,
-                projects: [(id: String, name: String)], localProjects: [(id: String, name: String)]) {
+                projects: [(id: String, name: String)], localProjects: [PackProject]) {
         self.book = book
         self.packs = packs
         self.skills = skills
         self.projects = projects
         self.localProjects = localProjects
     }
+
+    private var localNames: [(id: String, name: String)] { localProjects.map { ($0.id, $0.name) } }
 
     public var body: some View {
         VStack(spacing: 0) {
@@ -43,21 +47,30 @@ public struct ExtensionsPage: View {
                 case .skills:
                     SkillCatalogPage(book: skills, projects: projects)
                 case .servers:
-                    ServersTab(book: packs, sheet: $sheets.current, openPlugins: { book.tab = .plugins })
+                    ServersTab(book: packs, projects: localProjects, sheet: $sheets.current,
+                               openPlugins: { book.tab = .plugins })
                 case .hooks:
-                    HooksTab(book: book, projects: localProjects)
+                    HooksTab(book: book, projects: localNames)
                 case .plugins:
-                    PluginsTab(book: book, packs: packs)
+                    PluginsTab(book: book, packs: packs, projects: localProjects, sheet: $sheets.current)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(AeroricColor.canvas)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         .sheet(item: $sheets.current) { sheet in
             switch sheet.content {
             case let .form(draft):
-                ServerForm(draft: draft, nameProblem: { packs.nameProblem($0) }, onCancel: { sheets.current = nil }) { server in
-                    await sheets.save(server, replacing: draft.editing, from: sheet.id, in: packs)
+                ServerForm(draft: draft, projects: localProjects, room: height, nameProblem: { packs.nameProblem($0) },
+                           onCancel: { sheets.current = nil }) { draft in
+                    await sheets.save(draft.server, replacing: draft.editing, scope: draft.scope.change,
+                                      from: sheet.id, in: packs)
+                }
+            case let .scope(pack):
+                ScopeSheet(pack: pack, projects: localProjects, scope: PackScopeDraft(pack.projects), room: height,
+                           onCancel: { sheets.current = nil }) { scope in
+                    await sheets.setScope(scope, of: pack.id, from: sheet.id, in: packs)
                 }
             case let .bringIn(work):
                 ServerBringInSheet(work: work, projects: localProjects) { sheets.current = nil }
@@ -81,7 +94,7 @@ public struct ExtensionsPage: View {
             addMenu
         case .hooks:
             if book.readingHooks { ProgressView().controlSize(.small) }
-            ProjectScopePicker(projectID: $book.projectID, projects: localProjects,
+            ProjectScopePicker(projectID: $book.projectID, projects: localNames,
                                help: "选一个项目，把它自己的 Hook 也列出来", identifier: "extensions.hooks.project")
             refresh { await book.loadHooks() }
         case .plugins:
@@ -93,7 +106,7 @@ public struct ExtensionsPage: View {
             Button { importing = true } label: { Label("导入能力包…", systemImage: "plus") }
                 .buttonStyle(AeroricCapsuleButtonStyle(.primary, compact: true))
                 .fixedSize()
-                .help("选一个含 pack.json 的文件夹；导入后先确认来源，它的 MCP 服务器和 Hook 才会运行")
+                .help("选一个含 pack.json 的文件夹；导入后先确认来源，它的 MCP 服务器和 Hook 才会用上")
                 .accessibilityIdentifier("extensions.plugins.import")
         }
     }
@@ -127,10 +140,11 @@ public struct ExtensionsPage: View {
     private func bringIn(_ kind: ServerBringIn.Kind) { sheets.current = .bringIn(packs.bringIn(kind)) }
 }
 
-/// A sheet of the MCP 服务器 tab.
+/// A sheet over the MCP 服务器 or the 插件 tab.
 struct ServerSheet: Identifiable {
     enum Content {
         case form(PackServerDraft)
+        case scope(LivePack)
         case bringIn(ServerBringIn)
     }
 
@@ -139,6 +153,7 @@ struct ServerSheet: Identifiable {
     let content: Content
 
     static func form(_ draft: PackServerDraft) -> ServerSheet { ServerSheet(content: .form(draft)) }
+    static func scope(_ pack: LivePack) -> ServerSheet { ServerSheet(content: .scope(pack)) }
     static func bringIn(_ work: ServerBringIn) -> ServerSheet { ServerSheet(content: .bringIn(work)) }
 }
 
@@ -149,8 +164,17 @@ final class ServerSheets {
 
     /// Saves for the form in the sheet `form`: nil when saved, else why not. It
     /// closes that sheet only; when it is gone, a failure stays on the page.
-    func save(_ server: LivePackServer, replacing: Bool = false, from form: UUID, in packs: PackBook) async -> String? {
-        let saved = await packs.save(server, replacing: replacing)
+    func save(_ server: LivePackServer, replacing: Bool = false, scope: LivePackScope? = nil, from form: UUID,
+              in packs: PackBook) async -> String? {
+        finish(await packs.save(server, replacing: replacing, scope: scope), form, packs)
+    }
+
+    /// The same for the sheet that asks for a pack's projects.
+    func setScope(_ scope: LivePackScope, of pack: String, from form: UUID, in packs: PackBook) async -> String? {
+        finish(await packs.setScope(pack, scope), form, packs)
+    }
+
+    private func finish(_ saved: Bool, _ form: UUID, _ packs: PackBook) -> String? {
         guard current?.id == form else { return nil }
         if saved {
             current = nil

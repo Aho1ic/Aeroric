@@ -20,6 +20,7 @@ use super::map::{
 };
 use super::rpc::{Inbound, RpcClient, RpcError};
 use super::server::{CodexServer, Connection, SERVER_EXITED};
+use crate::sessions::live::mcp_startup::GivenUrls;
 use crate::sessions::live::update::{
     PermissionSendState, PlanEntry, SessionUpdateKind, ToolStatus, TurnEndReason,
 };
@@ -30,6 +31,7 @@ use crate::sessions::live::{
 };
 use crate::tasks::{ProtocolFamily, TaskStatus};
 use aeroric_protocol::delivery::{DeliveredTurn, ReceiptOutcome};
+use aeroric_protocol::packs::PackServer;
 
 /// What a session starts from: a launch (no thread yet) or a resume.
 #[derive(Clone, Debug, Default)]
@@ -119,6 +121,9 @@ struct State {
     instructions: Option<String>,
     /// B4′: config overrides for the thread (the Aeroric context server).
     config: Option<Value>,
+    /// H6: the packs' servers, put beside it each time the thread is opened.
+    pack_servers: Vec<PackServer>,
+    own_names: Option<OwnNames>,
     project_id: String,
     generation: u64,
     agent: String,
@@ -151,6 +156,10 @@ struct State {
     closed: bool,
 }
 
+/// The names of the servers this session's Codex has by itself, as they are
+/// when it is asked.
+pub type OwnNames = Arc<dyn Fn() -> BTreeSet<String> + Send + Sync>;
+
 pub struct CodexSession {
     task_id: String,
     log: SharedLog,
@@ -171,6 +180,8 @@ impl CodexSession {
         let state = Arc::new(Mutex::new(State {
             instructions: None,
             config: None,
+            pack_servers: Vec::new(),
+            own_names: None,
             project_id: spec.project_id,
             generation: spec.generation,
             agent: spec.agent,
@@ -215,6 +226,11 @@ impl CodexSession {
             state,
             commands,
         })
+    }
+
+    /// H6: how to tell which of the packs' servers Codex has its own of.
+    pub fn compare_with(&self, own_names: OwnNames) {
+        self.state.lock().own_names = Some(own_names);
     }
 
     fn send(&self, command: Command) -> Result<(), DriverError> {
@@ -267,12 +283,8 @@ impl SessionDriver for CodexSession {
 
     /// H6: the packs' servers go in the same session `config`. Optional
     /// and asked about as Codex asks for any server's tools.
-    fn set_pack_servers(&self, servers: Vec<aeroric_protocol::packs::PackServer>) -> bool {
-        let mut state = self.state.lock();
-        for server in servers {
-            let entry = json!({"command": server.command, "args": server.args, "env": server.env});
-            add_mcp_server(&mut state.config, &server.name, entry);
-        }
+    fn set_pack_servers(&self, servers: Vec<PackServer>) -> bool {
+        self.state.lock().pack_servers = servers;
         true
     }
 
@@ -605,7 +617,7 @@ impl Actor {
             self.state.lock().subscribed = false;
         }
         self.connection = Some(connection.clone());
-        let (thread_id, subscribed, cwd, model, permission, instructions, config) = {
+        let (thread_id, subscribed, cwd, model, permission, instructions) = {
             let state = self.state.lock();
             (
                 state.thread_id.clone(),
@@ -614,13 +626,13 @@ impl Actor {
                 state.model.clone(),
                 state.permission.clone(),
                 state.instructions.clone(),
-                state.config.clone(),
             )
         };
         let client = connection.client;
         if let (Some(thread), true) = (&thread_id, subscribed) {
             return Ok((client, thread.clone()));
         }
+        let config = self.thread_config().await;
         let response = match &thread_id {
             Some(thread) => match crate::sessions::live::fork_source(thread) {
                 // 1127e: the fork carries the opening and the config (the
@@ -699,6 +711,43 @@ impl Actor {
             path,
         );
         Ok((client, thread))
+    }
+
+    /// The config the thread is opened with. The packs' servers are compared once
+    /// more with those Codex has: it merges ours into its own of that name, and
+    /// the user can have added one since the launch.
+    async fn thread_config(&mut self) -> Option<Value> {
+        let (mut config, servers, own_names) = {
+            let state = self.state.lock();
+            let servers = state.pack_servers.clone();
+            (state.config.clone(), servers, state.own_names.clone())
+        };
+        let own = match own_names.filter(|_| !servers.is_empty()) {
+            // It reads files.
+            Some(names) => tokio::task::spawn_blocking(move || names())
+                .await
+                .unwrap_or_default(),
+            None => BTreeSet::new(),
+        };
+        let (theirs, ours): (Vec<_>, Vec<_>) = servers
+            .into_iter()
+            .partition(|server| own.contains(&server.name));
+        for server in &ours {
+            add_mcp_server(&mut config, &server.name, pack_entry(server));
+        }
+        self.mcp.given = GivenUrls::of(&ours);
+        if !theirs.is_empty() {
+            let names: Vec<&str> = theirs.iter().map(|server| server.name.as_str()).collect();
+            self.push(SessionUpdateKind::Notice {
+                level: "warning".into(),
+                message: format!(
+                    "你的 Codex 里已有同名的 MCP 服务器 {}，这个会话用你自己的，能力包里的不给了",
+                    names.join("、")
+                ),
+            });
+            self.state.lock().pack_servers = ours;
+        }
+        config
     }
 
     async fn prompt(&mut self, text: String, receipt: Option<String>) {
@@ -1464,6 +1513,15 @@ fn with_writable_roots(mut policy: Value, extra_dirs: &[String]) -> Value {
 
 /// E15: Codex's per-server MCP start status.
 const MCP_STARTUP: &str = "mcpServer/startupStatus/updated";
+
+/// A pack's server as the session `config` takes it. With a `url` Codex refuses
+/// `args` and `env`, empty ones too, and then the whole session.
+fn pack_entry(server: &PackServer) -> Value {
+    match &server.url {
+        Some(url) => json!({"url": url, "http_headers": server.headers, "enabled": true}),
+        None => json!({"command": server.command, "args": server.args, "env": server.env}),
+    }
+}
 
 /// Put one server in the session `config`'s `mcp_servers`, keeping the others.
 fn add_mcp_server(config: &mut Option<Value>, name: &str, entry: Value) {

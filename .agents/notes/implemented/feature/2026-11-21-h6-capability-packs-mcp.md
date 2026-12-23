@@ -57,11 +57,7 @@ H6 分三步：
 
 - **Claude**：与 `aeroric_context` 合进同一份 `--mcp-config`，两者谁先给都一样。宿主把这份 JSON 写进本进程的私有文件（0600），参数里只放路径，进程结束时删掉。包服务器的环境变量里常有密钥，放在命令行参数里，同一台机器上的其他进程都能看到；顺带，Aeroric 工具的 token 也离开了命令行参数。包服务器的工具不加进 `--allowedTools`，照常过权限。
 - **Codex**：合进同一份会话 `config.mcp_servers`。不设 `required`，也不预先批准，照 Codex 对其他服务器的规矩来问。
-- **OMP**：宿主写进受管目录的 `mcp.json`，旁边用 `aeroric-pack-servers.json` 记下 Aeroric 写了哪些：
-  - 只替换和删除记在里面的；
-  - 同名但不是 Aeroric 写的，原样保留并写日志。
-
-  受管目录是 Aeroric 自己的目录，不是用户的 `~/.omp`。
+- **OMP**：宿主写进这个进程自己的私有文件夹，用 `-e` 给，进程结束就删。受管目录的 `mcp.json` 由几个会话共用，不放包的服务器（2026-12-23 改，见[网址类 MCP 服务器](2026-12-23-mcp-servers-by-url.md)）。
 - **ACP**：和 `aeroric_context` 一起放进 `session/new`、`session/resume` 的 `mcpServers`。
 - **远端会话**：不下发。
 
@@ -86,7 +82,6 @@ H6 分三步：
   - 技能、角色、命令、事件处理还没有投影；
   - 服务器的用途说明还没有送到模型面前（Codex 延迟加载时只给模型看服务器自己的说明，打算第二步放进开场白的指路里）；
   - OMP 会自己导入用户其他 Harness 的 MCP 配置，同名服务器可能出现两次，这一步没有处理；
-  - 只支持本地命令（stdio）的服务器，HTTP 服务器没有接；
   - 真实 Harness 里包服务器能否启动、工具能否调用，NOT RUN；Claude 是否接受文件路径形式的 `--mcp-config`，静态读到的帮助文本说接受文件或字符串，真实进程 NOT RUN。
 - **验证**（在 Mac mini 上跑）：
   - 协议：最小清单的默认值。

@@ -5,7 +5,7 @@ import SwiftUI
 /// how adding them went.
 struct ServerBringInSheet: View {
     @Bindable var work: ServerBringIn
-    let projects: [(id: String, name: String)]
+    let projects: [PackProject]
     let onClose: () -> Void
     @State private var shown = ""
     @State private var listHeight: CGFloat = 0
@@ -44,6 +44,11 @@ struct ServerBringInSheet: View {
         .accessibilityIdentifier("extensions.bring-in.\(work.kind.rawValue)")
     }
 
+    /// The project servers are brought in from, told apart from its namesakes.
+    var picked: String? {
+        projects.first { $0.id == work.projectID }.map { ScopeText.title($0, among: projects) }
+    }
+
     @ViewBuilder private var sourcePart: some View {
         switch work.kind {
         case .text:
@@ -53,9 +58,9 @@ struct ServerBringInSheet: View {
                 .frame(height: 132)
                 .disabled(work.adding)
         case .project:
-            CapsulePicker(title: projects.first { $0.id == work.projectID }?.name ?? "选一个项目", systemImage: "folder") {
+            CapsulePicker(title: picked ?? "选一个项目", systemImage: "folder") {
                 ForEach(projects, id: \.id) { project in
-                    Button(project.name) { work.projectID = project.id }
+                    Button(ScopeText.title(project, among: projects)) { work.projectID = project.id }
                 }
             }
             .background(AeroricColor.layer1, in: Capsule(style: .continuous))
@@ -133,7 +138,7 @@ struct ServerBringInSheet: View {
         }
         .accessibilityLabel(server.name)
         .accessibilityValue(server.problem ?? (work.chosen.contains(server.name) ? "已勾选" : "未勾选"))
-        .accessibilityHint(ServerText.commandLine(server.command, server.args))
+        .accessibilityHint(ServerText.target(server))
         .accessibilityIdentifier("extensions.bring-in.server.\(server.name)")
     }
 
@@ -155,11 +160,19 @@ struct ServerBringInSheet: View {
                         .foregroundStyle(AeroricColor.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                if !server.command.isEmpty {
-                    Text(ServerText.commandLine(server.command, server.args))
+                let target = ServerText.target(server)
+                if !target.isEmpty {
+                    Text(target)
                         .foregroundStyle(blocked ? AeroricColor.textTertiary : AeroricColor.textSecondary)
                         .lineLimit(2)
-                        .help(ServerText.commandLine(server.command, server.args))
+                        .help(target)
+                }
+                if !server.headers.isEmpty {
+                    Text("请求头 \(ServerText.headerNames(server.headers))")
+                        .foregroundStyle(AeroricColor.textTertiary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .help(ServerText.headerNames(server.headers))
                 }
                 if !server.env.isEmpty {
                     Text(ServerText.env(server.env))
@@ -193,9 +206,10 @@ struct ServerBringInSheet: View {
                 }
             }
             if !result.added.isEmpty {
-                Text(work.kind == .project ? "在列表里点“确认来源”，看过命令后才会运行。" : "会话下次启动时生效；可以先在列表里点“测试”。")
+                Text(ServerText.afterAdding(project: work.kind == .project ? picked ?? "那个项目" : nil))
                     .font(.system(size: AeroricType.caption))
                     .foregroundStyle(AeroricColor.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .font(.system(size: AeroricType.secondary))

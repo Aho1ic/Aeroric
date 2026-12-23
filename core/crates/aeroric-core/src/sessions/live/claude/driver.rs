@@ -17,6 +17,7 @@ use super::map::{
     claude_permission_mode, map_permission_request, permission_response, ClaudeMapper, ClaudeSignal,
 };
 use crate::sessions::live::codex::rpc::{ChildGuard, Transport};
+use crate::sessions::live::mcp_startup::GivenUrls;
 use crate::sessions::live::update::{
     PermissionSendState, PlanEntry, SessionUpdateKind, TurnEndReason,
 };
@@ -32,6 +33,8 @@ use aeroric_protocol::delivery::{DeliveredTurn, ReceiptOutcome};
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ClaudeStart {
     pub task_id: String,
+    /// The packs limited to some projects go by it.
+    pub project_id: String,
     pub cwd: String,
     /// `--add-dir` for each linked folder.
     pub extra_dirs: Vec<String>,
@@ -145,6 +148,7 @@ struct State {
     /// B4′: the handoff brief, given at every start of the process.
     instructions: Option<String>,
     mcp_config: Option<String>,
+    given_urls: GivenUrls,
 }
 
 pub struct ClaudeSession {
@@ -165,6 +169,7 @@ impl ClaudeSession {
         let state = Arc::new(Mutex::new(State {
             instructions: None,
             mcp_config: None,
+            given_urls: GivenUrls::default(),
             project_id: spec.project_id,
             generation: spec.generation,
             agent: spec.agent,
@@ -249,14 +254,10 @@ impl SessionDriver for ClaudeSession {
     /// ask for permission as any other (only Aeroric's are pre-allowed).
     fn set_pack_servers(&self, servers: Vec<aeroric_protocol::packs::PackServer>) -> bool {
         let mut state = self.state.lock();
-        for server in servers {
-            let entry = serde_json::json!({
-                "command": server.command,
-                "args": server.args,
-                "env": server.env,
-            });
-            add_mcp_server(&mut state.mcp_config, &server.name, entry);
+        for server in &servers {
+            add_mcp_server(&mut state.mcp_config, &server.name, pack_entry(server));
         }
+        state.given_urls = GivenUrls::of(&servers);
         true
     }
 
@@ -557,6 +558,7 @@ impl Actor {
             let state = self.state.lock();
             ClaudeStart {
                 task_id: self.task_id.clone(),
+                project_id: state.project_id.clone(),
                 cwd: state.cwd.clone(),
                 extra_dirs: state.extra_dirs.clone(),
                 model: state.model.clone(),
@@ -567,6 +569,7 @@ impl Actor {
                 mcp_config: state.mcp_config.clone(),
             }
         };
+        self.mapper.mcp.given = self.state.lock().given_urls.clone();
         let (transport, guard) = (self.launcher)(&start)?;
         let (client, mut inbound) = ControlClient::start(transport);
         self.epoch += 1;
@@ -1135,6 +1138,15 @@ impl Actor {
                 raw_status: None,
             });
         }
+    }
+}
+
+/// A pack's server as `--mcp-config` takes it. A `url` without a `type` is
+/// skipped by Claude.
+fn pack_entry(server: &aeroric_protocol::packs::PackServer) -> serde_json::Value {
+    match &server.url {
+        Some(url) => json!({"type": "http", "url": url, "headers": server.headers}),
+        None => json!({"command": server.command, "args": server.args, "env": server.env}),
     }
 }
 

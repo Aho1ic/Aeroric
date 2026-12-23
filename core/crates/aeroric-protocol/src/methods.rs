@@ -587,6 +587,7 @@ pub const METHODS: &[(&str, Offer)] = &[
     ("packs.saveServer", Product),
     ("packs.setConfirmed", Product),
     ("packs.setEnabled", Product),
+    ("packs.setScope", Product),
     ("packs.testServer", Product),
     ("platform.build_runnable_file_command", Product),
     ("platform.get_platform_runtime_info", Product),

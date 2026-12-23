@@ -6,7 +6,7 @@ pub(super) enum ModelDetectionPolicy {
     PairedDevice,
 }
 
-pub(super) fn is_private_or_local_ip(address: IpAddr) -> bool {
+pub(crate) fn is_private_or_local_ip(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(address) => {
             let octets = address.octets();

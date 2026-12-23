@@ -9,17 +9,25 @@ public struct LivePackServer: Equatable, Sendable {
     public var args: [String]
     /// Key values come back masked (`••••••••`); saving the mask keeps the old value.
     public var env: [String: String]
+    /// Set for a server reached by URL, which has no command.
+    public var url: String?
+    /// Request headers, every value masked; the mask keeps the old value only
+    /// while the URL's scheme, host and port stay the same.
+    public var headers: [String: String]
     public var enabled: Bool
 
     public static let mask = "••••••••"
 
-    public init(name: String, description: String = "", command: String, args: [String] = [],
-                env: [String: String] = [:], enabled: Bool = true) {
+    public init(name: String, description: String = "", command: String = "", args: [String] = [],
+                env: [String: String] = [:], url: String? = nil, headers: [String: String] = [:],
+                enabled: Bool = true) {
         self.name = name
         self.description = description
         self.command = command
         self.args = args
         self.env = env
+        self.url = url
+        self.headers = headers
         self.enabled = enabled
     }
 
@@ -30,13 +38,36 @@ public struct LivePackServer: Equatable, Sendable {
                               command: f["command"]?.stringValue ?? "",
                               args: (f["args"]?.arrayValue ?? []).compactMap(\.stringValue),
                               env: (f["env"]?.objectValue ?? [:]).compactMapValues(\.stringValue),
+                              url: f["url"]?.stringValue,
+                              headers: (f["headers"]?.objectValue ?? [:]).compactMapValues(\.stringValue),
                               enabled: f["enabled"]?.boolValue ?? true)
     }
 
     public var json: JSONValue {
-        .object(["name": .string(name), "description": .string(description), "command": .string(command),
-                 "args": .array(args.map { .string($0) }), "env": .object(env.mapValues { .string($0) }),
-                 "enabled": .bool(enabled)])
+        var fields: [String: JSONValue] = [
+            "name": .string(name), "description": .string(description), "command": .string(command),
+            "args": .array(args.map { .string($0) }), "env": .object(env.mapValues { .string($0) }),
+            "enabled": .bool(enabled),
+        ]
+        if let url {
+            fields["url"] = .string(url)
+            fields["headers"] = .object(headers.mapValues { .string($0) })
+        }
+        return .object(fields)
+    }
+}
+
+/// Which projects a pack is for, as `packs.saveServer` and `packs.setScope` take it.
+public enum LivePackScope: Equatable, Sendable {
+    case all
+    /// By id; at least one.
+    case projects([String])
+
+    public var json: JSONValue {
+        switch self {
+        case .all: .object(["kind": .string("all")])
+        case let .projects(ids): .object(["kind": .string("projects"), "ids": .array(ids.map { .string($0) })])
+        }
     }
 }
 
@@ -59,6 +90,8 @@ public struct LivePack: Equatable, Sendable, Identifiable {
     public var revision: String?
     public var confirmed: Bool
     public var enabled: Bool
+    /// The ids of the only projects it is for; nil is every project, empty is none.
+    public var projects: [String]?
     public var skills: [String]
     public var servers: [LivePackServer]
     public var roles: [String]
@@ -67,11 +100,12 @@ public struct LivePack: Equatable, Sendable, Identifiable {
 
     public init(id: String, name: String, description: String = "", sourceKind: String = "local",
                 sourceOrigin: String = "aeroric", revision: String? = nil, confirmed: Bool = true,
-                enabled: Bool = true, skills: [String] = [], servers: [LivePackServer] = [],
-                roles: [String] = [], commands: [String] = [], hooks: [LivePackHook] = []) {
+                enabled: Bool = true, projects: [String]? = nil, skills: [String] = [],
+                servers: [LivePackServer] = [], roles: [String] = [], commands: [String] = [],
+                hooks: [LivePackHook] = []) {
         self.id = id; self.name = name; self.description = description
         self.sourceKind = sourceKind; self.sourceOrigin = sourceOrigin; self.revision = revision
-        self.confirmed = confirmed; self.enabled = enabled
+        self.confirmed = confirmed; self.enabled = enabled; self.projects = projects
         self.skills = skills; self.servers = servers; self.roles = roles; self.commands = commands; self.hooks = hooks
     }
 
@@ -86,6 +120,7 @@ public struct LivePack: Equatable, Sendable, Identifiable {
                         sourceKind: source["kind"]?.stringValue ?? "", sourceOrigin: source["origin"]?.stringValue ?? "",
                         revision: source["revision"]?.stringValue, confirmed: f["confirmed"]?.boolValue ?? false,
                         enabled: f["enabled"]?.boolValue ?? true,
+                        projects: f["projects"]?.arrayValue?.compactMap(\.stringValue),
                         skills: (f["skills"]?.arrayValue ?? []).compactMap(\.stringValue),
                         servers: (f["mcpServers"]?.arrayValue ?? []).compactMap(LivePackServer.decode),
                         roles: names("roles", "id"), commands: names("commands", "name"),

@@ -97,6 +97,153 @@ final class CapabilityPacksTests: XCTestCase {
         XCTAssertEqual(draft.server.env, [:])
     }
 
+    private let kept = LivePackServer(name: "docs", url: "https://docs.example/mcp",
+                                      headers: ["authorization": LivePackServer.mask, "X-Team": LivePackServer.mask],
+                                      enabled: false)
+
+    /// 怎么连接: only the boxes of the chosen kind are looked at and sent.
+    func testTheFormMakesAServerByURL() {
+        var draft = PackServerDraft()
+        draft.name = "docs"
+        draft.command = "npx"
+        draft.env = "not a pair"
+        draft.kind = .url
+        XCTAssertFalse(draft.ready, "the command is not the URL")
+        draft.url = " https://docs.example/mcp\n"
+        draft.key = " sk-1 "
+        draft.headers = "X-Team: demo\n\n X-Trace :a: b \n"
+        XCTAssertTrue(draft.ready)
+        XCTAssertNil(draft.problem)
+        XCTAssertEqual(draft.server, LivePackServer(name: "docs", url: "https://docs.example/mcp", headers: [
+            "Authorization": "Bearer sk-1", "X-Team": "demo", "X-Trace": "a: b",
+        ]))
+        for pasted in ["Bearer sk-1", "bearer  sk-1"] {
+            draft.key = pasted
+            XCTAssertEqual(draft.server.headers["Authorization"], "Bearer sk-1", "not doubled")
+        }
+        for wrong in ["docs.example/mcp", "ftp://docs.example", "https://"] {
+            draft.url = wrong
+            XCTAssertNotNil(draft.problem, wrong)
+        }
+
+        draft.kind = .command
+        XCTAssertEqual(draft.problem, "第 1 行要写成 名字=值")
+        draft.env = ""
+        XCTAssertEqual(draft.server, LivePackServer(name: "docs", command: "npx"), "no key goes with a command")
+    }
+
+    func testTheHeadersBoxSaysWhatItCannotSave() {
+        let mask = LivePackServer.mask
+        var draft = PackServerDraft(kept)
+        XCTAssertEqual(draft.kind, .url)
+        XCTAssertEqual(draft.headers, "X-Team: \(mask)", "the key has its own field")
+        func problem(_ headers: String) -> String? { draft.headers = headers; return draft.headersProblem }
+        XCTAssertNil(problem("X-Team:\(mask) "), "the whole mask under its own name")
+        XCTAssertEqual(problem("X-Group: \(mask)"), "X-Group 的值要重新填：名字或 •••••••• 改过了")
+        XCTAssertNotNil(problem("X-Team: •••"))
+        XCTAssertEqual(problem("X-Team: a\nX-Flag"), "第 2 行要写成 名字: 值")
+        XCTAssertEqual(problem("X-Flag:"), "第 1 行要写成 名字: 值", "an empty value is a line left half done")
+        XCTAssertNotNil(problem(": a"))
+        XCTAssertEqual(problem("X-Team: a\nx-team: b"), "x-team 写了两次")
+        XCTAssertNil(problem(""))
+        draft.key = "sk-2"
+        XCTAssertEqual(problem("authorization: Basic abc"), "已经填了密钥，这里不用再写 Authorization")
+    }
+
+    /// The key the server has: kept while nothing new is given, else one new
+    /// `Authorization` in its place, or none.
+    func testTheKeyIsKeptReplacedOrCleared() {
+        let mask = LivePackServer.mask
+        var draft = PackServerDraft(kept)
+        draft.url = "https://docs.example:443/v2/mcp"
+        XCTAssertTrue(draft.ready, "the same place, another path")
+        XCTAssertEqual(draft.server.headers, kept.headers, "sent back masked, under the name it had")
+        XCTAssertFalse(draft.server.enabled, "saving does not switch it on")
+        draft.key = "sk-2"
+        XCTAssertEqual(draft.server.headers, ["Authorization": "Bearer sk-2", "X-Team": mask])
+        draft.key = ""
+        draft.headers = "Authorization: Basic abc"
+        XCTAssertNil(draft.headersProblem)
+        XCTAssertEqual(draft.server.headers, ["Authorization": "Basic abc"])
+        draft.headers = ""
+        XCTAssertEqual(draft.server.headers, ["authorization": mask])
+        draft.keepsKey = false
+        XCTAssertEqual(draft.server.headers, [:])
+        XCTAssertEqual(draft.server.json["headers"], .object([:]), "and told so")
+    }
+
+    /// The field hides what is typed, so the scheme it goes out under is said
+    /// as soon as something is, and one typed with the key is not doubled.
+    func testTheFormSaysHowTheKeyIsSent() {
+        let bearer = "作为 Authorization: Bearer 发送"
+        XCTAssertEqual(PackServerDraft().keyNote, bearer)
+        var draft = PackServerDraft(kept)
+        XCTAssertNil(draft.keyNote, "the stored one stays as it is")
+        XCTAssertEqual(draft.keyPlaceholder, "已保存，留空不改")
+        draft.key = "sk-2"
+        XCTAssertEqual(draft.keyNote, bearer, "the stored one may have had another scheme")
+        draft.key = "bearer sk-2"
+        XCTAssertEqual(draft.keyNote, bearer)
+        draft.key = " Basic YTpi "
+        XCTAssertEqual(draft.keyNote, "作为 Authorization 原样发送")
+        XCTAssertEqual(draft.server.headers["Authorization"], "Basic YTpi")
+    }
+
+    /// Back from the Trash its values are gone, though the host still lists
+    /// them masked: none can be left alone, and the form says so at once.
+    func testLostValuesAreTypedAgain() {
+        var draft = PackServerDraft(kept, lost: true)
+        draft.description = "查文档"
+        XCTAssertEqual(draft.lostKeyProblem, "原来的没有了，要重新填")
+        XCTAssertEqual(draft.keyPlaceholder, "粘贴密钥")
+        XCTAssertNotNil(draft.lostHeadersProblem)
+        XCTAssertFalse(draft.ready, "the host would refuse it")
+        draft.key = "sk-2"
+        XCTAssertNil(draft.lostKeyProblem)
+        XCTAssertNotNil(draft.lostHeadersProblem)
+        XCTAssertFalse(draft.ready)
+        draft.headers = "X-Team: demo"
+        XCTAssertNil(draft.lostHeadersProblem)
+        XCTAssertTrue(draft.ready)
+        draft.key = ""
+        XCTAssertFalse(draft.ready)
+        draft.keepsKey = false
+        XCTAssertTrue(draft.ready, "or taken off")
+
+        let here = PackServerDraft(kept)
+        XCTAssertNil(here.lostKeyProblem)
+        XCTAssertNil(here.lostHeadersProblem)
+        XCTAssertTrue(here.ready)
+    }
+
+    /// The host hands a kept value to no other place, so each is typed again
+    /// or taken off before the new URL can be saved.
+    func testAnotherPlaceNeedsTheKeyAgain() {
+        for other in ["http://docs.example/mcp", "https://docs.example:8443/mcp", "https://docs.example.org/mcp"] {
+            var draft = PackServerDraft(kept)
+            draft.url = other
+            XCTAssertEqual(draft.movedProblem, "换了网址，密钥和请求头要重新填", other)
+            XCTAssertFalse(draft.ready)
+            draft.key = "sk-2"
+            XCTAssertFalse(draft.ready, "the other header is still the old one")
+            draft.headers = "X-Team: demo"
+            XCTAssertNil(draft.movedProblem)
+            XCTAssertTrue(draft.ready)
+            draft.key = ""
+            XCTAssertFalse(draft.ready)
+            draft.keepsKey = false
+            XCTAssertTrue(draft.ready)
+        }
+        var back = PackServerDraft(kept)
+        back.url = "HTTPS://Docs.Example/other"
+        XCTAssertFalse(back.moved)
+        back.url = "https://"
+        XCTAssertNil(back.movedProblem, "still being typed")
+        var open = PackServerDraft(LivePackServer(name: "docs", url: "https://docs.example/mcp"))
+        open.url = "http://localhost:3000"
+        XCTAssertTrue(open.ready, "nothing is kept, nothing to type again")
+    }
+
     /// Adding a line does not cut what holds line breaks of its own.
     func testAddingALineKeepsWhatHasSeveralLines() {
         var draft = PackServerDraft(LivePackServer(name: "n", command: "n", args: ["--text", "a\nb", "z"],
@@ -133,7 +280,7 @@ final class CapabilityPacksTests: XCTestCase {
         let calls = Counter()
         book.attach(PackBook.Calls(
             list: { await calls.bump(); return LivePackOverview.decode(packsListed) },
-            saveServer: { _, _ in },
+            saveServer: { _, _, _ in },
             importFolder: { _ in throw Failure() },
             setEnabled: { _, _ in }, setConfirmed: { _, _ in }, remove: { _ in }))
         await book.refresh()

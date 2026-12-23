@@ -5,9 +5,11 @@
 //! 2026-12-22: the 扩展 page's other methods too — testing a server, bringing
 //! servers in from elsewhere (`packs.*`), and the hooks and Claude Code plugins
 //! it lists (`extensions.*`). The user's own Claude Code and Codex files are
-//! read when one of these asks, never before and never written.
+//! read when one of these asks, never before and never written; `packs.list`
+//! takes only names, of the servers in the user's Codex and of the variables an
+//! omp would have.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -18,7 +20,7 @@ use aeroric_core::extensions::{builtin_skills, hook_list, mcp_probe, pack_store,
 use aeroric_core::projects::mutations;
 use aeroric_protocol::envelope::{Frame, Request};
 use aeroric_protocol::error::ErrorCode;
-use aeroric_protocol::packs::{PackServer, ServerSource, ServerTest, TestStage};
+use aeroric_protocol::packs::{PackScope, PackServer, ServerSource, ServerTest, TestStage};
 use aeroric_protocol::ProjectTarget;
 use parking_lot::Mutex;
 use serde::de::DeserializeOwned;
@@ -34,6 +36,7 @@ pub const SAVE_SERVER_METHOD: &str = "packs.saveServer";
 pub const IMPORT_METHOD: &str = "packs.import";
 pub const SET_ENABLED_METHOD: &str = "packs.setEnabled";
 pub const SET_CONFIRMED_METHOD: &str = "packs.setConfirmed";
+pub const SET_SCOPE_METHOD: &str = "packs.setScope";
 pub const REMOVE_METHOD: &str = "packs.remove";
 pub const TEST_SERVER_METHOD: &str = "packs.testServer";
 pub const CANCEL_TEST_METHOD: &str = "packs.cancelTest";
@@ -72,11 +75,12 @@ pub fn register_pack_services(
     set.register(ADD_SERVERS_METHOD, at_home(add_servers));
     set.register(HOOKS_METHOD, at_home(hooks));
     set.register(PLUGINS_METHOD, at_home(plugins));
-    set.register(LIST_METHOD, blocking(&context, list));
-    set.register(SAVE_SERVER_METHOD, at_home(save_server));
+    set.register(LIST_METHOD, at_home(list));
+    set.register(SAVE_SERVER_METHOD, blocking(&context, save_server));
     set.register(IMPORT_METHOD, blocking(&context, import));
     set.register(SET_ENABLED_METHOD, blocking(&context, set_enabled));
     set.register(SET_CONFIRMED_METHOD, blocking(&context, set_confirmed));
+    set.register(SET_SCOPE_METHOD, blocking(&context, set_scope));
     set.register(REMOVE_METHOD, blocking(&context, remove));
 }
 
@@ -111,9 +115,21 @@ fn done(request: &Request, result: Result<Value, String>) -> Frame {
 }
 
 /// `packs.list` → `{packs: [{pack, trusted, places: [{place, items}]}], broken}`.
-fn list(request: Request, context: Arc<CoreContext>) -> Frame {
-    let view = pack_store::overview(context.paths.data_dir());
-    ok(&request, serde_json::to_value(view).unwrap_or(Value::Null))
+fn list(request: &Request, context: &CoreContext, home: &Path) -> Frame {
+    let view = project_ids(context).map(|registered| {
+        let omp = match is_users(home) {
+            true => crate::live::omp_variables(None, None),
+            false => BTreeSet::new(),
+        };
+        pack_store::overview(
+            context.paths.data_dir(),
+            context.secrets.as_ref(),
+            &user_homes(home),
+            &registered,
+            &omp,
+        )
+    });
+    reply(request, view)
 }
 
 #[derive(Deserialize)]
@@ -122,24 +138,49 @@ struct SaveParams {
     server: PackServer,
     #[serde(default)]
     replace: bool,
+    #[serde(default)]
+    scope: Option<PackScope>,
 }
 
-/// `packs.saveServer {server, replace?}`: add a server of the user's own, or
-/// with `replace` change the one of that name.
-fn save_server(request: &Request, context: &CoreContext, home: &Path) -> Frame {
-    let p: SaveParams = match read(request) {
+/// `packs.saveServer {server, replace?, scope?}`: add a server of the user's
+/// own, or with `replace` change the one of that name. Without `scope` a new
+/// one is for every project, and one that exists stays for those it had.
+fn save_server(request: Request, context: Arc<CoreContext>) -> Frame {
+    let p: SaveParams = match read(&request) {
         Ok(p) => p,
         Err(frame) => return *frame,
     };
-    let clash = (!p.replace)
-        .then(|| mcp_import::clash(&user_homes(home), &p.server.name))
-        .flatten();
-    let result = match clash {
-        Some(why) => Err(why.to_string()),
-        None => pack_store::save_server(context.paths.data_dir(), p.server, p.replace)
-            .map(|pack| json!({ "pack": pack })),
+    let result = project_ids(&context).and_then(|registered| {
+        pack_store::save_server(
+            context.paths.data_dir(),
+            context.secrets.as_ref(),
+            p.server,
+            p.replace,
+            p.scope.as_ref(),
+            &registered,
+        )
+    });
+    done(&request, result.map(|pack| json!({ "pack": pack })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ScopeParams {
+    id: String,
+    scope: PackScope,
+}
+
+/// `packs.setScope {id, scope}` → `{projects}`: the ids of the only projects
+/// the pack is for, null for every project.
+fn set_scope(request: Request, context: Arc<CoreContext>) -> Frame {
+    let p: ScopeParams = match read(&request) {
+        Ok(p) => p,
+        Err(frame) => return *frame,
     };
-    done(request, result)
+    let result = project_ids(&context).and_then(|registered| {
+        pack_store::set_scope(context.paths.data_dir(), &p.id, &p.scope, &registered)
+    });
+    done(&request, result.map(|ids| json!({ "projects": ids })))
 }
 
 /// `packs.import {path}`: copy a pack folder in, unconfirmed.
@@ -151,8 +192,8 @@ fn import(request: Request, context: Arc<CoreContext>) -> Frame {
     if !path.is_absolute() || !path.is_dir() {
         return invalid(&request, "packs.import requires an existing folder");
     }
-    let result =
-        pack_store::import(context.paths.data_dir(), &path).map(|pack| json!({ "pack": pack }));
+    let result = pack_store::import(context.paths.data_dir(), context.secrets.as_ref(), &path)
+        .map(|pack| json!({ "pack": pack }));
     done(&request, result)
 }
 
@@ -183,13 +224,19 @@ fn set_confirmed(request: Request, context: Arc<CoreContext>) -> Frame {
     done(&request, result)
 }
 
-/// `packs.remove {id}`: the pack's folder goes to the Trash.
+/// `packs.remove {id}`: the pack's folder goes to the Trash, and its keys leave
+/// the vault.
 fn remove(request: Request, context: Arc<CoreContext>) -> Frame {
     let Some(id) = request.params.get("id").and_then(Value::as_str) else {
         return invalid(&request, "packs.remove requires an id");
     };
-    let result = pack_store::remove(context.paths.data_dir(), id, &builtin_skills::move_to_trash)
-        .map(|()| json!({ "removed": id }));
+    let result = pack_store::remove(
+        context.paths.data_dir(),
+        context.secrets.as_ref(),
+        id,
+        &builtin_skills::move_to_trash,
+    )
+    .map(|()| json!({ "removed": id }));
     done(&request, result)
 }
 
@@ -209,15 +256,29 @@ fn reply<T: Serialize>(request: &Request, result: Result<T, String>) -> Frame {
     )
 }
 
+/// The login shell is the user's: it is asked only about their own home, and
+/// never about one a test made up.
+fn is_users(home: &Path) -> bool {
+    aeroric_core::settings::home_dir().as_deref() == Some(home)
+}
+
 /// Where the user's own Claude Code and Codex keep their settings. The login
-/// shell can move them; that shell is the user's, so it is asked only about
-/// the user's own home and never about one a test made up.
+/// shell can move them.
 fn user_homes(home: &Path) -> UserHomes {
-    if aeroric_core::settings::home_dir().as_deref() == Some(home) {
+    if is_users(home) {
         UserHomes::in_login_shell(home, aeroric_core::settings::get_login_shell_env())
     } else {
         UserHomes::in_home(home)
     }
+}
+
+/// The ids of the registered projects.
+fn project_ids(context: &CoreContext) -> Result<Vec<String>, String> {
+    let projects = aeroric_core::storage::load_projects(context).map_err(|e| e.to_string())?;
+    let ids = projects
+        .iter()
+        .filter_map(|record| mutations::text(record, "id"));
+    Ok(ids.map(str::to_string).collect())
 }
 
 /// A registered project's folder on this Mac; never a path the caller makes up.
@@ -257,9 +318,10 @@ fn with_source<T>(
         ServerSource::Text { text } => then(&Source::Text(text)),
         ServerSource::Claude => then(&Source::Claude),
         ServerSource::Codex => then(&Source::Codex),
-        ServerSource::Project { project_id } => {
-            then(&Source::Project(&project_dir(context, project_id)?))
-        }
+        ServerSource::Project { project_id } => then(&Source::Project {
+            id: project_id,
+            folder: &project_dir(context, project_id)?,
+        }),
     }
 }
 
@@ -284,6 +346,7 @@ fn add_servers(request: &Request, context: &CoreContext, home: &Path) -> Frame {
     let result = with_source(context, &p.source, |source| {
         mcp_import::add(
             context.paths.data_dir(),
+            context.secrets.as_ref(),
             &user_homes(home),
             source,
             &p.names,
@@ -305,13 +368,15 @@ fn hooks(request: &Request, context: &CoreContext, home: &Path) -> Frame {
         Ok(p) => p,
         Err(frame) => return *frame,
     };
-    let project = p.project_id.map(|id| project_dir(context, &id)).transpose();
-    let result = project.map(|project| {
-        hook_list::list(
+    let id = p.project_id.as_deref();
+    let folder = id.map(|id| project_dir(context, id)).transpose();
+    let result = folder.and_then(|folder| {
+        Ok(hook_list::list(
             context.paths.data_dir(),
             &user_homes(home),
-            project.as_deref(),
-        )
+            id.zip(folder.as_deref()),
+            &project_ids(context)?,
+        ))
     });
     reply(request, result)
 }
@@ -389,7 +454,8 @@ fn test_server(context: &Arc<CoreContext>, home: &Path, tests: Arc<Tests>) -> Ha
             let mut cancel = running.cancel.clone();
             // The first read of the login shell can take seconds.
             let ready = tokio::task::spawn_blocking(move || {
-                pack_store::server_to_test(context.paths.data_dir(), &p.pack, &p.server)
+                let secrets = context.secrets.as_ref();
+                pack_store::server_to_test(context.paths.data_dir(), secrets, &p.pack, &p.server)
                     .map(|server| (server, mcp_probe::session_env()))
             });
             let (server, env) = tokio::select! {

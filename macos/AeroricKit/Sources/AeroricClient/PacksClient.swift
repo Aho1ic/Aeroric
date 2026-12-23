@@ -16,10 +16,17 @@ public struct PacksClient: Sendable {
     }
 
     /// Add a server of the user's own (a pack of its own), or with `replacing`
-    /// change the one of that name.
-    public func saveServer(_ server: LivePackServer, replacing: Bool) async throws {
-        _ = try await connection.request("packs.saveServer",
-                                         params: .object(["server": server.json, "replace": .bool(replacing)]))
+    /// change the one of that name. Without a `scope` a new one is for every
+    /// project and a changed one keeps the projects it has.
+    public func saveServer(_ server: LivePackServer, replacing: Bool, scope: LivePackScope?) async throws {
+        var params: [String: JSONValue] = ["server": server.json, "replace": .bool(replacing)]
+        if let scope { params["scope"] = scope.json }
+        _ = try await connection.request("packs.saveServer", params: .object(params))
+    }
+
+    /// Which projects' sessions get the pack.
+    public func setScope(id: String, scope: LivePackScope) async throws {
+        _ = try await connection.request("packs.setScope", params: .object(["id": .string(id), "scope": scope.json]))
     }
 
     /// Copy a pack folder in; it waits for the user to confirm its source.
@@ -42,7 +49,7 @@ public struct PacksClient: Sendable {
         _ = try await connection.request("packs.remove", params: .object(["id": .string(id)]))
     }
 
-    /// Start the server, ask it for its tools, and stop it. The host gives it
+    /// Start or connect to the server, ask it for its tools, and let it go. The host gives it
     /// 60 seconds; the wait here is longer, so its answer is the one shown.
     public func testServer(pack: String, server: String, runID: String) async throws -> LiveServerTest {
         let frame = try await connection.request(

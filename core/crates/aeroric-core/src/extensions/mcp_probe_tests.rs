@@ -266,6 +266,30 @@ async fn a_command_that_cannot_start_says_so() {
     }
 }
 
+/// The first match on the PATH, as a full path; a file that cannot run is
+/// passed over.
+#[test]
+fn a_command_is_found_where_it_would_run_from() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new();
+    for (dir, mode) in [("a", 0o644), ("b", 0o755), ("c", 0o755)] {
+        std::fs::create_dir(scratch.0.join(dir)).unwrap();
+        let file = scratch.0.join(dir).join("tool");
+        std::fs::write(&file, "").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let dir = |name: &str| scratch.0.join(name).display().to_string();
+    let path = format!("{}:{}:{}", dir("a"), dir("b"), dir("c"));
+    let found = |command: &str, path: &str| find_command(command, path, &scratch.0);
+    let wanted = scratch.0.join("b/tool");
+    assert_eq!(found("tool", &path), Ok(wanted.clone()));
+    assert_eq!(found("b/tool", ""), Ok(wanted.clone()));
+    assert_eq!(found(&wanted.display().to_string(), ""), Ok(wanted.clone()));
+    // A PATH may name a folder by where the command starts from.
+    assert_eq!(found("tool", "b"), Ok(wanted));
+    assert!(found("tool", &dir("a")).unwrap_err().contains("PATH"));
+}
+
 /// A server that ends without answering says how, with its last lines; the
 /// keys it was given are masked in them.
 #[tokio::test]

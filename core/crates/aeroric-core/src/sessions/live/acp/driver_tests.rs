@@ -87,6 +87,17 @@ struct Harness {
 }
 
 fn start_with(permission: &str, model: Option<&str>, session: Option<&str>) -> Harness {
+    start_within(HANDSHAKE, String::new(), permission, model, session)
+}
+
+/// `path`: the PATH the agent is started with.
+fn start_within(
+    limit: Duration,
+    path: String,
+    permission: &str,
+    model: Option<&str>,
+    session: Option<&str>,
+) -> Harness {
     let (peers_tx, peers) = mpsc::unbounded_channel();
     let launcher: AcpLauncher = Arc::new(move |start: &AcpStart| {
         let (transport, from_client, to_client) = Transport::pair();
@@ -99,7 +110,8 @@ fn start_with(permission: &str, model: Option<&str>, session: Option<&str>) -> H
     });
     let sink = Arc::new(Sink::default());
     let log = SharedLog::new("t1");
-    let session = AcpSession::start(
+    let session = AcpSession::start_within(
+        limit,
         AcpSessionSpec {
             task_id: "t1".into(),
             project_id: "p".into(),
@@ -114,6 +126,7 @@ fn start_with(permission: &str, model: Option<&str>, session: Option<&str>) -> H
             transcript: Some(Arc::new(|id: &str| {
                 Some(format!("/h/sessions/{id}/session.v4.jsonl"))
             })),
+            path: Arc::new(move || path.clone()),
         },
         launcher,
         Arc::clone(&sink) as Arc<dyn LiveStatusSink>,
@@ -796,10 +809,11 @@ async fn a_session_refused_over_pack_servers_opens_without_them() {
         .set_pack_servers(vec![aeroric_protocol::packs::PackServer {
             name: "cu-broken-mcp".into(),
             description: String::new(),
-            command: "/usr/bin/aeroric-no-such-command".into(),
+            command: "/bin/sh".into(),
             args: vec!["--stdio".into()],
             env: Default::default(),
             enabled: true,
+            ..Default::default()
         }]));
     h.session.deliver("d1".into(), "hi".into()).unwrap();
     let mut peer = launched(&mut h).await;
@@ -851,4 +865,198 @@ async fn a_refused_session_without_pack_servers_is_not_asked_again() {
     peer.send(json!({"jsonrpc": "2.0", "id": first["id"],
         "error": {"code": -32603, "message": "Internal error"}}));
     wait_status(&h.sink, TaskStatus::Failed).await;
+}
+
+fn notices(sink: &Sink, wanted: &str) -> Vec<String> {
+    let said = |kind: &SessionUpdateKind| match kind {
+        SessionUpdateKind::Notice { level, message } if level == wanted => Some(message.clone()),
+        _ => None,
+    };
+    let updates = sink.updates.lock();
+    updates.iter().filter_map(|u| said(&u.kind)).collect()
+}
+
+fn command(name: &str, command: &str) -> PackServer {
+    PackServer {
+        name: name.into(),
+        command: command.into(),
+        args: vec!["--stdio".into()],
+        env: [("GH_TOKEN".to_string(), "t".to_string())].into(),
+        enabled: true,
+        ..PackServer::default()
+    }
+}
+
+fn web(name: &str, headers: &[(&str, &str)]) -> PackServer {
+    PackServer {
+        name: name.into(),
+        url: Some("https://mcp.example.com/mcp".into()),
+        headers: headers
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect(),
+        enabled: true,
+        ..PackServer::default()
+    }
+}
+
+/// A folder with a program `name` in it.
+fn folder_with(name: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("aeroric-acp-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(name), "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+    dir
+}
+
+/// 2026-12-23: what DSH is given: a command by its full path, a URL with its
+/// headers as a list, an empty one too. A command that is nowhere is left out
+/// alone, and the session says so.
+#[tokio::test]
+async fn pack_servers_are_given_in_the_shapes_dsh_takes() {
+    let dir = folder_with("npx");
+    let path = dir.to_string_lossy().into_owned();
+    let mut h = start_within(HANDSHAKE, path.clone(), "ask", None, None);
+    h.session.set_pack_servers(vec![
+        command("github", "npx"),
+        command("lost", "aeroric-no-such-command"),
+        web("web", &[("X-Key", "h-secret")]),
+        web("open", &[]),
+    ]);
+    h.session.prompt("hi".into()).unwrap();
+    let mut peer = launched(&mut h).await;
+    peer.initialize(json!({"mcpCapabilities": {"http": true}, "sessionCapabilities": {}}))
+        .await;
+    let new = peer.expect("session/new").await;
+    assert_eq!(
+        new["params"]["mcpServers"],
+        json!([
+            {"name": "github", "command": format!("{path}/npx"), "args": ["--stdio"],
+             "env": [{"name": "GH_TOKEN", "value": "t"}]},
+            {"type": "http", "name": "web", "url": "https://mcp.example.com/mcp",
+             "headers": [{"name": "X-Key", "value": "h-secret"}]},
+            {"type": "http", "name": "open", "url": "https://mcp.example.com/mcp", "headers": []},
+        ])
+    );
+    assert_eq!(
+        notices(&h.sink, "warning"),
+        ["DSH 这次没带能力包的 MCP 服务器：lost（在 PATH 里找不到 aeroric-no-such-command）"]
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// An agent that does not say it takes servers by URL is given none: DSH opens
+/// no session over one it does not know.
+#[tokio::test]
+async fn a_url_server_waits_for_an_agent_that_takes_them() {
+    let mut h = start_with("ask", None, None);
+    h.session
+        .set_pack_servers(vec![command("sh", "/bin/sh"), web("web", &[("K", "v")])]);
+    h.session.prompt("hi".into()).unwrap();
+    let mut peer = launched(&mut h).await;
+    peer.initialize(json!({"sessionCapabilities": {}})).await;
+    let new = peer.expect("session/new").await;
+    let given = new["params"]["mcpServers"].as_array().unwrap();
+    assert_eq!(given.len(), 1, "{new}");
+    assert_eq!(given[0]["command"], "/bin/sh");
+    let said = notices(&h.sink, "warning");
+    assert!(
+        said.len() == 1 && said[0].contains("web（它没有声明支持网址类的服务器）"),
+        "{said:?}"
+    );
+}
+
+/// 2026-12-23: DSH waits up to 60 seconds for a server that does not answer,
+/// Aeroric 30 for DSH. The session is asked for once more without the packs'
+/// servers, in a new process: the first is still at it, refuses the session a
+/// second time, and may answer late.
+#[tokio::test]
+async fn a_session_that_hangs_over_pack_servers_opens_without_them() {
+    for resumed in [None, Some("s1")] {
+        let limit = Duration::from_secs(1);
+        let mut h = start_within(limit, String::new(), "ask", None, resumed);
+        h.session
+            .set_pack_servers(vec![web("slow", &[("X-Key", "h-secret")])]);
+        h.session.deliver("d1".into(), "hi".into()).unwrap();
+        let capabilities = json!({"mcpCapabilities": {"http": true},
+            "sessionCapabilities": {"close": {}, "resume": {}}});
+        let method = resumed.map_or("session/new", |_| "session/resume");
+
+        let mut first = launched(&mut h).await;
+        first.initialize(capabilities.clone()).await;
+        let asked = first.expect(method).await;
+        assert_eq!(asked["params"]["mcpServers"][0]["name"], "slow");
+        let closed = tokio::time::timeout(Duration::from_secs(5), first.from_client.recv());
+        assert_eq!(closed.await.unwrap(), None, "the process is ended");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(h.peers.try_recv().is_err(), "it has not gone yet");
+        first.reply(&asked, json!({"sessionId": "late", "configOptions": []}));
+        drop(first);
+
+        let mut second = launched(&mut h).await;
+        second.initialize(capabilities).await;
+        let asked = second.expect(method).await;
+        assert_eq!(asked["params"]["mcpServers"], json!([]), "{asked}");
+        second.reply(
+            &asked,
+            json!({"sessionId": "s1", "configOptions": dsh_options("[\"deepseek-official\",\"deepseek-flash\"]", "high")}),
+        );
+        second.prompt("hi").await;
+        assert_eq!(h.session.snapshot().session_id.as_deref(), Some("s1"));
+        let said = notices(&h.sink, "error");
+        assert_eq!(said.len(), 1, "{said:?}");
+        let verb = resumed.map_or("新建会话", |_| "恢复会话");
+        assert!(
+            said[0].contains(&format!("slow 时{verb}失败（1 秒没有回答），这次没带它们")),
+            "{}",
+            said[0]
+        );
+    }
+}
+
+/// With no pack server to blame, a session that is not answered stays a failed
+/// connection; so does one that hangs without them too.
+#[tokio::test]
+async fn a_session_that_hangs_without_pack_servers_fails() {
+    for packs in [vec![], vec![web("slow", &[])]] {
+        let mut h = start_within(Duration::from_secs(1), String::new(), "ask", None, None);
+        let starts = 1 + packs.len();
+        h.session.set_pack_servers(packs);
+        h.session.deliver("d1".into(), "hi".into()).unwrap();
+        for _ in 0..starts {
+            let mut peer = launched(&mut h).await;
+            peer.initialize(json!({"mcpCapabilities": {"http": true}}))
+                .await;
+            peer.expect("session/new").await;
+            assert!(peer.from_client.recv().await.is_none());
+        }
+        wait_status(&h.sink, TaskStatus::Failed).await;
+        assert!(h.peers.try_recv().is_err(), "not asked again");
+        assert!(notices(&h.sink, "error").is_empty());
+    }
+}
+
+/// What the agent said of a refusal can repeat a server's key.
+#[tokio::test]
+async fn a_refusal_is_quoted_without_the_keys() {
+    let mut h = start_with("ask", None, None);
+    h.session
+        .set_pack_servers(vec![web("web", &[("Authorization", "Bearer h-secret")])]);
+    h.session.prompt("hi".into()).unwrap();
+    let mut peer = launched(&mut h).await;
+    peer.initialize(json!({"mcpCapabilities": {"http": true}}))
+        .await;
+    let first = peer.expect("session/new").await;
+    peer.send(json!({"jsonrpc": "2.0", "id": first["id"],
+        "error": {"code": -32603, "message": "401: h-secret is not a key"}}));
+    let second = peer.expect("session/new").await;
+    peer.reply(&second, json!({"sessionId": "s1"}));
+    peer.prompt("hi").await;
+    let said = notices(&h.sink, "error");
+    assert!(
+        said[0].contains("401: •••••••• is not a key") && !said[0].contains("h-secret"),
+        "{}",
+        said[0]
+    );
 }

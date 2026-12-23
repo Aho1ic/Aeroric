@@ -9,7 +9,7 @@
     "schema": "the file that also fixes the method's parameters and reply; a row without one is fixed by the host's service tests and the client's decoder",
     "unlistedMethod": "no host answers it: UNSUPPORTED_CAPABILITY"
   },
-  "count": 704,
+  "count": 705,
   "methods": [
     {
       "name": "adapters.capabilities",
@@ -2152,6 +2152,10 @@
     },
     {
       "name": "packs.setEnabled",
+      "offered": "product"
+    },
+    {
+      "name": "packs.setScope",
       "offered": "product"
     },
     {

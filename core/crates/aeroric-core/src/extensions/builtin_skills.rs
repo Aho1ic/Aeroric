@@ -21,6 +21,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::packs::Scope;
+
 mod embedded {
     include!(concat!(env!("OUT_DIR"), "/builtin_skills.rs"));
 }
@@ -426,14 +428,18 @@ pub fn claude_plugin(
 
 /// [`claude_plugin`] for any offers.
 pub fn claude_plugin_offers(data_dir: &Path, offers: &[Offer]) -> Result<PathBuf, String> {
-    claude_plugin_with(data_dir, offers, None)
+    claude_plugin_with(data_dir, offers, None, &[])
 }
 
-/// H6: the plugin, also holding the capability packs' event handlers.
+/// H6: the plugin, also holding the capability packs' event handlers. `roles`
+/// are the definitions its `agents/` is going to hold: they count in the
+/// folder's name, or two sessions given different ones would rewrite each
+/// other's.
 fn claude_plugin_with(
     data_dir: &Path,
     offers: &[Offer],
     hooks: Option<&serde_json::Value>,
+    roles: &[(String, String)],
 ) -> Result<PathBuf, String> {
     let mut hasher = Sha256::new();
     hasher.update(content_hash());
@@ -445,6 +451,12 @@ fn claude_plugin_with(
         hasher.update(skill.id.as_bytes());
         hasher.update([0]);
         hasher.update(skill.version.as_bytes());
+        hasher.update([0]);
+    }
+    for (name, definition) in roles {
+        hasher.update(name.as_bytes());
+        hasher.update([0]);
+        hasher.update(definition.as_bytes());
         hasher.update([0]);
     }
     let key: String = hasher.finalize()[..4]
@@ -553,6 +565,42 @@ pub fn sync_learned(
         place(cwd, skill, remove)?;
     }
     for id in stale {
+        remove(&dir.join(id))?;
+    }
+    write_exclude(cwd, &project_copies(cwd))
+}
+
+/// Takes the copies of packs' skills out of `cwd/.agents/skills` that a direct
+/// Codex session of `project` is no longer given. Only such a session makes
+/// them and keeps them in line ([`sync_offers`]), but OMP, DSH and the Codex of
+/// an Agent configuration read the folder too: before one of those starts, what
+/// is not for its project has to go. A pack that is for it is then found there
+/// by them as well.
+pub fn drop_closed_copies(
+    data_dir: &Path,
+    packs: &[aeroric_protocol::packs::Pack],
+    cwd: &Path,
+    project: &str,
+    remove: &dyn Fn(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let dir = cwd.join(".agents/skills");
+    let mut copies = project_copies(cwd);
+    copies.retain(|id| {
+        std::fs::read_to_string(dir.join(id).join(MARKER))
+            .is_ok_and(|version| version.trim().starts_with("pack-"))
+    });
+    if copies.is_empty() {
+        return Ok(());
+    }
+    for (_, _, name, open) in super::packs::skills(data_dir, packs, Scope::Session(Some(project))) {
+        if open.is_ok() {
+            copies.remove(&name);
+        }
+    }
+    if copies.is_empty() {
+        return Ok(());
+    }
+    for id in &copies {
         remove(&dir.join(id))?;
     }
     write_exclude(cwd, &project_copies(cwd))
@@ -688,10 +736,22 @@ fn changed_since_made(copy: &Path) -> bool {
 /// while it stays inside `from`: a pack picked for import may link to
 /// anything on the disk, and its copy is handed to agents.
 pub(crate) fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
+    copy_all_but(from, to, None)
+}
+
+/// [`copy_tree`] without the file `left_out`, and without a link to it.
+pub(super) fn copy_tree_without(from: &Path, to: &Path, left_out: &Path) -> Result<(), String> {
+    let left_out = left_out
+        .canonicalize()
+        .map_err(|e| format!("cannot read {}: {e}", left_out.display()))?;
+    copy_all_but(from, to, Some(&left_out))
+}
+
+fn copy_all_but(from: &Path, to: &Path, left_out: Option<&Path>) -> Result<(), String> {
     let root = from
         .canonicalize()
         .map_err(|e| format!("cannot read {}: {e}", from.display()))?;
-    copy_inside(&root, from, to, &mut vec![root.clone()])
+    copy_inside(&root, from, to, left_out, &mut vec![root.clone()])
 }
 
 /// `within`: the real folders being copied, outermost first; a link back to
@@ -700,6 +760,7 @@ fn copy_inside(
     root: &Path,
     from: &Path,
     to: &Path,
+    left_out: Option<&Path>,
     within: &mut Vec<PathBuf>,
 ) -> Result<(), String> {
     std::fs::create_dir_all(to).map_err(|e| format!("cannot create {}: {e}", to.display()))?;
@@ -717,12 +778,15 @@ fn copy_inside(
                 source.display()
             ));
         }
+        if left_out == Some(real.as_path()) {
+            continue;
+        }
         if real.is_dir() {
             if within.contains(&real) {
                 return Err(format!("{} 链接回了上层文件夹，没有拷贝", source.display()));
             }
             within.push(real);
-            copy_inside(root, &source, &target, within)?;
+            copy_inside(root, &source, &target, left_out, within)?;
             within.pop();
         } else {
             std::fs::copy(&source, &target)
@@ -819,6 +883,10 @@ pub fn exclude_with(current: &str, ids: &BTreeSet<String>, skills_dir: &str) -> 
 
 /// Moves Aeroric's own copy to the Trash (Q16): never a permanent delete.
 pub fn move_to_trash(path: &Path) -> Result<(), String> {
+    // The Finder does it, and a test does not drive the user's.
+    if cfg!(test) {
+        return std::fs::remove_dir_all(path).map_err(|e| e.to_string());
+    }
     trash::delete(path).map_err(|e| format!("cannot move {} to the Trash: {e}", path.display()))
 }
 
@@ -826,14 +894,28 @@ pub fn move_to_trash(path: &Path) -> Result<(), String> {
 pub enum Mount<'a> {
     /// A home Aeroric manages (configurations, OMP, DSH): links in `<home>/skills`.
     Home(&'a Path),
-    /// A direct Claude Code session: a session-only plugin.
-    ClaudePlugin,
-    /// A direct Codex session: marked copies in the project (owner's Q9).
-    CodexProject,
+    /// A direct Claude Code session of the project with this id: a
+    /// session-only plugin.
+    ClaudePlugin { project: Option<&'a str> },
+    /// A direct Codex session of the project with this id: marked copies in
+    /// its folder (owner's Q9).
+    CodexProject { project: Option<&'a str> },
     /// CU 2026-10-31: a configured Codex session. Its server is shared by
     /// every project, so its home holds only the built-in skills; the
     /// project's learned skills go into the project as marked copies.
     CodexProjectLearned,
+}
+
+impl<'a> Mount<'a> {
+    /// Who reads what is put there: a home is several projects'.
+    fn scope(&self) -> Scope<'a> {
+        match *self {
+            Self::ClaudePlugin { project } | Self::CodexProject { project } => {
+                Scope::Session(project)
+            }
+            Self::Home(_) | Self::CodexProjectLearned => Scope::Shared,
+        }
+    }
 }
 
 /// Prepares the skills for one launch of `harness` in `cwd`; returns the
@@ -845,14 +927,16 @@ pub fn mount(
     mount: Mount,
 ) -> Result<Option<PathBuf>, String> {
     let root = materialize(data_dir)?;
+    let scope = mount.scope();
     let home = crate::settings::home_dir();
     let user = user_skill_names(&user_skill_dirs(harness, cwd, home.as_deref()));
     let mut offers = builtin_offers(&root, &for_harness(offered(data_dir, &user), harness));
-    // H6: the capability packs' skills and commands, for every project; the
-    // user's own of the same name wins, a built-in name is never taken.
+    // H6: the skills and commands of the capability packs open to who reads
+    // them; the user's own of the same name wins, a built-in name is never
+    // taken.
     let builtin: BTreeSet<String> = offers.iter().map(|o| o.id.clone()).collect();
     offers.extend(
-        super::packs::skill_offers(data_dir)
+        super::packs::skill_offers(data_dir, scope)
             .into_iter()
             .filter(|o| !user.contains(&o.id) && !builtin.contains(&o.id)),
     );
@@ -888,22 +972,22 @@ pub fn mount(
                 _ => None,
             };
             if let Some(target) = target {
-                project_roles(data_dir, &dir.join("agents"), target);
+                let roles = super::native_roles::library(data_dir, scope);
+                project_roles(&dir.join("agents"), target, &roles);
             }
             Ok(None)
         }
-        Mount::ClaudePlugin => {
+        Mount::ClaudePlugin { .. } => {
             // H6: the trusted packs' event handlers go in the same plugin.
-            let hooks = super::packs::claude_hooks(&super::packs::load(data_dir).0);
-            let plugin = claude_plugin_with(data_dir, &offers, hooks.as_ref())?;
-            project_roles(
-                data_dir,
-                &plugin.join("agents"),
-                super::native_roles::Target::ClaudePlugin,
-            );
+            let hooks = super::packs::claude_hooks(&super::packs::load(data_dir).0, scope);
+            let target = super::native_roles::Target::ClaudePlugin;
+            let roles = super::native_roles::library(data_dir, scope);
+            let definitions = super::native_roles::definitions(target, &roles);
+            let plugin = claude_plugin_with(data_dir, &offers, hooks.as_ref(), &definitions)?;
+            project_roles(&plugin.join("agents"), target, &roles);
             Ok(Some(plugin))
         }
-        Mount::CodexProject => {
+        Mount::CodexProject { .. } => {
             let Some(cwd) = cwd else { return Ok(None) };
             sync_offers(cwd, &offers, &move_to_trash)?;
             Ok(None)
@@ -913,9 +997,12 @@ pub fn mount(
 }
 
 /// H5: a role projection that fails is logged; the skills still mount.
-fn project_roles(data_dir: &Path, dir: &Path, target: super::native_roles::Target) {
-    let roles = super::native_roles::library(data_dir);
-    if let Err(reason) = super::native_roles::write(dir, target, &roles) {
+fn project_roles(
+    dir: &Path,
+    target: super::native_roles::Target,
+    roles: &[aeroric_protocol::delegation::Role],
+) {
+    if let Err(reason) = super::native_roles::write(dir, target, roles) {
         eprintln!("[aeroric] roles not given as {target:?} subagents: {reason}");
     }
 }

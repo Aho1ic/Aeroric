@@ -3,7 +3,7 @@
 //! shaped like a known kind of key. `$NAME` is a reference and stays readable.
 //! It hides more rather than less.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::LazyLock;
 
@@ -190,6 +190,55 @@ pub(super) fn mask_args(args: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// The keys in a URL: who signs in, what a parameter holds that is named or
+/// written like a key, and a known kind of key wherever it stands.
+fn in_url(url: &str) -> Vec<Range<usize>> {
+    let mut spans: Vec<_> = KNOWN.find_iter(url).map(|m| m.range()).collect();
+    let find =
+        |from: usize, marks: &[char]| url[from..].find(marks).map_or(url.len(), |n| from + n);
+    let scheme = url.find(':').map_or(0, |colon| colon + 1);
+    let host = url.len() - url[scheme..].trim_start_matches(['/', '\\']).len();
+    let host_end = find(host, &['/', '\\', '?', '#']);
+    if let Some(sign) = url[host..host_end].rfind('@') {
+        spans.push(host..host + sign);
+    }
+    let mut at = find(host_end, &['?', '#']);
+    for part in url[at..].split(['?', '#', '&', ';']) {
+        let (name, value) = url::form_urlencoded::parse(part.as_bytes())
+            .next()
+            .unwrap_or_default();
+        let (from, key) = match part.find('=') {
+            Some(sign) => (sign + 1, names_a_secret(&name) || holds_a_key(&value)),
+            None => (0, holds_a_key(&name)),
+        };
+        if key {
+            spans.push(at + from..at + part.len());
+        }
+        at += part.len() + 1;
+    }
+    spans.retain(|span| !span.is_empty());
+    spans
+}
+
+/// A URL with its keys masked; one that holds none stays as it is.
+pub(super) fn mask_url(url: &str) -> String {
+    masked(url, in_url(url))
+}
+
+/// A URL inside a sentence.
+static IN_TEXT: LazyLock<Regex> = LazyLock::new(|| pattern(r#"(?i)\bhttps?://[^\s"'<>()`]+"#));
+
+/// What a harness said of a server, with the keys in the URLs it quotes, the
+/// `secrets` the server was given and whatever is shaped like a key masked.
+pub(crate) fn mask_said(text: &str, secrets: &[String]) -> String {
+    let urls = IN_TEXT.replace_all(text, |found: &regex::Captures| mask_url(&found[0]));
+    mask_output(&urls, secrets)
+}
+
+pub(super) fn url_holds_a_key(url: &str) -> bool {
+    !in_url(url).is_empty()
+}
+
 /// The keys themselves, as written in the arguments, each once.
 pub(super) fn secrets_in_args(args: &[String]) -> BTreeSet<String> {
     let before = std::iter::once(None).chain(args.iter().map(|a| Some(a.as_str())));
@@ -226,6 +275,21 @@ pub(super) fn secrets_in_variable(key: &str, value: &str) -> Vec<String> {
         .collect();
     found.insert(value);
     found.into_iter().map(str::to_string).collect()
+}
+
+/// What must not be shown of request headers: each value, also without its
+/// first word (`Bearer`).
+pub(crate) fn secrets_in_headers(headers: &BTreeMap<String, String>) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    for (name, value) in headers {
+        found.extend(secrets_in_variable(name, value));
+        let value = value.trim();
+        found.insert(value.to_string());
+        if let Some((_, rest)) = value.split_once(char::is_whitespace) {
+            found.insert(rest.trim().to_string());
+        }
+    }
+    found
 }
 
 /// `text` up to `chars` characters. Mask it first: half a key is not

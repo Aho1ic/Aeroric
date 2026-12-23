@@ -42,12 +42,18 @@ impl Scratch {
     }
 
     fn list(&self) -> Vec<HookGroup> {
-        list(&self.0.join("data"), &self.homes(), None).groups
+        self.ask(None)
     }
 
     fn list_in_project(&self) -> Vec<HookGroup> {
-        let project = self.0.join("project");
-        list(&self.0.join("data"), &self.homes(), Some(&project)).groups
+        self.ask(Some(("p1", &self.0.join("project"))))
+    }
+
+    /// With the projects `p1` and `p2` in Aeroric.
+    fn ask(&self, project: Option<(&str, &Path)>) -> Vec<HookGroup> {
+        let registered = ["p1".to_string(), "p2".to_string()];
+        let (data, homes) = (self.0.join("data"), self.homes());
+        list(&data, &homes, project, &registered).groups
     }
 }
 
@@ -248,7 +254,8 @@ fn a_plugin_of_one_project_runs_only_there() {
             "installPath": scratch.0.join("cache/x")}]}}),
     );
     let hook = |project: Option<&Path>| {
-        let groups = list(&scratch.0.join("data"), &scratch.homes(), project).groups;
+        let project = project.map(|folder| ("p1", folder));
+        let groups = scratch.ask(project);
         groups[0].hooks[0].clone()
     };
     let here = hook(Some(&scratch.0.join("project")));
@@ -328,6 +335,47 @@ fn a_pack_that_is_off_or_unconfirmed_runs_nothing() {
     assert!(run_by(a).is_empty() && run_by(b).is_empty());
     assert!(a.note.as_deref().unwrap().contains("还没有确认"));
     assert_eq!(b.note.as_deref(), Some("能力包已停用"));
+}
+
+/// A pack for some projects says so, and is asked about as the project the page
+/// is at, or else as one of its own.
+#[test]
+fn a_limited_packs_hooks_run_in_its_projects() {
+    let scratch = Scratch::new();
+    for (id, projects) in [
+        ("a", vec!["p1"]),
+        ("b", vec!["gone", "p2", "p1"]),
+        ("c", vec![]),
+        ("d", vec!["gone"]),
+    ] {
+        scratch.pack(Pack {
+            id: id.into(),
+            name: id.into(),
+            confirmed: true,
+            enabled: true,
+            projects: Some(projects.iter().map(|p| p.to_string()).collect()),
+            hooks: vec![PackHook {
+                event: "stop".into(),
+                command: "x".into(),
+            }],
+            ..Pack::default()
+        });
+    }
+    let groups = scratch.list();
+    let notes: Vec<_> = groups.iter().map(|g| g.hooks[0].note.clone()).collect();
+    assert!(notes[0].as_deref().unwrap().contains("1 个项目"));
+    assert!(notes[1].as_deref().unwrap().contains("2 个项目"));
+    assert!(notes[2].as_deref().unwrap().contains("没有选中"));
+    assert_eq!(notes[3].as_deref(), Some("选的项目都已移除"));
+    let run = |groups: &[HookGroup]| -> Vec<usize> {
+        groups.iter().map(|g| run_by(&g.hooks[0]).len()).collect()
+    };
+    assert_eq!(run(&groups), [1, 1, 0, 0]);
+    assert_eq!(why(&groups[3].hooks[0], "Claude"), "选的项目都已移除");
+    assert!(why(&groups[0].hooks[0], "Claude（Agent 预设）").contains("共用"));
+    let here = scratch.list_in_project();
+    assert_eq!(run(&here), [1, 1, 0, 0], "a session of p1");
+    assert!(why(&here[3].hooks[0], "Claude").contains("不包括这个项目"));
 }
 
 /// Codex runs a hook only once the user trusted it; what `config.toml` says of

@@ -52,17 +52,17 @@ fn plugin_directories_reject_traversal_and_versions_compare_semantically() {
 
 #[test]
 fn mcp_servers_without_a_command_or_with_bad_env_are_rejected() {
-    let mut env = BTreeMap::new();
-    env.insert("API_KEY".to_string(), "k".to_string());
-    assert!(mcp::validate_server("empty", "  ", &env).is_err());
-    env.insert("BAD=KEY".to_string(), "v".to_string());
-    assert!(
-        mcp::validate_server("badenv", "uvx", &env).is_err(),
-        "env 键含 = 拒绝"
-    );
-    let mut clean = BTreeMap::new();
-    clean.insert("API_KEY".to_string(), "k".to_string());
-    assert!(mcp::validate_server("ok", "uvx", &clean).is_ok());
+    let check = |command: &str, key: &str| {
+        mcp::check_server(&aeroric_protocol::packs::PackServer {
+            name: "x".into(),
+            command: command.into(),
+            env: [(key.to_string(), "k".to_string())].into(),
+            ..Default::default()
+        })
+    };
+    assert!(check("  ", "API_KEY").is_err());
+    assert!(check("uvx", "BAD=KEY").is_err(), "env 键含 = 拒绝");
+    assert!(check("uvx", "API_KEY").is_ok());
 }
 
 #[test]

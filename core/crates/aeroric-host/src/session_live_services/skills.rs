@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use aeroric_core::extensions::catalog;
 use aeroric_core::projects::mutations;
+use aeroric_core::storage::Record;
 use aeroric_protocol::envelope::{Frame, Request};
 use aeroric_protocol::skills as wire;
 use serde_json::json;
@@ -30,9 +31,8 @@ struct CatalogParams {
 }
 
 /// A registered project's folder; never a path the caller makes up.
-fn project_dir(live: &Live, project_id: &str) -> Option<PathBuf> {
-    aeroric_core::storage::load_projects(&live.context)
-        .ok()?
+fn project_dir(projects: &[Record], project_id: &str) -> Option<PathBuf> {
+    projects
         .iter()
         .find(|record| mutations::text(record, "id") == Some(project_id))
         .and_then(|record| mutations::text(record, "path"))
@@ -40,17 +40,26 @@ fn project_dir(live: &Live, project_id: &str) -> Option<PathBuf> {
 }
 
 /// `skills.catalog {projectId?}`: with a project, its own skill folders and
-/// learned skills count too.
+/// learned skills count too, and the packs that are limited to it.
 fn skills_catalog(live: &Live, request: &Request) -> Frame {
     let p: CatalogParams = match params(request) {
         Ok(p) => p,
         Err(frame) => return *frame,
     };
-    let cwd = p.project_id.as_deref().and_then(|id| project_dir(live, id));
+    let projects = aeroric_core::storage::load_projects(&live.context).unwrap_or_default();
+    let ids = projects
+        .iter()
+        .filter_map(|record| mutations::text(record, "id"));
+    let ids: Vec<String> = ids.map(str::to_string).collect();
+    let project = p
+        .project_id
+        .as_deref()
+        .and_then(|id| Some((id, project_dir(&projects, id)?)));
     let home = aeroric_core::settings::home_dir();
     let skills = catalog::catalog(
         live.context.paths.data_dir(),
-        cwd.as_deref(),
+        project.as_ref().map(|(id, dir)| (*id, dir.as_path())),
+        &ids,
         home.as_deref(),
     );
     ok(request, json!({ "skills": skills }))

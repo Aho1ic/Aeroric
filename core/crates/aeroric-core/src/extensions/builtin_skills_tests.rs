@@ -255,12 +255,23 @@ fn learned_skills_are_offered_where_they_belong() {
         std::fs::read_link(home.join("skills/learned-abc123")).unwrap(),
         skill
     );
-    let plugin = mount(&data, "claude", Some(&project), Mount::ClaudePlugin)
-        .unwrap()
-        .unwrap();
+    let plugin = mount(
+        &data,
+        "claude",
+        Some(&project),
+        Mount::ClaudePlugin { project: None },
+    )
+    .unwrap()
+    .unwrap();
     assert!(plugin.join("skills/learned-abc123/SKILL.md").is_file());
     git_init(&project);
-    mount(&data, "codex", Some(&project), Mount::CodexProject).unwrap();
+    mount(
+        &data,
+        "codex",
+        Some(&project),
+        Mount::CodexProject { project: None },
+    )
+    .unwrap();
     let copy = project.join(".agents/skills/learned-abc123");
     assert_eq!(
         std::fs::read_to_string(copy.join(MARKER)).unwrap(),
@@ -303,7 +314,13 @@ fn a_configured_codex_gets_learned_skills_in_its_project_only() {
         "a shared home gets none"
     );
     // A direct Codex session left built-in copies here.
-    mount(&data, "codex", Some(&project), Mount::CodexProject).unwrap();
+    mount(
+        &data,
+        "codex",
+        Some(&project),
+        Mount::CodexProject { project: None },
+    )
+    .unwrap();
     let builtin = project_copies(&project).len();
     mount(&data, "codex", Some(&project), Mount::CodexProjectLearned).unwrap();
     let copy = project.join(".agents/skills/learned-cfg001");
@@ -454,4 +471,169 @@ fn the_command_line_skill_goes_only_where_the_tools_do_not() {
         );
     }
     std::fs::remove_dir_all(&data).ok();
+}
+
+/// A pack with one of everything that is mounted, for the project `p1` only.
+fn limited_pack(data: &Path) {
+    let pack = data.join("packs/team");
+    std::fs::create_dir_all(pack.join("skills/triage")).unwrap();
+    std::fs::write(
+        pack.join("skills/triage/SKILL.md"),
+        "---\nname: triage\ndescription: x\n---\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pack.join("pack.json"),
+        serde_json::json!({
+            "id": "team", "name": "团队包", "confirmed": true, "projects": ["p1"],
+            "skills": ["triage"],
+            "commands": [{"name": "standup", "body": "写日报"}],
+            "roles": [{"id": "triager", "name": "分拣", "permission": "ask"}],
+            "hooks": [{"event": "sessionStart", "command": "echo hi"}],
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
+
+/// 2026-12-23: a pack for one project reaches that project's direct sessions and
+/// no other's, and never a folder that several projects' sessions read.
+#[test]
+fn a_limited_pack_is_mounted_for_its_project_only() {
+    let data = temp();
+    limited_pack(&data);
+    let plugin = |project: Option<&str>| {
+        mount(&data, "claude", None, Mount::ClaudePlugin { project })
+            .unwrap()
+            .unwrap()
+    };
+    let own = plugin(Some("p1"));
+    let holds = |plugin: &Path| {
+        [
+            "skills/triage",
+            "skills/standup",
+            "agents/triager.md",
+            "hooks/hooks.json",
+        ]
+        .map(|at| plugin.join(at).exists())
+    };
+    assert_eq!(holds(&own), [true; 4]);
+    for other in [Some("p2"), None] {
+        assert_eq!(holds(&plugin(other)), [false; 4], "{other:?}");
+    }
+    assert_eq!(holds(&own), [true; 4], "the other's launch left it alone");
+
+    for harness in ["claude", "codex", "omp", "dsh"] {
+        let home = temp();
+        let project = (harness != "codex").then(temp);
+        mount(&data, harness, project.as_deref(), Mount::Home(&home)).unwrap();
+        // Not looked for by name: the user of this Mac can have their own of any.
+        assert!(home.join("skills").is_dir(), "{harness}");
+        for ours in ["skills/triage", "skills/standup"] {
+            assert!(!home.join(ours).exists(), "{harness} {ours}");
+        }
+        assert!(!home.join("agents/aeroric-triager.md").exists());
+    }
+
+    for (project, given) in [("p1", true), ("p2", false)] {
+        let folder = temp();
+        git_init(&folder);
+        let direct = Mount::CodexProject {
+            project: Some(project),
+        };
+        mount(&data, "codex", Some(&folder), direct).unwrap();
+        for ours in ["triage", "standup"] {
+            assert_eq!(
+                project_copies(&folder).contains(ours),
+                given,
+                "{project} {ours}"
+            );
+        }
+        let preset = temp();
+        git_init(&preset);
+        mount(&data, "codex", Some(&preset), Mount::CodexProjectLearned).unwrap();
+        assert!(!project_copies(&preset).contains("triage"));
+    }
+    std::fs::remove_dir_all(&data).ok();
+}
+
+/// Two sessions whose roles alone differ do not share a plugin folder: each
+/// launch would rewrite the other's `agents/`.
+#[test]
+fn the_roles_count_in_the_plugins_name() {
+    let data = temp();
+    let pack = data.join("packs/team");
+    std::fs::create_dir_all(&pack).unwrap();
+    let write = |name: &str| {
+        let text = serde_json::json!({
+            "id": "team", "name": "团队包", "projects": ["p1"],
+            "roles": [{"id": "triager", "name": name, "permission": "ask"}],
+        });
+        std::fs::write(pack.join("pack.json"), text.to_string()).unwrap();
+    };
+    let plugin = |project: &str| {
+        let project = Some(project);
+        mount(&data, "claude", None, Mount::ClaudePlugin { project })
+            .unwrap()
+            .unwrap()
+    };
+    write("分拣");
+    let (first, other) = (plugin("p1"), plugin("p2"));
+    assert_ne!(first, other);
+    assert!(first.join("agents/triager.md").is_file());
+    assert!(!other.join("agents/triager.md").exists());
+    assert_eq!(plugin("p1"), first, "the same roles, the same folder");
+    write("改了名");
+    assert_ne!(plugin("p1"), first);
+    std::fs::remove_dir_all(&data).ok();
+}
+
+/// The copies a direct Codex session made of a pack's skills leave a project the
+/// pack is not for; one that is, the built-in ones and the user's own stay.
+#[test]
+fn copies_of_a_pack_leave_a_project_it_is_not_for() {
+    let (data, project) = (temp(), temp());
+    limited_pack(&data);
+    git_init(&project);
+    let direct = Mount::CodexProject {
+        project: Some("p1"),
+    };
+    mount(&data, "codex", Some(&project), direct).unwrap();
+    let own = project.join(".agents/skills/mine");
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::write(own.join("SKILL.md"), "x").unwrap();
+    let all = project_copies(&project);
+    let gone = std::cell::RefCell::new(Vec::new());
+    let drop_for = |id: &str| {
+        let (packs, _) = crate::extensions::packs::load(&data);
+        drop_closed_copies(&data, &packs, &project, id, &|dir| {
+            let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+            gone.borrow_mut().push(name);
+            std::fs::remove_dir_all(dir).map_err(|e| e.to_string())
+        })
+        .unwrap();
+    };
+    drop_for("p1");
+    assert_eq!(
+        (project_copies(&project), gone.borrow().len()),
+        (all.clone(), 0)
+    );
+    drop_for("p2");
+    assert_eq!(*gone.borrow(), ["standup", "triage"]);
+    assert_eq!(project_copies(&project).len(), all.len() - 2);
+    assert!(own.join("SKILL.md").is_file());
+    let exclude = std::fs::read_to_string(project.join(".git/info/exclude")).unwrap();
+    assert!(!exclude.contains("triage"), "{exclude}");
+
+    // A pack that was removed is for nobody.
+    let direct = Mount::CodexProject {
+        project: Some("p1"),
+    };
+    mount(&data, "codex", Some(&project), direct).unwrap();
+    std::fs::remove_dir_all(data.join("packs/team")).unwrap();
+    drop_for("p1");
+    assert_eq!(project_copies(&project).len(), all.len() - 2);
+    for dir in [&data, &project] {
+        std::fs::remove_dir_all(dir).ok();
+    }
 }

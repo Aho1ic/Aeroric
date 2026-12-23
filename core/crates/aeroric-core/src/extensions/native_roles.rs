@@ -15,6 +15,8 @@ use std::path::Path;
 use aeroric_protocol::delegation::{AgentChoice, Role, Workspace};
 use aeroric_protocol::tools::{ToolScope, AERORIC_TOOLS};
 
+use super::packs::Scope;
+
 /// Marks a definition file as Aeroric's; only marked files are replaced or
 /// removed, anything else in the folder is left alone.
 pub const MARKER: &str = "<!-- aeroric-role -->";
@@ -155,14 +157,19 @@ pub fn definition(target: Target, role: &Role) -> String {
     out
 }
 
-/// Keep `dir` holding exactly the projectable `roles` as Aeroric's marked
-/// files; returns the names written. Unmarked files are never touched.
-pub fn write(dir: &Path, target: Target, roles: &[Role]) -> Result<Vec<String>, String> {
-    let wanted: Vec<(String, String)> = roles
+/// The definition files of the projectable `roles`: each one's name and text.
+pub(super) fn definitions(target: Target, roles: &[Role]) -> Vec<(String, String)> {
+    roles
         .iter()
         .filter(|role| not_projected(role).is_none() && !file_id(role).is_empty())
         .map(|role| (name(target, role), definition(target, role)))
-        .collect();
+        .collect()
+}
+
+/// Keep `dir` holding exactly the projectable `roles` as Aeroric's marked
+/// files; returns the names written. Unmarked files are never touched.
+pub fn write(dir: &Path, target: Target, roles: &[Role]) -> Result<Vec<String>, String> {
+    let wanted = definitions(target, roles);
     if wanted.is_empty() && !dir.exists() {
         return Ok(Vec::new());
     }
@@ -190,12 +197,13 @@ pub fn write(dir: &Path, target: Target, roles: &[Role]) -> Result<Vec<String>, 
 }
 
 /// The role library a data folder holds (built-ins and the user's own),
-/// with H6's capability packs' roles whose id it does not have yet.
-pub fn library(data_dir: &Path) -> Vec<Role> {
+/// with H6's capability packs' roles whose id it does not have yet, those that
+/// are open to `scope`.
+pub fn library(data_dir: &Path, scope: Scope) -> Vec<Role> {
     let mut roles =
         crate::sessions::live::delegation::roles::list(Some(&data_dir.join("delegations")));
     let (packs, _) = super::packs::load(data_dir);
-    let extra: Vec<Role> = super::packs::roles(&packs, &roles)
+    let extra: Vec<Role> = super::packs::roles(&packs, &roles, scope)
         .into_iter()
         .filter(|(_, _, state)| state.is_ok())
         .map(|(_, role, _)| role)

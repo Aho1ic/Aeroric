@@ -340,6 +340,18 @@ pub(crate) fn resolve_launch_input(context: &CoreContext, agent: &str) -> Launch
     LaunchInput::new(agent)
 }
 
+/// The managed home of an omp that is not started for an Agent configuration.
+pub(crate) fn omp_home(
+    data_dir: &std::path::Path,
+    agent: &str,
+) -> Result<std::path::PathBuf, String> {
+    let homes = data_dir.join("agent-homes");
+    if agent == "omp" {
+        return Ok(homes.join("omp"));
+    }
+    aeroric_core::settings::agent_config_roots::custom_home(agent, || Ok(homes))
+}
+
 /// The built-in omp runs in `agent-homes/omp`; a custom omp profile in its own
 /// `agent-homes/<id>`, where its models.yml was written — launching it in the
 /// built-in home silently dropped the profile's gateway. When that models.yml
@@ -351,12 +363,7 @@ pub(crate) fn omp_agent_env_for(
     agent: &str,
     settings: Option<&serde_json::Map<String, Value>>,
 ) -> Result<Vec<(String, String)>, String> {
-    let homes = data_dir.join("agent-homes");
-    let home = if agent == "omp" {
-        homes.join("omp")
-    } else {
-        aeroric_core::settings::agent_config_roots::custom_home(agent, || Ok(homes.clone()))?
-    };
+    let home = omp_home(data_dir, agent)?;
     std::fs::create_dir_all(&home)
         .map_err(|e| format!("cannot prepare managed agent home {}: {e}", home.display()))?;
     let mut env = vec![(

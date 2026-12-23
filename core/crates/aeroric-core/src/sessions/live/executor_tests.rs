@@ -1,4 +1,5 @@
 use super::*;
+use crate::context::{MemorySecrets, SecretKey};
 use crate::sessions::live::codex::fake::{launched, launcher, until, Peer, Sink};
 use crate::tasks::{PermissionMode, TaskStatus};
 use serde_json::json;
@@ -695,7 +696,8 @@ async fn a_launch_is_given_the_trusted_packs_servers() {
         std::fs::write(at.join("pack.json"), serde_json::to_string(&p).unwrap()).unwrap();
     }
     s.executor.tool_log().set_dir(data.clone());
-    s.executor.set_packs_dir(data.clone());
+    s.executor
+        .set_packs(data.clone(), Arc::new(MemorySecrets::default()));
     s.executor
         .set_context_program("aeroric-cli".into(), "/d".into());
     s.executor
@@ -1385,4 +1387,445 @@ async fn recall_and_learned_skills_follow_their_tiers() {
     tiers.revert(&skill).unwrap();
     assert!(s.executor.default_skills("t1").is_empty(), "退回 to 候选");
     std::fs::remove_dir_all(&data).ok();
+}
+
+/// Which harness, and whether through an Agent preset.
+type Place = (ProtocolFamily, bool);
+const PLACES: [Place; 6] = [
+    (ProtocolFamily::Claude, false),
+    (ProtocolFamily::Claude, true),
+    (ProtocolFamily::Codex, false),
+    (ProtocolFamily::Codex, true),
+    (ProtocolFamily::Omp, true),
+    (ProtocolFamily::Dsh, true),
+];
+
+/// What the harnesses of a launch have by themselves.
+#[derive(Clone, Default)]
+struct Own {
+    /// The folder of the user's Codex, and of an Agent configuration's.
+    codex: Option<std::path::PathBuf>,
+    preset: Option<std::path::PathBuf>,
+    /// omp's variables.
+    omp: BTreeSet<String>,
+}
+
+/// Sends each family to its driver and keeps what a process was started with.
+struct EveryRoute {
+    own: Own,
+    /// Whether the settings of a Codex, or omp's variables, were asked for.
+    asked: Mutex<bool>,
+    codex: Launcher,
+    claude: Mutex<Option<String>>,
+    omp: Mutex<Option<Vec<aeroric_protocol::packs::PackServer>>>,
+    dsh: mpsc::UnboundedSender<DshPeer>,
+}
+
+/// What the driver writes, and where an answer goes.
+type DshPeer = (
+    mpsc::UnboundedReceiver<String>,
+    mpsc::UnboundedSender<String>,
+);
+
+struct Kept(Arc<EveryRoute>);
+
+impl Routing for Kept {
+    fn route(&self, family: ProtocolFamily, agent: &str, config: Option<&str>) -> Option<Route> {
+        let (agent, config) = (agent.to_string(), config.map(str::to_string));
+        Some(match (family, config) {
+            (ProtocolFamily::Codex, Some(id)) => Route::Codex(ServerKey::Config(id)),
+            (ProtocolFamily::Codex, None) => Route::Codex(ServerKey::Agent(agent)),
+            (ProtocolFamily::Claude, config) => Route::Claude(ClaudeKey { agent, config }),
+            (ProtocolFamily::Omp, config) => Route::Omp(OmpKey { agent, config }),
+            (family, config) => Route::Acp(AcpKey {
+                family,
+                agent,
+                config,
+            }),
+        })
+    }
+    fn codex_launcher(&self, _key: &ServerKey) -> Launcher {
+        Arc::clone(&self.0.codex)
+    }
+    fn codex_home(&self, key: &ServerKey) -> Option<std::path::PathBuf> {
+        *self.0.asked.lock() = true;
+        match key {
+            ServerKey::Config(_) => self.0.own.preset.clone(),
+            _ => self.0.own.codex.clone(),
+        }
+    }
+    fn omp_variables(&self, _key: &OmpKey, _cwd: &str) -> BTreeSet<String> {
+        *self.0.asked.lock() = true;
+        self.0.own.omp.clone()
+    }
+    fn claude_launcher(&self, _key: &ClaudeKey) -> ClaudeLauncher {
+        let kept = Arc::clone(&self.0);
+        Arc::new(
+            move |start: &crate::sessions::live::claude::driver::ClaudeStart| {
+                *kept.claude.lock() = Some(start.mcp_config.clone().unwrap_or_default());
+                Err("no claude in this test".to_string())
+            },
+        )
+    }
+    fn omp_launcher(&self, _key: &OmpKey) -> OmpLauncher {
+        let kept = Arc::clone(&self.0);
+        Arc::new(
+            move |start: &crate::sessions::live::omp::driver::OmpStart| {
+                *kept.omp.lock() = Some(start.pack_servers.clone());
+                Err("no omp in this test".to_string())
+            },
+        )
+    }
+    fn acp_launcher(&self, _key: &AcpKey) -> AcpLauncher {
+        let kept = Arc::clone(&self.0);
+        Arc::new(move |_: &crate::sessions::live::acp::driver::AcpStart| {
+            use crate::sessions::live::codex::rpc::Transport;
+            let (transport, from_client, to_client) = Transport::pair();
+            let _ = kept.dsh.send((from_client, to_client));
+            Ok((transport, None))
+        })
+    }
+}
+
+/// One launch's servers from the packs, by name, as the harness was given them,
+/// and what the kept list says of each.
+struct Given {
+    servers: serde_json::Map<String, serde_json::Value>,
+    items: Vec<aeroric_protocol::packs::PackItem>,
+    asked: bool,
+}
+
+impl Given {
+    fn names(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = self.servers.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        names
+    }
+
+    fn said_of(&self, name: &str) -> (bool, &str) {
+        let item = self.items.iter().find(|i| i.name == name).unwrap();
+        (item.ready, item.basis.as_str())
+    }
+}
+
+/// Launch a session of `project` in `cwd` at one of the six places.
+async fn launch_at(
+    (family, preset): Place,
+    data: &std::path::Path,
+    secrets: Arc<dyn SecretStore>,
+    own: &Own,
+    project: &str,
+    cwd: &std::path::Path,
+) -> Given {
+    let (codex, mut codex_peers) = launcher();
+    let (dsh, mut dsh_peers) = mpsc::unbounded_channel();
+    let kept = Arc::new(EveryRoute {
+        own: own.clone(),
+        asked: Mutex::default(),
+        codex,
+        claude: Mutex::default(),
+        omp: Mutex::default(),
+        dsh,
+    });
+    let executor = StructuredExecutor::new(
+        Arc::new(Inner::default()) as Arc<dyn TaskExecutor>,
+        Arc::new(Kept(Arc::clone(&kept))),
+        Arc::new(Sink::default()) as Arc<dyn LiveStatusSink>,
+        tokio::runtime::Handle::current(),
+    );
+    let logs = std::env::temp_dir().join(format!("aeroric-exec-log-{}", uuid::Uuid::new_v4()));
+    executor.tool_log().set_dir(logs.clone());
+    executor.set_packs(data.to_path_buf(), secrets);
+    executor
+        .launch(&LaunchRequest {
+            project_id: project.into(),
+            agent_config_id: preset.then(|| "preset".to_string()),
+            working_directory: WorkingDirectory::Local {
+                path: cwd.to_string_lossy().into_owned(),
+            },
+            ..launch("t1", family)
+        })
+        .unwrap();
+    let by_name = |servers: &serde_json::Value| servers.as_object().cloned().unwrap_or_default();
+    let servers = match family {
+        ProtocolFamily::Codex => {
+            let mut peer = launched(&mut codex_peers).await;
+            peer.handshake().await;
+            let start = peer.expect("thread/start").await;
+            by_name(&start["params"]["config"]["mcp_servers"])
+        }
+        ProtocolFamily::Claude => {
+            let started = Arc::clone(&kept);
+            until("claude", move || started.claude.lock().is_some()).await;
+            let config = kept.claude.lock().clone().unwrap();
+            let config: serde_json::Value = serde_json::from_str(&config).unwrap_or_default();
+            by_name(&config["mcpServers"])
+        }
+        ProtocolFamily::Omp => {
+            let started = Arc::clone(&kept);
+            until("omp", move || started.omp.lock().is_some()).await;
+            let given = kept.omp.lock().clone().unwrap();
+            let entry = |server: &aeroric_protocol::packs::PackServer| {
+                (server.name.clone(), json!(server.headers))
+            };
+            given.iter().map(entry).collect()
+        }
+        ProtocolFamily::Dsh => {
+            let (mut from_client, to_client) = dsh_peers.recv().await.unwrap();
+            let init: serde_json::Value =
+                serde_json::from_str(&from_client.recv().await.unwrap()).unwrap();
+            let answer = json!({"jsonrpc": "2.0", "id": init["id"], "result":
+                {"protocolVersion": 1, "agentCapabilities": {"mcpCapabilities": {"http": true}}}});
+            to_client.send(answer.to_string()).unwrap();
+            let new: serde_json::Value =
+                serde_json::from_str(&from_client.recv().await.unwrap()).unwrap();
+            let given = new["params"]["mcpServers"].as_array().unwrap().clone();
+            let entry =
+                |server: serde_json::Value| (server["name"].as_str().unwrap().to_string(), server);
+            given.into_iter().map(entry).collect()
+        }
+    };
+    let items = executor.tool_log().latest("t1").unwrap().packs;
+    std::fs::remove_dir_all(&logs).ok();
+    let asked = *kept.asked.lock();
+    Given {
+        servers,
+        items,
+        asked,
+    }
+}
+
+/// Two packs: `everywhere` with the command `gh` and the keyed URL `web`, and
+/// `only` with `db`, for the project `p1`.
+fn two_packs() -> (std::path::PathBuf, Arc<dyn SecretStore>) {
+    let data = std::env::temp_dir().join(format!("aeroric-exec-two-{}", uuid::Uuid::new_v4()));
+    for pack in [
+        json!({"id": "everywhere", "name": "everywhere", "confirmed": true, "mcpServers": [
+            {"name": "gh", "command": "/bin/sh"},
+            {"name": "web", "command": "", "url": "https://mcp.example.com/mcp",
+             "headers": {"X-Key": ""}, "secretRef": "r1"},
+        ]}),
+        json!({"id": "only", "name": "only", "confirmed": true, "projects": ["p1"],
+            "mcpServers": [{"name": "db", "command": "/bin/sh"}]}),
+    ] {
+        let at = data.join("packs").join(pack["id"].as_str().unwrap());
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::write(at.join("pack.json"), pack.to_string()).unwrap();
+    }
+    let secrets = MemorySecrets::with(&[("mcp-server:r1:headers", r#"{"X-Key": "h-secret"}"#)]);
+    (data, Arc::new(secrets))
+}
+
+/// 2026-12-23: at all six places a session is given the packs open to its
+/// project, by the project's id and not its folder, and a URL server with the
+/// key the vault holds; the kept list says the same.
+#[tokio::test]
+async fn every_route_is_given_its_projects_packs_with_their_keys() {
+    let (data, secrets) = two_packs();
+    let cwd = data.join("work");
+    std::fs::create_dir_all(&cwd).unwrap();
+    for place in PLACES {
+        for (project, names) in [("p1", vec!["db", "gh", "web"]), ("p2", vec!["gh", "web"])] {
+            let own = Own::default();
+            let given = launch_at(place, &data, Arc::clone(&secrets), &own, project, &cwd).await;
+            assert_eq!(given.names(), names, "{place:?} {project}");
+            assert!(
+                given.servers["web"].to_string().contains("h-secret"),
+                "{place:?}"
+            );
+            assert_eq!(given.said_of("db").0, project == "p1", "{place:?}");
+            assert!(!format!("{:?}", given.items).contains("h-secret"));
+        }
+    }
+    std::fs::remove_dir_all(&data).ok();
+}
+
+/// A vault that cannot be read, or that lost the entry: the server is left out
+/// and says why, never started without its key; the session starts.
+#[tokio::test]
+async fn a_server_whose_key_cannot_be_read_is_not_given() {
+    struct Locked;
+    impl SecretStore for Locked {
+        fn get(&self, _: &SecretKey) -> Result<Option<String>, String> {
+            Err("locked".into())
+        }
+        fn set(&self, _: &SecretKey, _: &str) -> Result<(), String> {
+            Err("locked".into())
+        }
+        fn delete(&self, _: &SecretKey) -> Result<(), String> {
+            Err("locked".into())
+        }
+    }
+    let (data, _) = two_packs();
+    let stores: [Arc<dyn SecretStore>; 2] = [Arc::new(Locked), Arc::new(MemorySecrets::default())];
+    for secrets in stores {
+        for place in PLACES {
+            let own = Own::default();
+            let given = launch_at(place, &data, Arc::clone(&secrets), &own, "p2", &data).await;
+            assert_eq!(given.names(), ["gh"], "{place:?}");
+            assert_eq!(
+                given.said_of("web"),
+                (false, "请求头 X-Key 的值不在这台 Mac 的凭据库里，要重新填"),
+                "{place:?}"
+            );
+        }
+    }
+    std::fs::remove_dir_all(&data).ok();
+}
+
+/// Codex merges a server of ours into its own of that name: such a one is not
+/// given. Its own are those of the folder it runs in, the user's or an Agent
+/// configuration's, and those of the project; no other harness asks.
+#[tokio::test]
+async fn a_name_codex_already_has_is_left_to_it() {
+    let (data, secrets) = two_packs();
+    let project = data.join("project");
+    let own = Own {
+        codex: Some(data.join("user")),
+        preset: Some(data.join("preset")),
+        ..Own::default()
+    };
+    for (dir, name) in [
+        (data.join("user"), "gh"),
+        (data.join("preset"), "web"),
+        (project.join(".codex"), "db"),
+    ] {
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = format!("[mcp_servers.{name}]\nurl = \"https://x.dev\"\n");
+        std::fs::write(dir.join("config.toml"), text).unwrap();
+    }
+    for place in PLACES {
+        let given = launch_at(place, &data, Arc::clone(&secrets), &own, "p1", &project).await;
+        let (names, left): (&[&str], &[&str]) = match place {
+            (ProtocolFamily::Codex, false) => (&["web"], &["db", "gh"]),
+            (ProtocolFamily::Codex, true) => (&["gh"], &["db", "web"]),
+            _ => (&["db", "gh", "web"], &[]),
+        };
+        assert_eq!(given.names(), names, "{place:?}");
+        for name in left {
+            assert_eq!(
+                given.said_of(name),
+                (false, "你的 Codex 里已有同名的服务器，用你自己的"),
+                "{place:?} {name}"
+            );
+        }
+        let looks = matches!(place.0, ProtocolFamily::Codex | ProtocolFamily::Omp);
+        assert_eq!(given.asked, looks, "{place:?}");
+    }
+    std::fs::remove_dir_all(&data).ok();
+}
+
+/// omp takes a header that is the name of one of its variables as what is in
+/// that variable, and would send it to the server: omp is not given that one.
+#[tokio::test]
+async fn omp_is_not_given_a_header_that_names_its_variable() {
+    let (data, _) = two_packs();
+    let named = MemorySecrets::with(&[("mcp-server:r1:headers", r#"{"X-Key": "OPENAI_API_KEY"}"#)]);
+    let secrets: Arc<dyn SecretStore> = Arc::new(named);
+    let own = Own {
+        omp: BTreeSet::from(["OPENAI_API_KEY".to_string()]),
+        ..Own::default()
+    };
+    for place in PLACES {
+        let given = launch_at(place, &data, Arc::clone(&secrets), &own, "p2", &data).await;
+        if place.0 != ProtocolFamily::Omp {
+            assert_eq!(given.names(), ["gh", "web"], "{place:?}");
+            continue;
+        }
+        assert_eq!(given.names(), ["gh"]);
+        let (ready, why) = given.said_of("web");
+        assert!(!ready && why.contains("请求头 X-Key"), "{why}");
+        assert!(!why.contains("OPENAI"), "{why}");
+    }
+    std::fs::remove_dir_all(&data).ok();
+}
+
+/// A direct Codex session leaves copies of a limited pack's skills in the
+/// project. The other harnesses that read that folder no longer find them once
+/// the pack is for other projects.
+#[tokio::test]
+async fn copies_of_a_pack_taken_from_the_project_are_gone_before_a_launch() {
+    use crate::extensions::builtin_skills;
+    let (data, secrets) = two_packs();
+    let pack = data.join("packs/skills");
+    std::fs::create_dir_all(pack.join("skills/triage")).unwrap();
+    std::fs::write(
+        pack.join("skills/triage/SKILL.md"),
+        "---\nname: triage\n---\n",
+    )
+    .unwrap();
+    let limit = |project: &str| {
+        let manifest = json!({"id": "skills", "name": "skills", "projects": [project],
+            "skills": ["triage"]});
+        std::fs::write(pack.join("pack.json"), manifest.to_string()).unwrap();
+    };
+    let own = Own::default();
+    for place in PLACES {
+        let cwd = data.join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&cwd).unwrap();
+        limit("p1");
+        let direct = builtin_skills::Mount::CodexProject {
+            project: Some("p1"),
+        };
+        builtin_skills::mount(&data, "codex", Some(&cwd), direct).unwrap();
+        let copies = builtin_skills::project_copies(&cwd);
+        assert!(copies.contains("triage"));
+
+        launch_at(place, &data, Arc::clone(&secrets), &own, "p1", &cwd).await;
+        assert_eq!(builtin_skills::project_copies(&cwd), copies, "{place:?}");
+
+        limit("p2");
+        launch_at(place, &data, Arc::clone(&secrets), &own, "p1", &cwd).await;
+        let mut left = copies.clone();
+        // Claude does not read the folder.
+        if place.0 != ProtocolFamily::Claude {
+            left.remove("triage");
+        }
+        assert_eq!(builtin_skills::project_copies(&cwd), left, "{place:?}");
+    }
+    std::fs::remove_dir_all(&data).ok();
+}
+
+/// Whose skills a launch is kept with: only a direct Claude or Codex session
+/// has a place of its own, whatever its project.
+#[test]
+fn only_a_direct_claude_or_codex_has_its_projects_skills() {
+    let (agent, config) = ("x".to_string(), Some("c".to_string()));
+    let own = Scope::Session(Some("p1"));
+    for (route, scope) in [
+        (Route::Codex(ServerKey::Agent(agent.clone())), own),
+        (Route::Codex(ServerKey::Config("c".into())), Scope::Shared),
+        (
+            Route::Claude(ClaudeKey {
+                agent: agent.clone(),
+                config: None,
+            }),
+            own,
+        ),
+        (
+            Route::Claude(ClaudeKey {
+                agent: agent.clone(),
+                config,
+            }),
+            Scope::Shared,
+        ),
+        (
+            Route::Omp(OmpKey {
+                agent: agent.clone(),
+                config: None,
+            }),
+            Scope::Shared,
+        ),
+        (
+            Route::Acp(AcpKey {
+                family: ProtocolFamily::Dsh,
+                agent,
+                config: None,
+            }),
+            Scope::Shared,
+        ),
+    ] {
+        let said = Scope::of(route.family(), route.managed_home(), Some("p1"));
+        assert_eq!(said, scope, "{route:?}");
+    }
 }

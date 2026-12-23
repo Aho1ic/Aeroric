@@ -1460,3 +1460,101 @@ fn pack_servers_go_beside_the_context_server() {
     assert_eq!(config["mcp_servers"]["aeroric_context"]["required"], true);
     assert_eq!(config["mcp_servers"]["github"]["command"], "gh");
 }
+
+/// 2026-12-23: the exact entry for a command and for a URL. An `args`, `env` or
+/// `type` beside a `url`, even an empty one, would refuse the whole session.
+#[test]
+fn a_pack_server_is_given_in_the_shape_codex_takes() {
+    let web = |headers: &[(&str, &str)]| aeroric_protocol::packs::PackServer {
+        name: "web".into(),
+        url: Some("https://mcp.example.com/mcp".into()),
+        headers: headers
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect(),
+        secret_ref: Some("ref".into()),
+        enabled: true,
+        ..Default::default()
+    };
+    let command = aeroric_protocol::packs::PackServer {
+        name: "github".into(),
+        command: "gh-mcp".into(),
+        args: vec!["--stdio".into()],
+        env: [("GH_TOKEN".to_string(), "t".to_string())].into(),
+        enabled: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        super::pack_entry(&command),
+        json!({"command": "gh-mcp", "args": ["--stdio"], "env": {"GH_TOKEN": "t"}})
+    );
+    assert_eq!(
+        super::pack_entry(&web(&[("X-Key", "h-secret")])),
+        json!({"url": "https://mcp.example.com/mcp",
+            "http_headers": {"X-Key": "h-secret"}, "enabled": true})
+    );
+    assert_eq!(
+        super::pack_entry(&web(&[])),
+        json!({"url": "https://mcp.example.com/mcp", "http_headers": {}, "enabled": true})
+    );
+}
+
+/// The user can add a server to their own Codex while a session is released:
+/// opened again, it is asked with ours of that name left out, or Codex would
+/// refuse it, or send the user's key to our URL. It is said once.
+#[tokio::test]
+async fn a_name_codex_got_since_the_launch_is_left_out_when_it_resumes() {
+    let mut h = start(spec());
+    let server = |name: &str| PackServer {
+        name: name.into(),
+        command: "x-mcp".into(),
+        enabled: true,
+        ..Default::default()
+    };
+    h.session
+        .set_pack_servers(vec![server("linear"), server("github")]);
+    let own: Arc<Mutex<BTreeSet<String>>> = Arc::default();
+    let asked = Arc::clone(&own);
+    h.session
+        .compare_with(Arc::new(move || asked.lock().clone()));
+    let given = |request: &Value| -> Vec<String> {
+        let servers = request["params"]["config"]["mcp_servers"].as_object();
+        let names: BTreeSet<String> = servers
+            .into_iter()
+            .flat_map(|s| s.keys().cloned())
+            .collect();
+        names.into_iter().collect()
+    };
+    let said = |h: &Harness| -> Vec<String> {
+        let notices = h.log.recent_notices(9).into_iter();
+        let text = notices.filter_map(|update| match update.kind {
+            SessionUpdateKind::Notice { message, .. } => Some(message),
+            _ => None,
+        });
+        text.collect()
+    };
+
+    h.session.attach().unwrap();
+    let mut peer = launched(&mut h.peers).await;
+    peer.handshake().await;
+    let start = peer.expect("thread/start").await;
+    assert_eq!(given(&start), ["github", "linear"]);
+    peer.reply(&start, json!({"thread": {"id": "th1"}}));
+    let sink = Arc::clone(&h.sink);
+    until("open", move || sink.last_status() == Some(TaskStatus::Done)).await;
+    assert!(said(&h).is_empty());
+
+    own.lock().insert("linear".into());
+    for _ in 0..2 {
+        h.session.suspend();
+        let released = peer.expect("thread/unsubscribe").await;
+        peer.reply(&released, json!({"status": "unsubscribed"}));
+        h.session.attach().unwrap();
+        let resume = peer.expect("thread/resume").await;
+        assert_eq!(given(&resume), ["github"]);
+        peer.reply(&resume, json!({"thread": {"id": "th1"}}));
+        let notices = said(&h);
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].contains("linear") && notices[0].contains("用你自己的"));
+    }
+}

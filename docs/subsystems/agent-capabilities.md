@@ -193,17 +193,17 @@ Aeroric 的 Context 工具（记忆、Wiki、黑板、委派、计划提议、�
 | Harness | 写到哪里 |
 |---|---|
 | Claude | 本次启动的 `--mcp-config`，和 Aeroric 工具服务器在同一份配置里。配置写进本进程的私有文件（0600），进程结束时删掉，不放命令行参数，因为里面可能有服务器的密钥 |
-| Codex | `thread/start` 的 `config.mcp_servers` |
-| OMP | 受管目录的 `mcp.json`。Aeroric 在旁边的 `aeroric-pack-servers.json` 里记下自己写了哪些，只替换和删除这些；同名但不是 Aeroric 写的服务器原样保留 |
-| ACP（DSH 等） | `session/new`、`session/resume` 的 `mcpServers` |
+| Codex | `thread/start`、`thread/resume` 的 `config.mcp_servers`。用户或项目的 Codex 配置里有同名服务器时不给：Codex 会把两份按键合并 |
+| OMP | 这个进程自己的私有文件夹（0700）里的 `.mcp.json`，用 `-e` 给，进程结束时删掉。受管目录的 `mcp.json` 由几个会话共用，不放 |
+| ACP（DSH 等） | `session/new`、`session/resume` 的 `mcpServers`；命令先换成完整路径，网址类要对方声明 `mcpCapabilities.http` |
 
 以下几种服务器不投影，每一项都记下原因：
 
-- 包或服务器已停用；
-- 包未受信任；
-- 远端会话：命令在这台 Mac 上，远端跑不了；
+- 包或服务器已停用，或包未受信任；
+- 远端会话；
 - 名字不合规，或和 Aeroric 自己的 `aeroric_context` 重名；
-- 命令为空；
+- 命令为空，或网址、请求头不合规；请求头的值不在凭据库里；
+- 包只给选中的项目，这次的项目不在里面；
 - 名字已被排在前面的包占用（按包 id 排序，先到先得）。
 
 包里的工具和其他服务器的工具一样，要过权限；只有 Aeroric 自己的工具事先放行。
@@ -229,14 +229,14 @@ Aeroric 的 Context 工具（记忆、Wiki、黑板、委派、计划提议、�
   - DSH：没有入口。
 
   以上几种都在清单里写明原因。
-- 远端会话什么都不投。
+- 远端会话什么都不投。只给选中项目的包，这四类只投给直连的 Claude 和 Codex：其余的目录由几个项目的会话共用。
 
-**OMP 里同名的服务器谁生效。** OMP 会自己读用户其他 Harness 的 MCP 配置（Claude、Cursor、Windsurf、Gemini 等），按来源优先级去重：名字相同，或命令和参数相同，都只留优先级高的那个（上游 `capability/index.ts`；`discovery/*.ts` 的 `PRIORITY`，v18.12.0 起未变）。Aeroric 写进的受管目录 `mcp.json` 属于 OMP 自己的配置，优先级 100，最高。所以包里的服务器会盖过从其他 Harness 导入的同名服务器，只有项目里 `.omp/mcp.json` 的同名服务器能盖过它。工具清单里 OMP 一栏写的就是这句。
+**OMP 里同名的服务器谁生效。** OMP 会自己读用户其他 Harness 的 MCP 配置（Claude、Cursor、Windsurf、Gemini 等），按来源优先级去重：名字相同，或命令和参数相同，都只留优先级高的那个（上游 `capability/index.ts`；`discovery/*.ts` 的 `PRIORITY`，v18.12.0 起未变）。包的服务器由 `-e` 给，优先级 90：盖过从其他 Harness 导入的（80 及以下），让位给受管目录和项目 `.omp/mcp.json` 的同名服务器（100）。
 
 **管理（第三步，2026-11-21）。** 扩展 → 插件；单个服务器和各包带的服务器在扩展 → MCP 服务器（界面见 [macOS App](macos-app.md) 的“扩展页”）：
 
 - 列出每个包和它在六种去处（Claude、Claude 走预设、Codex、Codex 走预设、OMP、DSH）各给了什么，没给的写明原因；
-- 添加或编辑一个 MCP 服务器：它自成一个包，你写的，算已确认；参数和环境变量里的密钥回显为掩码，原样保存就保留原值；新增时名字不能和已有的相同（不分大小写）；
+- 添加或编辑一个 MCP 服务器，本机命令或网址（Streamable HTTP）；它自成一个包，你写的，算已确认；请求头的值存进凭据库，参数和环境变量里的密钥回显为掩码，原样保存就保留原值；选所有项目或只在选中的项目用；新增时名字不能和已有的相同（不分大小写）；
 - 测试一个服务器：只给它 PATH、HOME 这类常用变量和这里填的变量，和 Codex 会话一样；shell 里的其他变量要填进来；
 - 导入能力包文件夹：来源一律记成那个文件夹，不管清单里写的是什么；先是“待确认来源”，确认后 MCP 服务器和事件处理才会随会话启动；
 - 停用、撤销确认、删除（文件夹移到废纸篓）；

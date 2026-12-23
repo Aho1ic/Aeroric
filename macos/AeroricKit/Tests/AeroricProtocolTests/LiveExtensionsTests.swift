@@ -40,17 +40,45 @@ final class LiveExtensionsTests: XCTestCase {
         let preview = LiveServerPreview.decode(try json("""
         {"origin": "/Users/me/.claude.json", "servers": [
           {"name": "fs", "command": "npx", "args": ["-y", "fs server"], "env": {"TOKEN": "••••••••"}},
-          {"name": "figma", "command": "", "args": [], "env": {}, "problem": "网址类的还不支持"}]}
+          {"name": "figma", "command": "", "args": [], "env": {}, "url": "https://mcp.figma.com/mcp",
+           "headers": {"X-Team": "••••••••"}, "problem": "要网页登录，暂不支持"}]}
         """))
         XCTAssertEqual(preview.origin, "/Users/me/.claude.json")
         XCTAssertEqual(preview.servers[0].args, ["-y", "fs server"])
         XCTAssertEqual(preview.servers[0].env, ["TOKEN": LivePackServer.mask])
         XCTAssertNil(preview.servers[0].problem)
-        XCTAssertEqual(preview.servers[1].problem, "网址类的还不支持")
+        XCTAssertNil(preview.servers[0].url)
+        XCTAssertEqual(preview.servers[1], LiveServerCandidate(name: "figma", url: "https://mcp.figma.com/mcp",
+                                                               headers: ["X-Team": LivePackServer.mask],
+                                                               problem: "要网页登录，暂不支持"))
         XCTAssertNil(LiveServerPreview.decode(try json(#"{"servers": []}"#)).origin)
 
         let added = LiveServersAdded.decode(try json(#"{"added": ["fs"], "failed": [{"name": "x", "reason": "重名"}]}"#))
         XCTAssertEqual(added, LiveServersAdded(added: ["fs"], failed: [.init(name: "x", reason: "重名")]))
+    }
+
+    /// A server by URL goes out as the host reads it; a command's shape is as
+    /// it was. A pack's projects: none said, some, or no project at all.
+    func testAServerByURLAndAPacksProjects() throws {
+        let pack = try XCTUnwrap(LivePack.decode(try json("""
+        {"id": "docs", "name": "docs", "projects": ["p1", "gone"], "mcpServers": [
+          {"name": "docs", "command": "", "args": [], "env": {}, "url": "https://docs.example/mcp",
+           "headers": {"Authorization": "••••••••"}, "enabled": true}]}
+        """)))
+        XCTAssertEqual(pack.projects, ["p1", "gone"])
+        let server = LivePackServer(name: "docs", url: "https://docs.example/mcp", headers: ["Authorization": LivePackServer.mask])
+        XCTAssertEqual(pack.servers, [server])
+        XCTAssertEqual(server.json, try json("""
+        {"name": "docs", "description": "", "command": "", "args": [], "env": {}, "enabled": true,
+         "url": "https://docs.example/mcp", "headers": {"Authorization": "••••••••"}}
+        """))
+        let command = LivePackServer(name: "fs", command: "npx").json
+        XCTAssertNil(command["url"])
+        XCTAssertNil(command["headers"])
+        XCTAssertEqual(LivePack.decode(try json(#"{"id": "a", "projects": []}"#))?.projects, [], "for none, not for all")
+        XCTAssertNil(try XCTUnwrap(LivePack.decode(try json(#"{"id": "a"}"#))).projects)
+        XCTAssertEqual(LivePackScope.all.json, try json(#"{"kind": "all"}"#))
+        XCTAssertEqual(LivePackScope.projects(["p1"]).json, try json(#"{"kind": "projects", "ids": ["p1"]}"#))
     }
 
     func testHooksDecodeWithWhoRunsThem() throws {

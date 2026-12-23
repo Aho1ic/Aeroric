@@ -1,7 +1,8 @@
 //! 2026-12-22: the 测试 button of an MCP server. Starts it the way a session
 //! does — its own argv and no shell, the few variables every harness hands on
 //! with the server's own over them, the home folder — says hello, lists its
-//! tools and stops it. The answer says which step it stopped at and why.
+//! tools and stops it. The answer says which step it stopped at and why. A
+//! server reached by URL is asked the same over HTTP (`mcp_probe_http.rs`).
 //!
 //! The server runs in a process group of its own. Every way out ends the group:
 //! an answer, a failure, the time limit, a cancel, and the future being dropped
@@ -12,7 +13,7 @@
 //! cut, and shown with the keys the server was given masked.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -26,6 +27,9 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::secret_text;
+
+#[path = "mcp_probe_http.rs"]
+mod http;
 
 /// The whole test; a first `npx` run may spend it on a download.
 pub const TIME_LIMIT: Duration = Duration::from_secs(60);
@@ -140,7 +144,8 @@ enum Stop {
     Said(String),
 }
 
-/// Start `server`, list its tools and stop it, within `limit`.
+/// Start `server`, or connect to it, list its tools and stop it, within
+/// `limit`.
 pub async fn probe(
     server: &PackServer,
     env: &[(String, String)],
@@ -148,6 +153,9 @@ pub async fn probe(
     limit: Duration,
     mut cancel: watch::Receiver<bool>,
 ) -> ServerTest {
+    if let Some(url) = &server.url {
+        return http::probe(server, url, env, limit, cancel).await;
+    }
     let started = Instant::now();
     let shell = env;
     let env = environment(shell, home, server);
@@ -160,19 +168,7 @@ pub async fn probe(
         .collect();
     let mut talk = match start(server, &env, home) {
         Ok(talk) => talk,
-        Err(why) => {
-            return ServerTest {
-                ok: false,
-                stage: TestStage::Start,
-                elapsed_ms: started.elapsed().as_millis() as u64,
-                tools: Vec::new(),
-                server_name: None,
-                server_version: None,
-                error: Some(secret_text::mask_output(&why, &secrets)),
-                stderr: None,
-                cancelled: false,
-            }
-        }
+        Err(why) => return not_started(why, started.elapsed(), &secrets),
     };
     let tail = Mutex::new(Tail::default());
     let stderr = talk.child.stderr.take();
@@ -202,7 +198,7 @@ pub async fn probe(
         }
         stop
     };
-    let elapsed_ms = started.elapsed().as_millis() as u64;
+    let elapsed = started.elapsed();
     let told = tail.into_inner().text(&secrets).or_else(|| {
         // Some print what went wrong where the protocol belongs.
         let noise = Vec::from(std::mem::take(&mut talk.noise)).join("\n");
@@ -211,32 +207,53 @@ pub async fn probe(
     let timed_out = matches!(stop, Some(Stop::TimedOut));
     let error = stop
         .as_ref()
-        .and_then(|stop| explain(stop, talk.stage, limit, &server.command, &secrets))
+        .and_then(|stop| explain(stop, talk.found.stage, limit, &server.command, &secrets))
         .map(|why| {
             let said = format!("{why}\n{}", told.as_deref().unwrap_or_default());
             let missed = missed(shell, &env, &said, timed_out);
             why + &missed.unwrap_or_default()
         });
-    let shown = |text: &str| one_line(&secret_text::mask_output(text, &secrets), 120);
-    let test = ServerTest {
+    let found = std::mem::replace(&mut talk.found, Found::at(TestStage::Done));
+    talk.stop().await;
+    report(stop.as_ref(), found, elapsed, error, told, &secrets)
+}
+
+/// The answer, with the keys masked in all of it.
+fn report(
+    stop: Option<&Stop>,
+    found: Found,
+    elapsed: Duration,
+    error: Option<String>,
+    stderr: Option<String>,
+    secrets: &[String],
+) -> ServerTest {
+    let shown = |text: &str, chars| one_line(&secret_text::mask_output(text, secrets), chars);
+    let about = |text: Option<String>| text.map(|s| shown(&s, 120)).filter(|s| !s.is_empty());
+    ServerTest {
         ok: stop.is_none(),
-        stage: talk.stage,
-        elapsed_ms,
-        tools: std::mem::take(&mut talk.tools)
-            .into_iter()
+        stage: found.stage,
+        elapsed_ms: elapsed.as_millis() as u64,
+        tools: found
+            .tools
+            .iter()
             .map(|(name, about)| TestedTool {
-                name: shown(&name),
-                description: one_line(&secret_text::mask_output(&about, &secrets), 160),
+                name: shown(name, 120),
+                description: shown(about, 160),
             })
             .collect(),
-        server_name: talk.name.as_deref().map(shown).filter(|s| !s.is_empty()),
-        server_version: talk.version.as_deref().map(shown).filter(|s| !s.is_empty()),
+        server_name: about(found.name),
+        server_version: about(found.version),
         cancelled: matches!(stop, Some(Stop::Cancelled)),
-        error,
-        stderr: told,
-    };
-    talk.stop().await;
-    test
+        error: error.map(|why| secret_text::mask_output(&why, secrets)),
+        stderr,
+    }
+}
+
+/// The answer when there was nothing to talk to.
+fn not_started(why: String, elapsed: Duration, secrets: &[String]) -> ServerTest {
+    let stop = Stop::Said(why.clone());
+    let found = Found::at(TestStage::Start);
+    report(Some(&stop), found, elapsed, Some(why), None, secrets)
 }
 
 /// Resolves when the user cancels; never when nobody can any more.
@@ -308,24 +325,27 @@ fn signal_of(status: ExitStatus) -> String {
     status.to_string()
 }
 
-/// Why `command` cannot be started; checked first, because the system's own
-/// message does not say what was looked for.
-fn cannot_start(command: &str, path: &str, home: &Path) -> Option<String> {
+/// The full path of the file `command` runs when started in `folder` with
+/// `path` as its PATH, or why there is none; the system's own message does not
+/// say what was looked for.
+pub fn find_command(command: &str, path: &str, folder: &Path) -> Result<PathBuf, String> {
     if command.starts_with("~/") {
-        return Some("命令里的 ~ 不会展开，写完整路径".into());
+        return Err("命令里的 ~ 不会展开，写完整路径".into());
     }
     if command.contains('/') {
-        let file = home.join(command);
+        let file = folder.join(command);
         return if !file.exists() {
-            Some(format!("找不到 {command}"))
+            Err(format!("找不到 {command}"))
         } else if !executable(&file) {
-            Some(format!("{command} 不能执行"))
+            Err(format!("{command} 不能执行"))
         } else {
-            None
+            Ok(file)
         };
     }
-    (!std::env::split_paths(path).any(|dir| executable(&dir.join(command))))
-        .then(|| format!("在 PATH 里找不到 {command}"))
+    std::env::split_paths(path)
+        .map(|dir| folder.join(dir).join(command))
+        .find(|file| executable(file))
+        .ok_or_else(|| format!("在 PATH 里找不到 {command}"))
 }
 
 #[cfg(unix)]
@@ -341,9 +361,7 @@ fn executable(file: &Path) -> bool {
 
 fn start(server: &PackServer, env: &BTreeMap<String, String>, home: &Path) -> Result<Talk, String> {
     let path = env.get("PATH").map(String::as_str).unwrap_or_default();
-    if let Some(why) = cannot_start(&server.command, path, home) {
-        return Err(why);
-    }
+    find_command(&server.command, path, home)?;
     let mut command = Command::new(&server.command);
     command
         .args(&server.args)
@@ -368,10 +386,7 @@ fn start(server: &PackServer, env: &BTreeMap<String, String>, home: &Path) -> Re
         output: Output::new(stdout),
         child,
         exited: None,
-        stage: TestStage::Initialize,
-        name: None,
-        version: None,
-        tools: Vec::new(),
+        found: Found::at(TestStage::Initialize),
         noise: VecDeque::new(),
     })
 }
@@ -407,24 +422,39 @@ impl Drop for Group {
     }
 }
 
-/// One conversation with a running server. Fields drop in order: the group
-/// first, then the child, which tokio reaps.
-struct Talk {
-    group: Group,
-    stdin: Option<ChildStdin>,
-    output: Output,
-    child: Child,
-    /// How it exited, and until when its output is still listened to.
-    exited: Option<(Option<ExitStatus>, Instant)>,
+/// How far a test got, and what the server told on the way.
+struct Found {
     stage: TestStage,
     name: Option<String>,
     version: Option<String>,
     tools: Vec<(String, String)>,
-    /// The last lines on its output that are not messages.
-    noise: VecDeque<String>,
 }
 
-impl Talk {
+impl Found {
+    fn at(stage: TestStage) -> Self {
+        Self {
+            stage,
+            name: None,
+            version: None,
+            tools: Vec::new(),
+        }
+    }
+}
+
+/// A result, or an error object.
+type Answer = Result<Value, Value>;
+
+/// What a test asks a server, whichever way it is reached.
+trait Conversation {
+    fn found(&mut self) -> &mut Found;
+
+    /// Send a request and wait for its answer. The server may meanwhile
+    /// notify and ask.
+    async fn ask(&mut self, id: u64, method: &str, params: Value) -> Result<Answer, Stop>;
+
+    /// Send a notification.
+    async fn tell(&mut self, message: &Value) -> Result<(), Stop>;
+
     async fn run(&mut self) -> Result<(), Stop> {
         let hello = json!({
             "protocolVersion": PROTOCOL,
@@ -439,11 +469,12 @@ impl Talk {
                 .and_then(Value::as_str)
                 .map(str::to_string)
         };
-        self.name = about("name");
-        self.version = about("version");
-        self.stage = TestStage::Tools;
-        self.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
-            .await;
+        let found = self.found();
+        found.name = about("name");
+        found.version = about("version");
+        found.stage = TestStage::Tools;
+        self.tell(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+            .await?;
         let has_tools = answer.pointer("/capabilities/tools").is_some();
         let mut cursor: Option<String> = None;
         for page in 0..PAGE_LIMIT {
@@ -460,72 +491,107 @@ impl Talk {
             let Some(tools) = answer.get("tools").and_then(Value::as_array) else {
                 return Err(Stop::Said("回答了 tools/list，里面没有工具列表".into()));
             };
-            self.tools.extend(tools.iter().filter_map(named));
-            self.tools.truncate(TOOL_LIMIT);
+            let listed = &mut self.found().tools;
+            listed.extend(tools.iter().filter_map(named));
+            listed.truncate(TOOL_LIMIT);
+            let full = listed.len() == TOOL_LIMIT;
             let next = answer
                 .get("nextCursor")
                 .and_then(Value::as_str)
                 .map(str::to_string);
-            if next.is_none() || next == cursor || self.tools.len() == TOOL_LIMIT {
+            if next.is_none() || next == cursor || full {
                 break;
             }
             cursor = next;
         }
-        self.stage = TestStage::Done;
+        self.found().stage = TestStage::Done;
         Ok(())
     }
+}
 
-    /// Send a request and wait for its answer: a result or an error object.
-    /// The server may meanwhile print, notify and ask.
-    async fn ask(
-        &mut self,
-        id: u64,
-        method: &str,
-        params: Value,
-    ) -> Result<Result<Value, Value>, Stop> {
+/// The messages in `text`; `None` when it is something else.
+fn messages(text: &[u8]) -> Option<Vec<Value>> {
+    match serde_json::from_slice(text) {
+        Ok(Value::Array(batch)) => Some(batch),
+        Ok(message @ Value::Object(_)) => Some(vec![message]),
+        _ => None,
+    }
+}
+
+/// What a message is to one who waits for an answer.
+enum Heard {
+    Answer(Answer),
+    /// The server asks something itself: the reply.
+    Asks(Value),
+    Nothing,
+}
+
+fn heard(mut message: Value, id: u64) -> Heard {
+    let asked = message.get("id").cloned().filter(|id| !id.is_null());
+    let method = message.get("method").and_then(Value::as_str);
+    match (method, asked) {
+        (Some("ping"), Some(id)) => Heard::Asks(json!({"jsonrpc": "2.0", "id": id, "result": {}})),
+        (Some(_), Some(id)) => {
+            let error = json!({"code": -32601, "message": "not supported in a test"});
+            Heard::Asks(json!({"jsonrpc": "2.0", "id": id, "error": error}))
+        }
+        (None, Some(given)) if is_id(&given, id) => {
+            if let Some(error) = message.get_mut("error").filter(|e| !e.is_null()) {
+                return Heard::Answer(Err(error.take()));
+            }
+            let result = message.get_mut("result").map(Value::take);
+            Heard::Answer(Ok(result.unwrap_or_default()))
+        }
+        _ => Heard::Nothing,
+    }
+}
+
+/// One conversation with a running server. Fields drop in order: the group
+/// first, then the child, which tokio reaps.
+struct Talk {
+    group: Group,
+    stdin: Option<ChildStdin>,
+    output: Output,
+    child: Child,
+    /// How it exited, and until when its output is still listened to.
+    exited: Option<(Option<ExitStatus>, Instant)>,
+    found: Found,
+    /// The last lines on its output that are not messages.
+    noise: VecDeque<String>,
+}
+
+impl Conversation for Talk {
+    fn found(&mut self) -> &mut Found {
+        &mut self.found
+    }
+
+    /// The server may meanwhile print, too.
+    async fn ask(&mut self, id: u64, method: &str, params: Value) -> Result<Answer, Stop> {
         self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
             .await;
         loop {
             let line = self.line().await?;
-            let messages = match serde_json::from_slice::<Value>(&line) {
-                Ok(Value::Array(batch)) => batch,
-                Ok(message @ Value::Object(_)) => vec![message],
-                _ => {
-                    self.note(&line);
-                    continue;
-                }
+            let Some(messages) = messages(&line) else {
+                self.note(&line);
+                continue;
             };
-            for mut message in messages {
-                let asked = message.get("id").cloned().filter(|id| !id.is_null());
-                let method = message
-                    .get("method")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                match (method.as_deref(), asked) {
-                    (Some("ping"), Some(id)) => {
-                        self.send(&json!({"jsonrpc": "2.0", "id": id, "result": {}}))
-                            .await;
-                    }
-                    (Some(_), Some(id)) => {
-                        let error = json!({"code": -32601, "message": "not supported in a test"});
-                        self.send(&json!({"jsonrpc": "2.0", "id": id, "error": error}))
-                            .await;
-                    }
-                    (None, Some(given)) if is_id(&given, id) => {
-                        if let Some(error) = message.get_mut("error").filter(|e| !e.is_null()) {
-                            return Ok(Err(error.take()));
-                        }
-                        return Ok(Ok(message
-                            .get_mut("result")
-                            .map(Value::take)
-                            .unwrap_or_default()));
-                    }
-                    _ => {}
+            for message in messages {
+                match heard(message, id) {
+                    Heard::Answer(answer) => return Ok(answer),
+                    Heard::Asks(reply) => self.send(&reply).await,
+                    Heard::Nothing => {}
                 }
             }
         }
     }
 
+    async fn tell(&mut self, message: &Value) -> Result<(), Stop> {
+        self.send(message).await;
+        Ok(())
+    }
+}
+
+impl Talk {
     /// A server that no longer reads is noticed by its output ending.
     async fn send(&mut self, message: &Value) {
         if let Some(stdin) = &mut self.stdin {

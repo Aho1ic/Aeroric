@@ -64,7 +64,7 @@ fn every_source_is_listed_with_its_version() {
     )
     .unwrap();
 
-    let all = catalog(&data, Some(&project), Some(&home));
+    let all = catalog(&data, Some(("p1", &project)), &[], Some(&home));
     let of = |source| all.iter().filter(move |s| s.source == source);
     assert_eq!(of(SkillSource::Builtin).count(), builtin::catalog().len());
     let first = of(SkillSource::Builtin)
@@ -99,7 +99,7 @@ fn every_source_is_listed_with_its_version() {
     );
 
     // What a Claude launch is given: all four; Codex gets no plugin.
-    let claude = plan(&data, "claude", Some(&project), Some(&home));
+    let claude = plan(&data, "claude", Scope::Shared, Some(&project), Some(&home));
     let reasons: BTreeSet<(SkillSource, MountReason)> =
         claude.iter().map(|m| (m.source, m.reason)).collect();
     assert_eq!(
@@ -111,7 +111,7 @@ fn every_source_is_listed_with_its_version() {
             (SkillSource::Plugin, MountReason::Plugin),
         ])
     );
-    let codex = plan(&data, "codex", Some(&project), Some(&home));
+    let codex = plan(&data, "codex", Scope::Shared, Some(&project), Some(&home));
     assert!(codex
         .iter()
         .all(|m| m.source != SkillSource::Plugin && m.source != SkillSource::User));
@@ -131,7 +131,7 @@ fn a_name_in_two_sources_says_which_wins() {
     off.disabled.insert("executing-plans".into());
     builtin::save_settings(&data, &off).unwrap();
 
-    let all = catalog(&data, Some(&project), Some(&home));
+    let all = catalog(&data, Some(("p1", &project)), &[], Some(&home));
     let named = |id: &str| -> Vec<&SkillDefinition> { all.iter().filter(|s| s.id == id).collect() };
     let brainstorming = named("brainstorming");
     assert_eq!(brainstorming.len(), 2);
@@ -156,7 +156,7 @@ fn a_name_in_two_sources_says_which_wins() {
     assert!(!plans[0].active);
     assert_eq!(plans[0].note.as_deref(), Some("已关闭"));
 
-    let claude = plan(&data, "claude", Some(&project), Some(&home));
+    let claude = plan(&data, "claude", Scope::Shared, Some(&project), Some(&home));
     let source = |id: &str| {
         claude
             .iter()
@@ -167,7 +167,7 @@ fn a_name_in_two_sources_says_which_wins() {
     assert_eq!(source("brainstorming"), vec![SkillSource::User]);
     assert_eq!(source("systematic-debugging"), vec![SkillSource::Builtin]);
     assert!(source("executing-plans").is_empty());
-    let codex = plan(&data, "codex", Some(&project), Some(&home));
+    let codex = plan(&data, "codex", Scope::Shared, Some(&project), Some(&home));
     assert_eq!(
         codex
             .iter()
@@ -184,11 +184,11 @@ fn a_name_in_two_sources_says_which_wins() {
 fn a_project_skill_applies_in_its_project_only() {
     let (data, home, project, other) = (temp(), temp(), temp(), temp());
     learned(&data, "deploy-steps", 1, Some(&project));
-    let here = catalog(&data, Some(&project), Some(&home));
+    let here = catalog(&data, Some(("p1", &project)), &[], Some(&home));
     let skill = here.iter().find(|s| s.id == "deploy-steps").unwrap();
     assert!(skill.active);
     assert!(skill.note.as_deref().unwrap().starts_with("只在项目 "));
-    let there = catalog(&data, Some(&other), Some(&home));
+    let there = catalog(&data, Some(("p1", &other)), &[], Some(&home));
     assert!(
         !there
             .iter()
@@ -196,12 +196,16 @@ fn a_project_skill_applies_in_its_project_only() {
             .unwrap()
             .active
     );
-    assert!(plan(&data, "omp", Some(&project), Some(&home))
-        .iter()
-        .any(|m| m.skill_id == "deploy-steps"));
-    assert!(!plan(&data, "omp", Some(&other), Some(&home))
-        .iter()
-        .any(|m| m.skill_id == "deploy-steps"));
+    assert!(
+        plan(&data, "omp", Scope::Shared, Some(&project), Some(&home))
+            .iter()
+            .any(|m| m.skill_id == "deploy-steps")
+    );
+    assert!(
+        !plan(&data, "omp", Scope::Shared, Some(&other), Some(&home))
+            .iter()
+            .any(|m| m.skill_id == "deploy-steps")
+    );
 }
 
 /// Each launch keeps what it was given: a skill upgraded mid-session shows
@@ -212,16 +216,37 @@ fn each_launch_keeps_the_versions_it_had() {
     let (data, home, project) = (temp(), temp(), temp());
     learned(&data, "csv-bom", 1, None);
     let log = MountLog::default();
-    log.note("task-1", "claude", Some(&project), Some(&home), 10);
+    log.note(
+        "task-1",
+        "claude",
+        Scope::Shared,
+        Some(&project),
+        Some(&home),
+        10,
+    );
     assert!(
         log.launches("task-1").is_empty(),
         "no folder set: nothing kept"
     );
 
     log.set_dir(data.clone());
-    log.note("task-1", "claude", Some(&project), Some(&home), 10);
+    log.note(
+        "task-1",
+        "claude",
+        Scope::Shared,
+        Some(&project),
+        Some(&home),
+        10,
+    );
     learned(&data, "csv-bom", 2, None);
-    log.note("task-1", "claude", Some(&project), Some(&home), 20);
+    log.note(
+        "task-1",
+        "claude",
+        Scope::Shared,
+        Some(&project),
+        Some(&home),
+        20,
+    );
     let launches = log.launches("task-1");
     let version = |i: usize| {
         launches[i]
@@ -249,11 +274,18 @@ fn each_launch_keeps_the_versions_it_had() {
         .starts_with(&format!("{} 个 · ", launches[0].skills.len())));
 
     for at in 0..25 {
-        log.note("task-1", "codex", Some(&project), Some(&home), 100 + at);
+        log.note(
+            "task-1",
+            "codex",
+            Scope::Shared,
+            Some(&project),
+            Some(&home),
+            100 + at,
+        );
     }
     assert_eq!(log.launches("task-1").len(), 20);
     // An id that is not a plain file name is kept under its hash.
-    log.note("../evil", "codex", None, Some(&home), 1);
+    log.note("../evil", "codex", Scope::Shared, None, Some(&home), 1);
     assert_eq!(log.launches("../evil").len(), 1);
     assert!(!data.join("evil.json").exists());
     assert_eq!(harness_of("claude-code"), "claude");
@@ -286,7 +318,7 @@ fn a_packs_skills_and_commands_are_listed_and_recorded() {
             .filter(|s| s.source == SkillSource::Pack)
             .collect()
     };
-    let listed = of_pack(catalog(&data, Some(&project), Some(&home)));
+    let listed = of_pack(catalog(&data, Some(("p1", &project)), &[], Some(&home)));
     let row = |id: &str| listed.iter().find(|s| s.id == id).unwrap().clone();
     assert_eq!(listed.len(), 3);
     assert!(row("triage").active && row("standup").active);
@@ -296,25 +328,111 @@ fn a_packs_skills_and_commands_are_listed_and_recorded() {
     assert!(!row("gone").active && row("gone").note.unwrap().contains("SKILL.md"));
 
     let mounted = |harness: &str| {
-        plan(&data, harness, Some(&project), Some(&home))
+        plan(&data, harness, Scope::Shared, Some(&project), Some(&home))
             .into_iter()
             .filter(|s| s.reason == MountReason::Pack)
             .map(|s| s.skill_id)
             .collect::<Vec<_>>()
     };
     assert_eq!(mounted("codex"), ["standup", "triage"]);
-    let before = fingerprint(&plan(&data, "codex", Some(&project), Some(&home)));
+    let before = fingerprint(&plan(
+        &data,
+        "codex",
+        Scope::Shared,
+        Some(&project),
+        Some(&home),
+    ));
     skill(&pack.join("skills/triage"), "分拣议题，换了写法");
-    let after = fingerprint(&plan(&data, "codex", Some(&project), Some(&home)));
+    let after = fingerprint(&plan(
+        &data,
+        "codex",
+        Scope::Shared,
+        Some(&project),
+        Some(&home),
+    ));
     assert_ne!(before, after);
 
     skill(&home.join(".claude/skills/triage"), "我自己的");
     assert_eq!(mounted("claude"), ["standup"]);
     write(false);
     assert!(mounted("codex").is_empty());
-    assert!(of_pack(catalog(&data, Some(&project), Some(&home)))
-        .iter()
-        .all(|s| !s.active && s.note.is_some()));
+    assert!(
+        of_pack(catalog(&data, Some(("p1", &project)), &[], Some(&home)))
+            .iter()
+            .all(|s| !s.active && s.note.is_some())
+    );
+    for dir in [&data, &home, &project] {
+        std::fs::remove_dir_all(dir).ok();
+    }
+}
+
+/// 2026-12-23: a pack for one project is listed and recorded as it is mounted:
+/// for that project's direct Claude and Codex sessions, and for nobody else.
+#[test]
+fn a_limited_packs_skill_is_listed_where_it_is_mounted() {
+    let (data, home, project) = (temp(), temp(), temp());
+    let write = |id: &str, projects: Option<&[&str]>| {
+        let pack = packs::dir(&data).join(id);
+        skill(&pack.join("skills/triage"), "分拣议题");
+        let mut manifest = serde_json::json!({
+            "id": id, "name": id, "enabled": true, "skills": ["triage"],
+        });
+        if let Some(projects) = projects {
+            manifest["projects"] = serde_json::json!(projects);
+        }
+        std::fs::write(pack.join(packs::MANIFEST), manifest.to_string()).unwrap();
+    };
+    write("a-team", Some(&["p1"]));
+    let listed = |project: Option<(&str, &Path)>| {
+        catalog(&data, project, &["p1".to_string()], Some(&home))
+            .into_iter()
+            .filter(|s| s.source == SkillSource::Pack)
+            .map(|s| (s.version, s.harnesses, s.active, s.note.unwrap_or_default()))
+            .collect::<Vec<_>>()
+    };
+    let direct = vec!["claude".to_string(), "codex".to_string()];
+    for asked in [Some(("p1", project.as_path())), None] {
+        let rows = listed(asked);
+        assert_eq!((&rows[0].1, rows[0].2), (&direct, true), "{asked:?}");
+        assert!(rows[0].3.starts_with("只给直连的 Claude 和 Codex"));
+    }
+    let rows = listed(Some(("p2", &project)));
+    assert!(rows[0].1.is_empty() && !rows[0].2);
+    assert!(rows[0].3.contains("不包括这个项目"), "{}", rows[0].3);
+
+    // The first of its projects was removed: asked as the one that is left.
+    write("a-team", Some(&["gone", "p1"]));
+    assert_eq!(listed(None)[0].1, direct);
+    write("a-team", Some(&["gone"]));
+    let rows = listed(None);
+    assert!(rows[0].1.is_empty() && !rows[0].2);
+    assert_eq!(rows[0].3, "选的项目都已移除");
+    write("a-team", Some(&["p1"]));
+
+    let given = |scope: Scope| {
+        plan(&data, "claude", scope, Some(&project), Some(&home))
+            .into_iter()
+            .filter(|s| s.source == SkillSource::Pack)
+            .map(|s| s.version)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(given(Scope::Session(Some("p1"))), ["能力包“a-team”"]);
+    assert!(given(Scope::Session(Some("p2"))).is_empty());
+    assert!(given(Scope::Shared).is_empty());
+
+    // One for every project with a skill of the same name: the limited one has
+    // it in its project's direct sessions, this one everywhere else.
+    write("b-all", None);
+    assert_eq!(given(Scope::Session(Some("p1"))), ["能力包“a-team”"]);
+    assert_eq!(given(Scope::Shared), ["能力包“b-all”"]);
+    let rows = listed(Some(("p1", &project)));
+    let all = rows.iter().find(|r| r.0.contains("b-all")).unwrap();
+    assert_eq!(all.1, ["omp", "dsh"]);
+    assert!(
+        all.3.contains("同名技能已由能力包“a-team”提供"),
+        "{}",
+        all.3
+    );
     for dir in [&data, &home, &project] {
         std::fs::remove_dir_all(dir).ok();
     }

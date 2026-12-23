@@ -4,7 +4,7 @@
 //! unchanged to the PTY executor it wraps (N2 D2), so the task service and its
 //! reducer see the same port as before.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Weak};
 
 use parking_lot::Mutex;
@@ -15,6 +15,9 @@ use super::codex::driver::{CodexSession, CodexSessionSpec};
 use super::codex::server::{CodexServer, Launcher};
 use super::omp::driver::{OmpLauncher, OmpSession, OmpSessionSpec};
 use super::{now_ms, Decision, DriverRegistry, LiveStatusSink, SessionDriver, SharedLog};
+use crate::context::SecretStore;
+use crate::extensions::packs::Scope;
+use crate::extensions::user_config;
 use crate::tasks::executor::{
     CancelTarget, Execution, ExecutorFailure, LaunchRequest, ResetOutcome, ResumeRequest,
     TaskExecutor,
@@ -154,8 +157,19 @@ pub trait Routing: Send + Sync {
     ) -> Option<Route>;
     fn codex_launcher(&self, key: &ServerKey) -> Launcher;
     fn claude_launcher(&self, key: &ClaudeKey) -> ClaudeLauncher;
-    /// Runs before a Codex session opens its thread in `cwd` (B2 built-in skills).
-    fn before_codex_session(&self, _key: &ServerKey, _cwd: &str) {}
+    /// Runs before a Codex session of `project` opens its thread in `cwd` (B2
+    /// built-in skills).
+    fn before_codex_session(&self, _key: &ServerKey, _project: &str, _cwd: &str) {}
+    /// The folder the Codex of this key keeps its settings in; `None` when that
+    /// is not known. Asking can take a while: the login shell can move the
+    /// user's own.
+    fn codex_home(&self, _key: &ServerKey) -> Option<std::path::PathBuf> {
+        None
+    }
+    /// The names of the variables an omp started for this key in `cwd` has.
+    fn omp_variables(&self, _key: &OmpKey, _cwd: &str) -> BTreeSet<String> {
+        BTreeSet::new()
+    }
     /// The `CLAUDE_CONFIG_DIR` this key's process writes transcripts under
     /// (`<dir>/projects/<encoded cwd>/<session id>.jsonl`); `None` records no path.
     fn claude_config_dir(&self, _key: &ClaudeKey) -> Option<std::path::PathBuf> {
@@ -166,6 +180,11 @@ pub trait Routing: Send + Sync {
     }
     fn acp_launcher(&self, _key: &AcpKey) -> AcpLauncher {
         std::sync::Arc::new(|_| Err("这个宿主不支持 ACP 会话".to_string()))
+    }
+    /// The PATH an ACP agent is started with. Asking can take a while: it is
+    /// the login shell's.
+    fn acp_path(&self) -> String {
+        String::new()
     }
     /// Where an ACP agent started for `key` in `cwd` keeps its transcripts.
     fn acp_transcript(&self, _key: &AcpKey, _cwd: &str) -> Option<TranscriptLocator> {
@@ -200,6 +219,14 @@ const RESUME_BRIEF_AFTER_MS: u64 = 60 * 60 * 1000;
 pub type BrowserEnabled = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 /// 桌面操作 v1：项目开没开“桌面操作”，宿主的桌面服务回答。
 pub type ComputerEnabled = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// H6: what a launch's capability packs are read with.
+struct Packs {
+    /// The folder with `packs/`.
+    data_dir: std::path::PathBuf,
+    /// Their servers' request headers.
+    secrets: Arc<dyn SecretStore>,
+}
 
 pub struct StructuredExecutor {
     inner: Arc<dyn TaskExecutor>,
@@ -237,8 +264,8 @@ pub struct StructuredExecutor {
     /// B4′: how to start the context server (`program`, `data_dir`); unset
     /// gives sessions none (tests, and hosts that opt out).
     context_program: Arc<Mutex<Option<(String, String)>>>,
-    /// H6: the data folder whose `packs/` each launch is given from.
-    packs_dir: Mutex<Option<std::path::PathBuf>>,
+    /// H6: the capability packs each launch is given from.
+    packs: Mutex<Option<Arc<Packs>>>,
     /// H4: per-message recall's mode and decisions.
     recall: Arc<super::recall::RecallLog>,
     context_tokens: Arc<super::context_server::ContextTokens>,
@@ -397,7 +424,7 @@ impl StructuredExecutor {
             tool_log: Arc::default(),
             surface_log: Arc::default(),
             context_program,
-            packs_dir: Mutex::new(None),
+            packs: Mutex::default(),
             recall: Arc::default(),
             context_tokens,
             runtime: runtime.clone(),
@@ -661,9 +688,10 @@ impl StructuredExecutor {
     }
 
     /// H6: give every launch on this Mac the capability packs under
-    /// `<data_dir>/packs/`.
-    pub fn set_packs_dir(&self, data_dir: std::path::PathBuf) {
-        *self.packs_dir.lock() = Some(data_dir);
+    /// `<data_dir>/packs/`, with the header values their servers have in
+    /// `secrets`.
+    pub fn set_packs(&self, data_dir: std::path::PathBuf, secrets: Arc<dyn SecretStore>) {
+        *self.packs.lock() = Some(Arc::new(Packs { data_dir, secrets }));
     }
 
     /// H6: plan the packs for this launch and hand the driver its servers;
@@ -671,24 +699,51 @@ impl StructuredExecutor {
     fn give_packs(
         &self,
         route: &Route,
+        project_id: &str,
+        cwd: &str,
         session: &Arc<dyn SessionDriver>,
     ) -> Vec<aeroric_protocol::packs::PackItem> {
-        use crate::extensions::packs;
-        let Some(data_dir) = self.packs_dir.lock().clone() else {
+        use crate::extensions::{builtin_skills, pack_store, packs};
+        let Some(source) = self.packs.lock().clone() else {
             return Vec::new();
         };
-        let (found, broken) = packs::load(&data_dir);
+        let (found, broken) = pack_store::load(&source.data_dir, source.secrets.as_ref());
         for (folder, why) in broken {
             eprintln!("[aeroric] capability pack {folder} skipped: {why}");
         }
+        // A direct Codex session leaves copies of the packs' skills in the
+        // project, and every harness but Claude reads that folder.
+        if route.runs_locally() && route.family() != ProtocolFamily::Claude {
+            if let Err(why) = builtin_skills::drop_closed_copies(
+                &source.data_dir,
+                &found,
+                std::path::Path::new(cwd),
+                project_id,
+                &builtin_skills::move_to_trash,
+            ) {
+                eprintln!("[aeroric] pack skills left in {cwd}: {why}");
+            }
+        }
+        // The files these names come from are the user's: read only when there
+        // is a server to compare with them.
+        let names = match route {
+            _ if found.iter().all(|pack| pack.mcp_servers.is_empty()) => BTreeSet::new(),
+            Route::Codex(key) if route.runs_locally() => {
+                codex_server_names(self.routing.as_ref(), key, cwd)
+            }
+            Route::Omp(key) => self.routing.omp_variables(key, cwd),
+            _ => BTreeSet::new(),
+        };
         let mut plan = packs::plan(
-            &data_dir,
+            &source.data_dir,
             &found,
             packs::Target {
                 family: route.family(),
                 remote: !route.runs_locally(),
                 managed: route.managed_home(),
+                project: Some(project_id),
             },
+            &names,
         );
         if !plan.servers.is_empty() && !session.set_pack_servers(plan.servers) {
             packs::refused(&mut plan.items, route.family());
@@ -960,6 +1015,7 @@ impl StructuredExecutor {
         task_id: &str,
         family: ProtocolFamily,
         route: &Route,
+        project_id: &str,
         cwd: &str,
     ) -> Option<usize> {
         if route.is_remote() {
@@ -975,6 +1031,7 @@ impl StructuredExecutor {
         self.skill_mounts.note(
             task_id,
             harness,
+            Scope::of(family, route.managed_home(), Some(project_id)),
             Some(std::path::Path::new(cwd)),
             home.as_deref(),
             crate::clock::now_ms_u64(),
@@ -1128,14 +1185,21 @@ impl StructuredExecutor {
         let session: Arc<dyn SessionDriver> = match route {
             Route::Codex(key) => {
                 // B2: a direct Codex session gets the built-in skills in its project.
-                self.routing.before_codex_session(key, &spec.cwd);
-                CodexSession::start(
+                self.routing
+                    .before_codex_session(key, &spec.project_id, &spec.cwd);
+                let session = CodexSession::start(
                     spec.clone(),
                     self.server(key),
                     Arc::clone(&self.sink),
                     log.clone(),
                     &self.runtime,
-                )
+                );
+                let (routing, key) = (Arc::clone(&self.routing), key.clone());
+                let cwd = spec.cwd.clone();
+                session.compare_with(Arc::new(move || {
+                    codex_server_names(routing.as_ref(), &key, &cwd)
+                }));
+                session
             }
             Route::Claude(key) => ClaudeSession::start(
                 ClaudeSessionSpec {
@@ -1209,6 +1273,10 @@ impl StructuredExecutor {
                         session: spec.thread_id.clone(),
                         dialect,
                         transcript: self.routing.acp_transcript(key, &spec.cwd),
+                        path: {
+                            let routing = Arc::clone(&self.routing);
+                            Arc::new(move || routing.acp_path())
+                        },
                     },
                     self.routing.acp_launcher(key),
                     Arc::clone(&self.sink),
@@ -1251,7 +1319,7 @@ impl StructuredExecutor {
             self.offered_tools(&spec.project_id),
             crate::clock::now_ms_u64(),
         );
-        tools.packs = self.give_packs(route, &session);
+        tools.packs = self.give_packs(route, &spec.project_id, &spec.cwd, &session);
         self.tool_log.note(&spec.task_id, tools);
         self.registry
             .insert(&spec.task_id, Arc::clone(&session), log);
@@ -1289,6 +1357,14 @@ pub fn install_model_fetcher(executor: &Arc<StructuredExecutor>) {
         rx.recv_timeout(LIMIT)
             .unwrap_or_else(|_| Err("读取 Codex 模型目录超时；请确认 Codex 已安装并登录。".into()))
     }));
+}
+
+/// The servers the Codex of `key` has by itself in a session in `cwd`: from its
+/// own settings, the user's or an Agent configuration's, and from the project's.
+fn codex_server_names(routing: &dyn Routing, key: &ServerKey, cwd: &str) -> BTreeSet<String> {
+    let mut files = user_config::codex_project_files(std::path::Path::new(cwd));
+    files.extend(routing.codex_home(key).map(|dir| dir.join("config.toml")));
+    user_config::codex_server_names(&files)
 }
 
 fn local_path(cwd: &WorkingDirectory) -> String {
@@ -1329,6 +1405,7 @@ impl TaskExecutor for StructuredExecutor {
             &request.task_id,
             request.family,
             &route,
+            &request.project_id,
             &local_path(&request.working_directory),
         );
         self.checkpoints
@@ -1407,6 +1484,7 @@ impl TaskExecutor for StructuredExecutor {
             &request.task_id,
             request.family,
             &route,
+            &request.project_id,
             &local_path(&request.working_directory),
         );
         let (_, opening) = self.hand_brief(

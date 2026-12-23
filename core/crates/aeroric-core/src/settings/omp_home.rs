@@ -434,122 +434,164 @@ pub fn declare_context_server(
     Ok(overlay)
 }
 
-/// H6: which `mcp.json` servers Aeroric wrote from capability packs.
-pub const PACK_SERVERS_LEDGER: &str = "aeroric-pack-servers.json";
-
-/// H6: declare the capability packs' MCP servers in `home`'s `mcp.json`.
-/// Aeroric replaces and removes only the servers its ledger says it wrote;
-/// a server of the same name it did not write stays, and is returned.
-pub fn declare_pack_servers(
-    home: &std::path::Path,
+/// The capability packs' MCP servers of one omp process, in a folder of its own
+/// that it takes with `-e <dir>`: the home's `mcp.json` is read by the sessions
+/// of every project. `dir` is made (0700); its file holds the servers'
+/// variables and header values (0600). `cwd`: where the session runs.
+pub fn write_pack_servers(
+    dir: &std::path::Path,
+    cwd: &std::path::Path,
     servers: &[aeroric_protocol::packs::PackServer],
-) -> Result<Vec<String>, String> {
+) -> Result<(), String> {
+    let entry = |server: &aeroric_protocol::packs::PackServer| match &server.url {
+        Some(url) => serde_json::json!({"type": "http", "url": url, "headers": server.headers}),
+        None => {
+            // omp takes a relative command from the folder that names it.
+            let command = if server.command.starts_with("./") || server.command.starts_with("../") {
+                cwd.join(&server.command).to_string_lossy().into_owned()
+            } else {
+                server.command.clone()
+            };
+            serde_json::json!({"command": command, "args": server.args, "env": server.env})
+        }
+    };
+    let table: serde_json::Map<String, serde_json::Value> = servers
+        .iter()
+        .map(|server| (server.name.clone(), entry(server)))
+        .collect();
+    crate::settings::ensure_private_dir(dir)?;
+    // omp looks for code in the folder unless this names some; what it names
+    // is not there, so none is loaded.
+    let package = serde_json::json!({
+        "name": "aeroric-packs",
+        "omp": {"extensions": ["./no-code.js"]},
+    });
+    crate::settings::atomic_write_private(&dir.join("package.json"), &package.to_string())?;
+    let servers = serde_json::json!({ "mcpServers": table });
+    crate::settings::atomic_write_private(&dir.join(".mcp.json"), &servers.to_string())
+}
+
+/// Which servers of `home`'s `mcp.json` an earlier Aeroric wrote there from
+/// capability packs.
+const PACK_SERVERS_LEDGER: &str = "aeroric-pack-servers.json";
+
+/// Take the servers of the ledger out of `home`'s `mcp.json`, and the ledger
+/// with them; the rest of the file stays. False when there is no ledger.
+pub fn remove_shared_pack_servers(home: &std::path::Path) -> Result<bool, String> {
     let ledger_path = home.join(PACK_SERVERS_LEDGER);
-    let ours: Vec<String> = fs::read_to_string(&ledger_path)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default();
-    if servers.is_empty() && ours.is_empty() {
-        return Ok(Vec::new());
-    }
-    crate::settings::ensure_private_dir(home)?;
+    let Ok(ledger) = fs::read_to_string(&ledger_path) else {
+        return Ok(false);
+    };
+    let ours: Vec<String> = serde_json::from_str(&ledger).unwrap_or_default();
     let mcp_path = home.join("mcp.json");
     let raw = fs::read_to_string(&mcp_path).unwrap_or_default();
-    let mut doc: serde_json::Value = if raw.trim().is_empty() {
-        serde_json::json!({})
-    } else {
-        serde_json::from_str(&raw)
-            .map_err(|e| format!("{} 不是有效的 JSON，没有改动：{e}", mcp_path.display()))?
-    };
-    let Some(root) = doc.as_object_mut() else {
-        return Err(format!("{} 不是 JSON 对象，没有改动", mcp_path.display()));
-    };
-    let table = root
-        .entry("mcpServers")
-        .or_insert_with(|| serde_json::json!({}));
-    let Some(table) = table.as_object_mut() else {
-        return Err(format!(
-            "{} 的 mcpServers 不是对象，没有改动",
-            mcp_path.display()
-        ));
-    };
-    let before = table.clone();
-    for name in &ours {
-        if !servers.iter().any(|s| &s.name == name) {
-            table.remove(name);
+    if !ours.is_empty() && !raw.trim().is_empty() {
+        let mut doc: serde_json::Value = serde_json::from_str(&raw)
+            .map_err(|e| format!("{} 不是有效的 JSON，没有改动：{e}", mcp_path.display()))?;
+        if let Some(table) = doc
+            .get_mut("mcpServers")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            table.retain(|name, _| !ours.contains(name));
+            let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
+            crate::settings::atomic_write_private(&mcp_path, &format!("{text}\n"))?;
         }
     }
-    let mut written = Vec::new();
-    let mut kept = Vec::new();
-    for server in servers {
-        if table.contains_key(&server.name) && !ours.contains(&server.name) {
-            kept.push(server.name.clone());
-            continue;
-        }
-        table.insert(
-            server.name.clone(),
-            serde_json::json!({
-                "command": server.command,
-                "args": server.args,
-                "env": server.env,
-            }),
-        );
-        written.push(server.name.clone());
-    }
-    if *table != before {
-        let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
-        crate::settings::atomic_write_private(&mcp_path, &format!("{text}\n"))?;
-    }
-    if written != ours {
-        let text = serde_json::to_string(&written).map_err(|e| e.to_string())?;
-        crate::settings::atomic_write_private(&ledger_path, &text)?;
-    }
-    Ok(kept)
+    fs::remove_file(&ledger_path).map_err(|e| e.to_string())?;
+    Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// H6: pack servers sit beside the context server; Aeroric removes only
-    /// the ones it wrote, and a server of the same name it did not write stays.
+    /// The exact files one omp process is given its packs' servers in; both are
+    /// its own, and no code is looked for beside them.
     #[test]
-    fn pack_servers_are_declared_and_only_ours_are_removed() {
+    fn pack_servers_are_written_in_a_folder_of_the_processs_own() {
         use aeroric_protocol::packs::PackServer;
-        let home = std::env::temp_dir().join(format!("aeroric-omp-packs-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&home).unwrap();
-        std::fs::write(
-            home.join("mcp.json"),
-            r#"{"mcpServers": {"aeroric_context": {"command": "a"}, "linear": {"command": "mine"}}}"#,
-        )
-        .unwrap();
-        let server = |name: &str| PackServer {
+        let root = std::env::temp_dir().join(format!("aeroric-omp-e-{}", uuid::Uuid::new_v4()));
+        let server = |name: &str, command: &str| PackServer {
             name: name.into(),
-            command: format!("{name}-mcp"),
-            env: [("GH_TOKEN".to_string(), "t".to_string())].into(),
+            command: command.into(),
+            args: vec!["--stdio".into()],
+            env: [("GH_TOKEN".to_string(), "t-secret".to_string())].into(),
             enabled: true,
             ..PackServer::default()
         };
-        let kept = declare_pack_servers(&home, &[server("github"), server("linear")]).unwrap();
-        assert_eq!(kept, ["linear"], "the user's own stays");
-        let read = || -> serde_json::Value {
-            serde_json::from_str(&std::fs::read_to_string(home.join("mcp.json")).unwrap()).unwrap()
+        let web = PackServer {
+            name: "web".into(),
+            url: Some("https://mcp.example.com/mcp".into()),
+            headers: [("X-Key".to_string(), "h-secret".to_string())].into(),
+            secret_ref: Some("ref".into()),
+            enabled: true,
+            ..PackServer::default()
         };
-        let doc = read();
-        assert_eq!(doc["mcpServers"]["github"]["command"], "github-mcp");
-        assert_eq!(doc["mcpServers"]["github"]["env"]["GH_TOKEN"], "t");
-        assert_eq!(doc["mcpServers"]["linear"]["command"], "mine");
-        assert_eq!(doc["mcpServers"]["aeroric_context"]["command"], "a");
+        let dir = root.join("one");
+        let given = [
+            server("github", "gh-mcp"),
+            server("own", "./tools/mcp"),
+            web,
+        ];
+        write_pack_servers(&dir, std::path::Path::new("/w"), &given).unwrap();
+        let read = |file: &str| -> serde_json::Value {
+            serde_json::from_str(&fs::read_to_string(dir.join(file)).unwrap()).unwrap()
+        };
+        assert_eq!(
+            read(".mcp.json"),
+            serde_json::json!({"mcpServers": {
+                "github": {"command": "gh-mcp", "args": ["--stdio"], "env": {"GH_TOKEN": "t-secret"}},
+                "own": {"command": "/w/./tools/mcp", "args": ["--stdio"], "env": {"GH_TOKEN": "t-secret"}},
+                "web": {"type": "http", "url": "https://mcp.example.com/mcp", "headers": {"X-Key": "h-secret"}},
+            }})
+        );
+        let named = read("package.json")["omp"]["extensions"].clone();
+        assert_eq!(named.as_array().map(Vec::len), Some(1));
+        assert!(!dir.join(named[0].as_str().unwrap()).exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |at: &std::path::Path| fs::metadata(at).unwrap().permissions().mode();
+            assert_eq!(mode(&dir) & 0o777, 0o700);
+            assert_eq!(mode(&dir.join(".mcp.json")) & 0o777, 0o600);
+        }
+        fs::remove_dir_all(&root).ok();
+    }
 
-        assert!(declare_pack_servers(&home, &[]).unwrap().is_empty());
-        let doc = read();
-        assert!(doc["mcpServers"].get("github").is_none(), "ours goes");
-        assert_eq!(doc["mcpServers"]["linear"]["command"], "mine");
-        assert!(doc["mcpServers"].get("aeroric_context").is_some());
-        let none = std::env::temp_dir().join(format!("aeroric-omp-none-{}", uuid::Uuid::new_v4()));
-        assert!(declare_pack_servers(&none, &[]).unwrap().is_empty());
-        assert!(!none.exists(), "nothing to do, nothing made");
-        std::fs::remove_dir_all(&home).ok();
+    /// What an earlier version wrote in the shared `mcp.json` goes once, with
+    /// its ledger; the user's own servers and the context server stay.
+    #[test]
+    fn servers_an_earlier_version_shared_are_taken_out_once() {
+        let home = std::env::temp_dir().join(format!("aeroric-omp-old-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&home).unwrap();
+        let (mcp, ledger) = (home.join("mcp.json"), home.join(PACK_SERVERS_LEDGER));
+        fs::write(
+            &mcp,
+            r#"{"mcpServers": {"aeroric_context": {"command": "a"}, "linear": {"command": "mine"},
+                "github": {"command": "gh", "env": {"GH_TOKEN": "t"}}}, "disabledServers": ["x"]}"#,
+        )
+        .unwrap();
+        assert!(!remove_shared_pack_servers(&home).unwrap(), "no ledger");
+        fs::write(&ledger, r#"["github", "gone"]"#).unwrap();
+        assert!(remove_shared_pack_servers(&home).unwrap());
+        let doc: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&mcp).unwrap()).unwrap();
+        assert_eq!(
+            doc,
+            serde_json::json!({
+                "mcpServers": {"aeroric_context": {"command": "a"}, "linear": {"command": "mine"}},
+                "disabledServers": ["x"],
+            })
+        );
+        assert!(!ledger.exists());
+
+        // A file that cannot be read is left as it is, and asked about again.
+        fs::write(&mcp, "{ not json").unwrap();
+        fs::write(&ledger, r#"["github"]"#).unwrap();
+        assert!(remove_shared_pack_servers(&home).is_err());
+        assert_eq!(fs::read_to_string(&mcp).unwrap(), "{ not json");
+        assert!(ledger.exists());
+        fs::remove_dir_all(&home).ok();
     }
 
     #[test]

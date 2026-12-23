@@ -12,7 +12,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use aeroric_protocol::packs::Pack;
 use aeroric_protocol::skills::{
     MountReason, MountedSkill, SkillDefinition, SkillLaunch, SkillSource,
 };
@@ -20,7 +19,7 @@ use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
 
 use super::builtin_skills::{self as builtin, LearnedIndex};
-use super::packs;
+use super::packs::{self, Scope};
 use crate::storage::launch_log;
 
 /// The harnesses Aeroric gives skills to.
@@ -186,36 +185,7 @@ fn plugin_skills(home: Option<&Path>) -> Vec<(String, PathBuf, String)> {
     out
 }
 
-/// The packs' skills and commands: the pack, the name, and what it says or
-/// why no session is given it.
-fn pack_skills(data_dir: &Path) -> Vec<(Pack, String, Result<PackSkill, String>)> {
-    let (found, _) = packs::load(data_dir);
-    packs::skills(data_dir, &found)
-        .into_iter()
-        .map(|(pack, _, name, source)| {
-            let says = source.map(|source| match source {
-                packs::SkillSource::Folder(dir) => {
-                    let (summary, hash) = skill_md(&dir);
-                    PackSkill {
-                        summary,
-                        hash,
-                        path: Some(dir),
-                    }
-                }
-                packs::SkillSource::Text(text) => {
-                    let (summary, hash) = described(text.as_bytes());
-                    PackSkill {
-                        summary,
-                        hash,
-                        path: None,
-                    }
-                }
-            });
-            (pack.clone(), name, says)
-        })
-        .collect()
-}
-
+/// What a pack's skill or command says.
 #[derive(Default)]
 struct PackSkill {
     summary: String,
@@ -224,17 +194,105 @@ struct PackSkill {
     path: Option<PathBuf>,
 }
 
+impl PackSkill {
+    fn read(source: &packs::SkillSource) -> Self {
+        let ((summary, hash), path) = match source {
+            packs::SkillSource::Folder(dir) => (skill_md(dir), Some(dir.clone())),
+            packs::SkillSource::Text(text) => (described(text.as_bytes()), None),
+        };
+        Self {
+            summary,
+            hash,
+            path,
+        }
+    }
+}
+
+/// A limited pack stays out of the places where the other kinds of session of
+/// the same project would read it.
+const DIRECT_ONLY: &str = "只给直连的 Claude 和 Codex；别的目录由几个项目的会话共用，不放进去";
+
+/// The packs' skills and commands. A direct Claude or Codex session is given
+/// those open to its project, every other one those open to all; without a
+/// `project`, a limited pack is shown as a session of one of its own gets it.
+fn pack_definitions(
+    data_dir: &Path,
+    project: Option<&str>,
+    registered: &[String],
+    user_of: &dyn Fn(&str) -> Vec<&'static str>,
+) -> Vec<SkillDefinition> {
+    let (found, _) = packs::load(data_dir);
+    let shared = packs::skills(data_dir, &found, Scope::Shared);
+    let mut out = Vec::new();
+    for pack in &found {
+        let project = project.or_else(|| packs::own_project(pack, registered));
+        let direct = packs::skills(data_dir, &found, Scope::Session(project));
+        // Both list every skill of every pack in the same order.
+        for ((of, _, name, direct), (_, _, _, shared)) in direct.into_iter().zip(&shared) {
+            if of.id != pack.id {
+                continue;
+            }
+            let shadowed = user_of(&name);
+            let harnesses: Vec<String> = HARNESSES
+                .iter()
+                .filter(|h| !shadowed.contains(h))
+                .filter(|h| match **h {
+                    "claude" | "codex" => direct.is_ok(),
+                    _ => shared.is_ok(),
+                })
+                .map(|h| h.to_string())
+                .collect();
+            let note = match (&direct, shared) {
+                (Err(why), Err(_)) => Some(why.clone()),
+                (Err(why), Ok(_)) => Some(format!("在直连的 Claude 和 Codex 里没有：{why}")),
+                (Ok(_), Err(_)) => Some(DIRECT_ONLY.to_string()),
+                (Ok(_), Ok(_)) if !shadowed.is_empty() => {
+                    Some(format!("在 {} 里被你自己的同名技能盖过", names(&shadowed)))
+                }
+                (Ok(_), Ok(_)) => None,
+            };
+            let source = direct.as_ref().or(shared.as_ref());
+            let says = source.map(PackSkill::read).unwrap_or_default();
+            out.push(SkillDefinition {
+                id: name.clone(),
+                name,
+                source: SkillSource::Pack,
+                version: pack_version(pack),
+                content_hash: says.hash,
+                path: says.path.map(|dir| dir.display().to_string()),
+                embedded: false,
+                summary: says.summary,
+                active: !harnesses.is_empty(),
+                harnesses,
+                note,
+            });
+        }
+    }
+    out
+}
+
+fn pack_version(pack: &aeroric_protocol::packs::Pack) -> String {
+    format!("能力包“{}”", pack.name)
+}
+
 /// Every skill from every source, by name; a name in more than one source
 /// is listed once per source, the one a session gets `active`, the others
-/// say what wins. `cwd`: the project asked about (learned skills of other
-/// projects say where they apply).
-pub fn catalog(data_dir: &Path, cwd: Option<&Path>, home: Option<&Path>) -> Vec<SkillDefinition> {
+/// say what wins. `project`: the id and folder of the one asked about (learned
+/// skills and packs of other projects say where they apply). `registered`: the
+/// ids of the projects in Aeroric.
+pub fn catalog(
+    data_dir: &Path,
+    project: Option<(&str, &Path)>,
+    registered: &[String],
+    home: Option<&Path>,
+) -> Vec<SkillDefinition> {
+    let cwd = project.map(|(_, dir)| dir);
     let settings = builtin::load_settings(data_dir);
-    let users: Vec<(&str, Vec<(String, PathBuf)>)> = HARNESSES
+    let users: Vec<(&'static str, Vec<(String, PathBuf)>)> = HARNESSES
         .iter()
         .map(|h| (*h, user_skills(h, cwd, home)))
         .collect();
-    let user_of = |name: &str| -> Vec<&str> {
+    let user_of = |name: &str| -> Vec<&'static str> {
         users
             .iter()
             .filter(|(_, skills)| skills.iter().any(|(n, _)| n == name))
@@ -357,35 +415,12 @@ pub fn catalog(data_dir: &Path, cwd: Option<&Path>, home: Option<&Path>) -> Vec<
             note: None,
         });
     }
-    for (pack, name, says) in pack_skills(data_dir) {
-        let shadowed = user_of(&name);
-        let given = says.is_ok() && shadowed.len() < HARNESSES.len();
-        let note = match &says {
-            Err(why) => Some(why.clone()),
-            Ok(_) if !shadowed.is_empty() => {
-                Some(format!("在 {} 里被你自己的同名技能盖过", names(&shadowed)))
-            }
-            Ok(_) => None,
-        };
-        let says = says.unwrap_or_default();
-        out.push(SkillDefinition {
-            id: name.clone(),
-            name,
-            source: SkillSource::Pack,
-            version: format!("能力包“{}”", pack.name),
-            content_hash: says.hash,
-            path: says.path.map(|dir| dir.display().to_string()),
-            embedded: false,
-            summary: says.summary,
-            harnesses: HARNESSES
-                .iter()
-                .filter(|h| given && !shadowed.contains(h))
-                .map(|h| h.to_string())
-                .collect(),
-            active: given,
-            note,
-        });
-    }
+    out.extend(pack_definitions(
+        data_dir,
+        project.map(|(id, _)| id),
+        registered,
+        &user_of,
+    ));
     out.sort_by(|a, b| (&a.id, a.source).cmp(&(&b.id, b.source)));
     out
 }
@@ -405,12 +440,14 @@ fn names(harnesses: &[&str]) -> String {
 }
 
 /// What one launch of `harness` in `cwd` is given: the built-in skills
-/// that are on and not shadowed, the packs' (the user's own names win), the
-/// accepted learned skills for `cwd` (the user's own, built-in and pack
-/// names win), the user's own skills, and — for Claude — the plugins'.
+/// that are on and not shadowed, the packs' that are open to `scope` (the
+/// user's own names win), the accepted learned skills for `cwd` (the user's
+/// own, built-in and pack names win), the user's own skills, and — for Claude —
+/// the plugins'.
 pub fn plan(
     data_dir: &Path,
     harness: &str,
+    scope: Scope,
     cwd: Option<&Path>,
     home: Option<&Path>,
 ) -> Vec<MountedSkill> {
@@ -428,14 +465,15 @@ pub fn plan(
                 reason: MountReason::Default,
             })
             .collect();
-    for (pack, name, says) in pack_skills(data_dir) {
-        let Ok(says) = says else { continue };
+    let (found, _) = packs::load(data_dir);
+    for (pack, _, name, source) in packs::skills(data_dir, &found, scope) {
+        let Ok(source) = source else { continue };
         if !user_names.contains(&name) {
             out.push(MountedSkill {
                 skill_id: name,
                 source: SkillSource::Pack,
-                version: format!("能力包“{}”", pack.name),
-                content_hash: says.hash,
+                version: pack_version(pack),
+                content_hash: PackSkill::read(&source).hash,
                 reason: MountReason::Pack,
             });
         }
@@ -533,6 +571,7 @@ impl MountLog {
         &self,
         task_id: &str,
         harness: &str,
+        scope: Scope,
         cwd: Option<&Path>,
         home: Option<&Path>,
         at_ms: u64,
@@ -541,7 +580,7 @@ impl MountLog {
         let launch = SkillLaunch {
             at_ms,
             harness: harness.to_string(),
-            skills: plan(&data_dir, harness, cwd, home),
+            skills: plan(&data_dir, harness, scope, cwd, home),
         };
         let own = launch
             .skills

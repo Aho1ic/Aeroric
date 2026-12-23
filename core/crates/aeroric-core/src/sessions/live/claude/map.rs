@@ -73,7 +73,7 @@ pub struct ClaudeMapper {
     /// session, not the turn: an interrupt does not end background ones.
     tasks: HashMap<String, Task>,
     /// E15: MCP servers `system/init` reported as failed, said once.
-    mcp: crate::sessions::live::mcp_startup::ClaudeStartups,
+    pub(super) mcp: crate::sessions::live::mcp_startup::ClaudeStartups,
 }
 
 fn s<'a>(value: &'a Value, key: &str) -> Option<&'a str> {

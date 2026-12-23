@@ -2,9 +2,10 @@ import AeroricProtocol
 import SwiftUI
 
 /// 扩展 → MCP 服务器: every server of every pack, one row each — what it is
-/// for, which Agents get it, and a test that says how far it gets.
+/// for, which Agents and projects get it, and a test that says how far it gets.
 struct ServersTab: View {
     let book: PackBook
+    let projects: [PackProject]
     @Binding var sheet: ServerSheet?
     /// 插件, where a pack's own servers are managed.
     let openPlugins: () -> Void
@@ -43,7 +44,7 @@ struct ServersTab: View {
                     }
                     if Self.isEmpty(book.overview) {
                         PaneEmptyState(systemImage: ExtensionsTab.servers.systemImage, title: "还没有 MCP 服务器",
-                                       hint: "点右上角“添加”填一条命令，或把 Claude、Codex、项目里配好的带进来。")
+                                       hint: "点右上角“添加”填一条命令或一个网址，或把 Claude、Codex、项目里配好的带进来。")
                     } else {
                         list(Self.entries(book.overview))
                     }
@@ -58,7 +59,7 @@ struct ServersTab: View {
 
     private func list(_ entries: [Entry]) -> some View {
         ExtensionColumn {
-            ExtensionNote("会话启动时在这台 Mac 上运行，把它们的工具交给 Agent；用工具照常要批准。改动在会话下次启动时生效。")
+            ExtensionNote("会话启动时运行或连接它们，把工具交给 Agent；用工具照常要批准。改动在会话下次启动时生效。")
                 .padding(.bottom, AeroricSpace.m)
             ForEach(entries) { entry in
                 row(entry)
@@ -69,17 +70,21 @@ struct ServersTab: View {
     }
 
     private func row(_ entry: Entry) -> some View {
-        let marks = ServerText.marks(entry.view, server: entry.server.name)
         let pack = entry.view.pack
+        let marks = AgentMark.blocked(ServerText.marks(entry.view, server: entry.server.name),
+                                      ScopeText.nobody(pack.projects, projects))
         let server = entry.server
         let off = !pack.enabled || !server.enabled
+        let scope = ScopeText.short(pack.projects, projects)
+        let names = ScopeText.names(pack.projects, projects)
         return VStack(alignment: .leading, spacing: 0) {
             ExtensionRow(label: server.name, identifier: "extensions.server.\(pack.id).\(server.name)",
                          open: Binding(get: { open.contains(entry.id) },
                                        set: { if $0 { open.insert(entry.id) } else { open.remove(entry.id) } })) {
                 ExtensionTitle(name: server.name, badge: entry.view.trusted ? nil : "待确认来源",
-                               line: ServerText.purpose(server), tail: ServerText.origin(pack), dimmed: off,
-                               help: ServerText.program(server.command, server.args))
+                               line: ServerText.purpose(server),
+                               tail: [ServerText.origin(pack), scope].compactMap { $0 }.joined(separator: " · "), dimmed: off,
+                               help: [ServerText.short(server), names.map { "项目：\($0)" }].compactMap { $0 }.joined(separator: "\n"))
             } trailing: {
                 // Each Agent by name while there is room, else a few words.
                 ViewThatFits(in: .horizontal) {
@@ -105,16 +110,20 @@ struct ServersTab: View {
                 }
             } detail: {
                 ExtensionFacts {
-                    ExtensionFact(label: "命令", value: ServerText.commandLine(server.command, server.args), monospaced: true)
+                    ExtensionFact(label: server.url == nil ? "命令" : "网址", value: ServerText.target(server), monospaced: true)
                     if !server.env.isEmpty {
                         ExtensionFact(label: "环境变量", value: ServerText.env(server.env), monospaced: true)
                     }
+                    if !server.headers.isEmpty {
+                        ExtensionFact(label: "请求头", value: ServerText.headerNames(server.headers), monospaced: true)
+                    }
                     ExtensionFact(label: "来源", value: PackText.source(pack))
+                    if let scope { ExtensionFact(label: "项目", value: names ?? scope) }
                     ExtensionReasons(marks: marks)
                 }
             }
             if let state = book.tests[entry.id] {
-                ServerTestLine(state: state, toolsOpen: Binding(get: { toolsOpen.contains(entry.id) },
+                ServerTestLine(state: state, byURL: server.url != nil, toolsOpen: Binding(get: { toolsOpen.contains(entry.id) },
                                                                 set: { if $0 { toolsOpen.insert(entry.id) } else { toolsOpen.remove(entry.id) } }),
                                identifier: "extensions.server.test.\(pack.id).\(server.name)") {
                     toolsOpen.remove(entry.id)
@@ -132,7 +141,7 @@ struct ServersTab: View {
             Button("确认来源") { confirming = entry.view.pack }
                 .buttonStyle(AeroricCapsuleButtonStyle(.tinted, compact: true))
                 .fixedSize()
-                .help("先看它会运行什么命令，再确认")
+                .help("先看它会运行什么、连接哪里，再确认")
                 .accessibilityIdentifier("extensions.server.confirm.\(entry.view.id)")
         } else if case let .running(_, _, cancelling)? = book.tests[entry.id] {
             Button("取消") { Task { await book.cancelTest(entry.id) } }
@@ -145,7 +154,7 @@ struct ServersTab: View {
             Button("测试") { Task { await book.test(entry.id) } }
                 .buttonStyle(AeroricCapsuleButtonStyle(.ghost, compact: true))
                 .fixedSize()
-                .help("现在启动一次，看能不能连上、有哪些工具，然后关掉")
+                .help(ServerText.testing(entry.server))
                 .accessibilityLabel("测试 \(entry.server.name)")
                 .accessibilityIdentifier("extensions.server.run-test.\(entry.view.id).\(entry.server.name)")
         }
@@ -159,9 +168,13 @@ struct ServersTab: View {
     @ViewBuilder private func menu(_ entry: Entry) -> some View {
         let pack = entry.view.pack
         if pack.isOwnServer {
-            Button("编辑…") { sheet = .form(PackServerDraft(entry.server)) }
+            Button("编辑…") {
+                sheet = .form(PackServerDraft(entry.server, projects: pack.projects,
+                                              lost: PackText.lostValues(entry.view, server: entry.server.name)))
+            }
         }
         if pack.isSingleServer {
+            Button("在哪些项目里用…") { sheet = .scope(pack) }
             if entry.view.trusted && !pack.isOwnServer {
                 Button("撤销确认") { Task { await book.setConfirmed(pack.id, false) } }
             }
@@ -175,6 +188,8 @@ struct ServersTab: View {
 /// How a test is going, or how it went.
 struct ServerTestLine: View {
     let state: ServerTestState
+    /// It is connected to, not started.
+    var byURL = false
     @Binding var toolsOpen: Bool
     let identifier: String
     let onClose: () -> Void
@@ -196,7 +211,7 @@ struct ServerTestLine: View {
                     Image(systemName: test.ok ? "checkmark.circle.fill" : test.cancelled ? "xmark.circle" : "exclamationmark.triangle.fill")
                         .foregroundStyle(test.ok ? AeroricColor.success : test.cancelled ? AeroricColor.textTertiary : AeroricColor.warning)
                         .frame(width: 14)
-                    Text(ServerText.result(test))
+                    Text(ServerText.result(test, byURL: byURL))
                         .foregroundStyle(test.cancelled ? AeroricColor.textSecondary : AeroricColor.text)
                         .monospacedDigit()
                     if test.ok && !test.tools.isEmpty {
@@ -297,7 +312,7 @@ struct PackSwitch: View {
 }
 
 extension View {
-    /// Confirming a source, which shows what will run, and removing a pack.
+    /// Confirming a source, which shows what it reaches, and removing a pack.
     func packDialogs(book: PackBook, confirming: Binding<LivePack?>, removing: Binding<LivePack?>) -> some View {
         sheet(item: confirming) { pack in
             SourceConfirmSheet(pack: pack, onCancel: { confirming.wrappedValue = nil }) {
@@ -312,19 +327,19 @@ extension View {
             Button("移到废纸篓", role: .destructive) { Task { await book.remove(pack.id) } }
             Button("取消", role: .cancel) {}
         } message: { pack in
-            Text("“\(pack.name)”会移到废纸篓，会话下次启动时不会带上它。")
+            Text(PackText.removing(pack))
         }
     }
 }
 
-/// Before anything of a pack may run: the commands themselves, never a count.
+/// Before anything of a pack may run: the commands and URLs themselves, never a count.
 struct SourceConfirmSheet: View {
     let pack: LivePack
     let onCancel: () -> Void
     let onConfirm: () -> Void
 
     var body: some View {
-        let commands = PackText.commands(pack)
+        let reaches = PackText.reaches(pack)
         VStack(alignment: .leading, spacing: AeroricSpace.l) {
             VStack(alignment: .leading, spacing: AeroricSpace.xs) {
                 Text("确认“\(pack.name)”的来源")
@@ -335,21 +350,21 @@ struct SourceConfirmSheet: View {
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Text(commands.isEmpty ? "它不带要运行的命令。" : "确认后，会话会在这台 Mac 上运行：")
+            Text(PackText.confirming(pack))
                 .font(.system(size: AeroricType.secondary))
-            if !commands.isEmpty {
+            if !reaches.isEmpty {
                 ScrollView {
                     VStack(alignment: .leading, spacing: AeroricSpace.m) {
-                        ForEach(Array(commands.enumerated()), id: \.offset) { _, entry in
+                        ForEach(Array(reaches.enumerated()), id: \.offset) { _, entry in
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(entry.what)
                                     .font(.system(size: AeroricType.caption))
                                     .foregroundStyle(AeroricColor.textTertiary)
-                                Text(entry.command)
+                                Text(entry.target)
                                     .font(AeroricType.mono(AeroricType.secondary))
                                     .textSelection(.enabled)
                                     .fixedSize(horizontal: false, vertical: true)
-                                ForEach(entry.env, id: \.self) { line in
+                                ForEach(entry.with, id: \.self) { line in
                                     Text(line)
                                         .font(AeroricType.mono(AeroricType.caption))
                                         .foregroundStyle(AeroricColor.textSecondary)

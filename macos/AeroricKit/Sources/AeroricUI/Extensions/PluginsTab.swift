@@ -6,6 +6,8 @@ import SwiftUI
 struct PluginsTab: View {
     let book: ExtensionsBook
     let packs: PackBook
+    let projects: [PackProject]
+    @Binding var sheet: ServerSheet?
     @State var open: Set<String> = []
     @State private var confirming: LivePack?
     @State private var removing: LivePack?
@@ -52,21 +54,25 @@ struct PluginsTab: View {
 
     private func packRow(_ view: LivePackView) -> some View {
         let pack = view.pack
+        let names = ScopeText.names(pack.projects, projects)
         return ExtensionRow(label: pack.name, identifier: "extensions.pack.\(pack.id)", open: binding("pack.\(pack.id)")) {
             ExtensionTitle(name: pack.name, badge: view.trusted ? nil : "待确认来源",
-                           line: "\(PackText.contents(pack)) · \(PackText.source(pack))", dimmed: !pack.enabled,
-                           help: pack.description.isEmpty ? PackText.source(pack) : pack.description)
+                           line: "\(PackText.contents(pack)) · \(PackText.source(pack))",
+                           tail: ScopeText.short(pack.projects, projects), dimmed: !pack.enabled,
+                           help: [pack.description.isEmpty ? PackText.source(pack) : pack.description,
+                                  names.map { "项目：\($0)" }].compactMap { $0 }.joined(separator: "\n"))
         } trailing: {
             HStack(spacing: AeroricSpace.l) {
                 if !view.trusted {
                     Button("确认来源") { confirming = pack }
                         .buttonStyle(AeroricCapsuleButtonStyle(.tinted, compact: true))
                         .fixedSize()
-                        .help("先看它会运行什么命令，再确认")
+                        .help("先看它会运行什么、连接哪里，再确认")
                         .accessibilityIdentifier("extensions.pack.confirm.\(pack.id)")
                 }
                 PackSwitch(book: packs, pack: pack).frame(width: 30)
                 Menu {
+                    Button("在哪些项目里用…") { sheet = .scope(pack) }
                     if view.trusted && pack.sourceKind == "local" {
                         Button("撤销确认") { Task { await packs.setConfirmed(pack.id, false) } }
                     }
@@ -95,14 +101,19 @@ struct PluginsTab: View {
             }
             // One grid, so the reasons of every item start on the same edge.
             let items = PackItems.of(view)
+            let scope = ScopeText.short(view.pack.projects, projects)
+            let nobody = ScopeText.nobody(view.pack.projects, projects)
             ExtensionFacts {
+                if let scope {
+                    ExtensionFact(label: "项目", value: ScopeText.names(view.pack.projects, projects) ?? scope)
+                }
                 ForEach(items) { item in
                     HStack(spacing: AeroricSpace.s) {
                         Text(item.kind == "hook" ? HookText.event(item.name) : item.name).foregroundStyle(AeroricColor.text)
                         Text(PackText.kind(item.kind)).foregroundStyle(AeroricColor.textTertiary)
                     }
-                    .padding(.top, item.id == items.first?.id ? 0 : AeroricSpace.m)
-                    ExtensionReasons(marks: item.marks)
+                    .padding(.top, item.id == items.first?.id && scope == nil ? 0 : AeroricSpace.m)
+                    ExtensionReasons(marks: AgentMark.blocked(item.marks, nobody))
                 }
             }
         }
@@ -208,7 +219,7 @@ struct PackItems: Identifiable, Equatable {
                     order.append(key)
                     found[key] = (item.kind, item.name, [])
                 }
-                found[key]?.places.append((place: place.place, ready: item.ready, why: item.basis))
+                found[key]?.places.append((place: place.place, ready: item.ready, why: PackText.basis(item, of: view.pack)))
             }
         }
         return order.compactMap { key in

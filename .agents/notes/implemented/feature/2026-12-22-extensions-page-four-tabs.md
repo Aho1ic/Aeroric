@@ -38,8 +38,8 @@ Status: implemented
 - 粘贴 JSON：认 `mcpServers`、`servers` 和只有一层的写法。
 - 从 Claude（`~/.claude.json`）、Codex（`~/.codex/config.toml`）、项目（`.mcp.json`）带进来：点了才读，从不写。
 - 两种都先列出来给用户勾选：名字、命令、参数，密钥打码；粘贴的默认勾上，从文件读来的由用户勾。
-- 带进来以后会和原来不一样的，写明原因，勾不上：重名（不分大小写）、网址类、名字不合规、在来源里停用、写了 `cwd`、`env_vars`、`enabled_tools`、含 `${变量}`、密钥已经是打了码的。
-- 名字和用户 Codex 配置里网址类服务器相同的，也加不了，手动填写时一样查：Codex 会把两份按键合并，`url` 和 `command` 同时存在就拒绝启动会话。
+- 带进来以后会和原来不一样的，写明原因，勾不上：重名（不分大小写）、名字不合规、在来源里停用、写了 `cwd`、`env_vars`、`enabled_tools`、含 `${变量}`、密钥已经是打了码的。
+- 名字和用户 Codex 里的服务器相同的可以加，Codex 会话启动时让用户自己的那份优先，见[网址类 MCP 服务器](2026-12-23-mcp-servers-by-url.md)。
 - 宿主预览时打码，保存时自己重读一遍来源，密钥不经过界面。
 - 来自粘贴、Claude、Codex 的，等于用户自己加的；来自项目 `.mcp.json` 的先是“待确认来源”，因为那是仓库里别人能改的文件。
 
@@ -65,7 +65,7 @@ Status: implemented
 - `extensions.hooks {projectId?}` → `{groups: [{source: "pack"|"user"|"plugin"|"project", harness: "claude"|"codex", title, path?, problem?, hooks: [{event, matcher?, command, enabled, note?, runs: [{place, runs, why}]}]}]}`
 - `extensions.plugins {}` → `{plugins: [{name, marketplace, version, scope, path, enabled, skills, commands, agents, hooks, mcpServers, problem?}], problem?}`
 
-- `packs.saveServer {server, replace?}`：不带 `replace` 是新增。
+- `packs.saveServer {server, replace?, scope?}`：不带 `replace` 是新增；`scope` 见[只给选中的项目](2026-12-23-packs-for-chosen-projects.md)。
 
 `place` 是 `pack_store::targets` 的六个名字。列表太长装不进一帧时，Hook 列到约 700 KB 为止并写明少了多少，预览直接报错。
 
@@ -75,7 +75,7 @@ Status: implemented
 
 ### 没有提供的
 
-网址类 MCP 和按项目启用（排期第 7 步）、自己加 Hook（第 9 步，要先在真实会话里验证）、安装插件（第 10 步）。标签上写明，不放点了没反应的按钮。
+自己加 Hook（第 9 步，要先在真实会话里验证）、安装插件（第 10 步）。标签上写明，不放点了没反应的按钮。
 
 ## Alternatives considered
 
@@ -101,7 +101,6 @@ Status: implemented
 - **没有覆盖**：
   - Codex 自己的插件带的 Hook 只写明有，不逐条列；受管机器的策略 Hook、技能和角色文件头里的 Hook 不列。
   - Claude Code 只给某个项目配的服务器（`projects.<路径>.mcpServers`）带不进来。
-  - 先在 Aeroric 里加了服务器，后来又在 Codex 里加同名的网址类服务器，直连的 Codex 会话仍然起不来：启动时不读用户的 `config.toml`。
   - 从项目 `.mcp.json` 带来的服务器确认后也不能编辑，要改就删掉重加。
 - **验证**：
   - 核心层 `extensions::` 78 项、宿主 `packs_services` 4 项通过：假服务器走完三步，坏命令、不答话、超时、取消各停在哪一步，进程组里没有剩下的进程；预览、列表和测试答复里没有密钥；被读的文件逐字节不变；参数里的密钥打码、原样送回后还原、对不上时报错；撞名和只差大小写被拒；待确认的包原样显示命令。

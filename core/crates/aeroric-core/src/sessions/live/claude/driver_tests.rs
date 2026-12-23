@@ -906,3 +906,41 @@ fn pack_servers_and_the_context_server_share_the_mcp_config() {
     super::add_mcp_server(&mut broken, "x", serde_json::json!({}));
     assert_eq!(broken.as_deref(), Some(r#"{"mcpServers":{"x":{}}}"#));
 }
+
+/// 2026-12-23: the exact entry for a command and for a URL, which Claude skips
+/// without its `type`.
+#[test]
+fn a_pack_server_is_given_in_the_shape_claude_takes() {
+    let web = |headers: &[(&str, &str)]| aeroric_protocol::packs::PackServer {
+        name: "web".into(),
+        url: Some("https://mcp.example.com/mcp".into()),
+        headers: headers
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect(),
+        secret_ref: Some("ref".into()),
+        enabled: true,
+        ..Default::default()
+    };
+    let command = aeroric_protocol::packs::PackServer {
+        name: "github".into(),
+        command: "gh-mcp".into(),
+        args: vec!["--stdio".into()],
+        env: [("GH_TOKEN".to_string(), "t".to_string())].into(),
+        enabled: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        super::pack_entry(&command),
+        json!({"command": "gh-mcp", "args": ["--stdio"], "env": {"GH_TOKEN": "t"}})
+    );
+    assert_eq!(
+        super::pack_entry(&web(&[("X-Key", "h-secret")])),
+        json!({"type": "http", "url": "https://mcp.example.com/mcp",
+            "headers": {"X-Key": "h-secret"}})
+    );
+    assert_eq!(
+        super::pack_entry(&web(&[])),
+        json!({"type": "http", "url": "https://mcp.example.com/mcp", "headers": {}})
+    );
+}

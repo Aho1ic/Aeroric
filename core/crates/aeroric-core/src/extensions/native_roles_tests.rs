@@ -128,7 +128,7 @@ fn the_folder_keeps_only_aerorics_current_roles() {
 fn mounting_gives_claude_and_omp_the_roles() {
     use crate::extensions::builtin_skills::{mount, Mount};
     let data = temp();
-    let plugin = mount(&data, "claude", None, Mount::ClaudePlugin)
+    let plugin = mount(&data, "claude", None, Mount::ClaudePlugin { project: None })
         .unwrap()
         .unwrap();
     assert!(plugin.join("agents/researcher.md").is_file());

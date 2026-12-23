@@ -185,3 +185,75 @@ fn output_is_masked_by_the_keys_given() {
     let plain = "Error: API key: not set";
     assert_eq!(mask_output(plain, &[]), plain);
 }
+
+/// A URL is masked exactly when it is refused as holding a key; any other is
+/// shown, and so sent back by the page, as it is.
+#[test]
+fn keys_in_a_url_are_masked() {
+    for (url, shown) in [
+        ("https://me:pw@x.dev/mcp", "https://••••••••@x.dev/mcp"),
+        ("https://me@x.dev/mcp", "https://••••••••@x.dev/mcp"),
+        ("https:/me:p@w@x.dev/mcp", "https:/••••••••@x.dev/mcp"),
+        (
+            "https://x.dev/mcp?room=2&api_key=k1&b=3",
+            "https://x.dev/mcp?room=2&api_key=••••••••&b=3",
+        ),
+        (
+            "https://x.dev/mcp?api%5Fk%65y=k1",
+            "https://x.dev/mcp?api%5Fk%65y=••••••••",
+        ),
+        (
+            "https://x.dev/mcp?q=sk-proj-0123456789",
+            "https://x.dev/mcp?q=••••••••",
+        ),
+        (
+            "https://x.dev/mcp?q=%73k-proj-0123456789",
+            "https://x.dev/mcp?q=••••••••",
+        ),
+        (
+            "https://x.dev/mcp?ghp_0123456789ab",
+            "https://x.dev/mcp?••••••••",
+        ),
+        (
+            "https://x.dev/mcp#access_token=k1",
+            "https://x.dev/mcp#access_token=••••••••",
+        ),
+        (
+            "https://x.dev/sk-ant-0123456789/mcp",
+            "https://x.dev/••••••••/mcp",
+        ),
+    ] {
+        assert_eq!(mask_url(url), shown);
+        assert!(url_holds_a_key(url), "{url}");
+    }
+    for url in [
+        "https://x.dev/mcp",
+        "http://auth:8080/mcp",
+        "http://token.local:80",
+        "http://[::1]:3000/mcp?room=2&token=",
+        "https://x.dev/@scope/mcp?mode=read&&v=%E4%B8%AD",
+        "",
+    ] {
+        assert_eq!(mask_url(url), url);
+        assert!(!url_holds_a_key(url), "{url}");
+    }
+}
+
+/// What a harness says of a server quotes its URL, and can repeat a header.
+#[test]
+fn what_a_harness_says_is_shown_without_keys() {
+    let headers = [
+        ("Authorization".to_string(), "Bearer h-secret".to_string()),
+        ("X-Team".to_string(), "demo".to_string()),
+    ];
+    let secrets: Vec<String> = secrets_in_headers(&headers.into()).into_iter().collect();
+    assert_eq!(
+        mask_said(
+            "error sending request for url (https://x.dev/mcp?key=k1&room=2): HTTP 500: bad key h-secret",
+            &secrets
+        ),
+        "error sending request for url (https://x.dev/mcp?key=••••••••&room=2): HTTP 500: bad key ••••••••"
+    );
+    let plain = "connection to https://x.dev/mcp refused";
+    assert_eq!(mask_said(plain, &secrets), plain);
+}

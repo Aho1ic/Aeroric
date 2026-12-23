@@ -216,7 +216,7 @@ final class ExtensionsPageTests: XCTestCase {
 
     func testAFailedSaveIsHandedToTheForm() async {
         let book = PackBook()
-        book.attach(PackBook.Calls(list: { overview() }, saveServer: { _, _ in throw Failure() }))
+        book.attach(PackBook.Calls(list: { overview() }, saveServer: { _, _, _ in throw Failure() }))
         await book.refresh()
         let saved = await book.save(LivePackServer(name: "x", command: "y"))
         XCTAssertFalse(saved)
@@ -253,7 +253,8 @@ final class ExtensionsPageTests: XCTestCase {
     func testALateSaveLeavesTheNextSheetAlone() async {
         let gate = Gate<Bool>()
         let book = PackBook()
-        book.attach(PackBook.Calls(list: { overview() }, saveServer: { server, _ in _ = try await gate.ask(server.name) }))
+        book.attach(PackBook.Calls(list: { overview() }, saveServer: { server, _, _ in _ = try await gate.ask(server.name) },
+                                   setScope: { id, _ in _ = try await gate.ask("scope \(id)") }))
         let sheets = ServerSheets()
         let form = ServerSheet.form(PackServerDraft())
         let paste = ServerSheet.bringIn(book.bringIn(.text))
@@ -288,13 +289,108 @@ final class ExtensionsPageTests: XCTestCase {
         let saved = await saving.value
         XCTAssertNil(saved)
         XCTAssertNil(sheets.current)
+
+        // The sheet for a pack's projects does the same.
+        let scope = ServerSheet.scope(LivePack(id: "fs", name: "fs"))
+        sheets.current = scope
+        let scoping = Task { await sheets.setScope(.all, of: "fs", from: scope.id, in: book) }
+        await gate.held()
+        sheets.current = paste
+        await gate.fail()
+        let late = await scoping.value
+        XCTAssertNil(late)
+        XCTAssertEqual(sheets.current?.id, paste.id)
+        XCTAssertEqual(book.errorText, "保存失败：坏了")
+        sheets.current = scope
+        let again = Task { await sheets.setScope(.all, of: "fs", from: scope.id, in: book) }
+        await gate.held()
+        await gate.answer(true)
+        let done = await again.value
+        XCTAssertNil(done)
+        XCTAssertNil(sheets.current)
+        let asked = await gate.asked
+        XCTAssertEqual(asked.last, "scope fs")
+    }
+
+    // MARK: Projects
+
+    private let projects: [PackProject] = [("a", "Aeroric", "/w/Aeroric"), ("d1", "demo", "/w/one/demo"),
+                                           ("d2", "demo", "/w/two/demo")]
+
+    /// What the control holds, and what is sent of it: nothing while it is as
+    /// it was, so a list with a removed project is not touched by other edits.
+    func testTheProjectsAPackIsFor() {
+        var new = PackScopeDraft()
+        XCTAssertNil(new.change)
+        XCTAssertNil(new.problem)
+        new.limited = true
+        XCTAssertEqual(new.problem, "至少选一个项目")
+        new.toggle("a")
+        XCTAssertNil(new.problem)
+        XCTAssertEqual(new.change, .projects(["a"]))
+        new.limited = false
+        XCTAssertNil(new.change)
+        new.limited = true
+        XCTAssertEqual(new.chosen, ["a"], "going back does not start over")
+
+        var listed = PackScopeDraft(["a", "gone"])
+        XCTAssertNil(listed.change)
+        XCTAssertEqual(listed.chips(projects).map(\.title), ["Aeroric", "demo · one", "demo · two", "项目已移除"])
+        listed.toggle("gone")
+        XCTAssertEqual(listed.change, .projects(["a"]))
+        XCTAssertEqual(listed.chips(projects).last?.id, "gone", "it can be put back while the sheet is open")
+        listed.toggle("gone")
+        XCTAssertNil(listed.change)
+        listed.limited = false
+        XCTAssertEqual(listed.change, .all)
+        XCTAssertEqual(PackScopeDraft([]).problem, "至少选一个项目", "for none is not for all")
+    }
+
+    func testScopeWords() {
+        let short = { (ids: [String]?) in ScopeText.short(ids, self.projects) }
+        let names = { (ids: [String]?) in ScopeText.names(ids, self.projects) }
+        XCTAssertNil(short(nil))
+        XCTAssertNil(names(nil))
+        XCTAssertEqual(short(["a", "d2"]), "只在 2 个项目")
+        XCTAssertEqual(names(["d2", "a"]), "Aeroric、demo · two")
+        XCTAssertEqual(short(["a", "gone"]), "只在 1 个项目", "one that is gone does not count")
+        XCTAssertEqual(names(["a", "gone"]), "Aeroric，另有 1 个已移除")
+        XCTAssertEqual(short(["gone"]), "选的项目都已移除")
+        XCTAssertNil(names(["gone"]))
+        XCTAssertEqual(short([]), "没有选项目")
+
+        // The host answers for a project that is gone as if it were there.
+        let marks = [AgentMark(title: "Claude", ready: true, reasons: [.init(place: "Claude", why: "给了")]),
+                     AgentMark(title: "OMP", ready: false, reasons: [.init(place: "OMP", why: "没有入口")])]
+        XCTAssertNil(ScopeText.nobody(["a", "gone"], projects))
+        XCTAssertNil(ScopeText.nobody(nil, projects))
+        XCTAssertEqual(AgentMark.blocked(marks, nil), marks)
+        let blocked = AgentMark.blocked(marks, ScopeText.nobody(["gone"], projects))
+        XCTAssertEqual(blocked.map(\.ready), [false, false])
+        XCTAssertEqual(blocked.map(\.help), ["Claude：选的项目都已移除", "OMP：没有入口"])
+        let twins: [PackProject] = [("1", "x", "/w/x1"), ("2", "x", "/w/x2")]
+        XCTAssertEqual(twins.map { ScopeText.title($0, among: twins) }, ["x · /w/x1", "x · /w/x2"], "one folder holds both")
+    }
+
+    func testTheScopeIsSentWithTheServer() async {
+        let log = Log()
+        let book = PackBook()
+        book.attach(PackBook.Calls(list: { overview() },
+                                   saveServer: { server, replacing, scope in await log.add("\(server.name) \(replacing) \(scope.map { "\($0)" } ?? "-")") },
+                                   setScope: { id, scope in await log.add("\(id) \(scope)") }))
+        let sheets = ServerSheets()
+        _ = await sheets.save(LivePackServer(name: "x", command: "y"), from: UUID(), in: book)
+        _ = await sheets.save(LivePackServer(name: "x", command: "y"), replacing: true, scope: .all, from: UUID(), in: book)
+        _ = await sheets.setScope(.projects(["a"]), of: "team", from: UUID(), in: book)
+        let lines = await log.lines
+        XCTAssertEqual(lines, ["x false -", "x true all", #"team projects(["a"])"#])
     }
 
     // MARK: Bringing servers in
 
     private let found = LiveServerPreview(servers: [
         LiveServerCandidate(name: "fs", command: "npx"),
-        LiveServerCandidate(name: "figma", command: "", problem: "网址类的还不支持"),
+        LiveServerCandidate(name: "figma", url: "https://mcp.figma.com/mcp", problem: "要网页登录，暂不支持"),
         LiveServerCandidate(name: "git", command: "uvx"),
     ], origin: "/Users/me/.claude.json")
 
@@ -336,6 +432,20 @@ final class ExtensionsPageTests: XCTestCase {
         pasted.text = "{ }"
         XCTAssertNil(pasted.preview, "other text has not been read yet")
         XCTAssertTrue(pasted.chosen.isEmpty)
+    }
+
+    /// The choice decides which project gets the server, so two of one name
+    /// have to be told apart.
+    func testProjectsOfOneNameAreToldApart() {
+        let work = ServerBringIn(kind: .project, preview: { _ in LiveServerPreview() }, add: { _, _ in LiveServersAdded() })
+        let sheet = ServerBringInSheet(work: work, projects: projects, onClose: {})
+        XCTAssertNil(sheet.picked)
+        work.projectID = "d2"
+        XCTAssertEqual(sheet.picked, "demo · two")
+        work.projectID = "a"
+        XCTAssertEqual(sheet.picked, "Aeroric")
+        work.projectID = "gone"
+        XCTAssertNil(sheet.picked)
     }
 
     func testAProjectPickedMeanwhileIsTheOneShown() async {
@@ -567,16 +677,103 @@ final class ExtensionsPageTests: XCTestCase {
                        "停在读取工具列表 · 60 秒")
     }
 
+    /// A URL in the places a command has: whole only where it is asked for,
+    /// and never a header's value.
+    func testWordsOfAServerByURL() {
+        let server = LivePackServer(name: "docs", url: "https://mcp.docs.example/u/sk-1/mcp?team=x",
+                                    headers: ["X-Team": LivePackServer.mask, "Authorization": LivePackServer.mask])
+        XCTAssertEqual(ServerText.purpose(server), "mcp.docs.example", "the path can hold a key")
+        XCTAssertEqual(ServerText.host("http://localhost:3000/mcp"), "localhost:3000")
+        XCTAssertEqual(ServerText.host("not a url"), "网址")
+        XCTAssertEqual(ServerText.target(server), "https://mcp.docs.example/u/sk-1/mcp?team=x")
+        XCTAssertEqual(ServerText.target(LivePackServer(name: "a", command: "npx", args: ["x"])), "npx x")
+        XCTAssertEqual(ServerText.target(LiveServerCandidate(name: "a")), "", "nothing is not a pair of quotes")
+        XCTAssertEqual(ServerText.headerNames(server.headers), "Authorization、X-Team")
+        XCTAssertTrue(ServerText.testing(server).contains("连接一次"))
+        let failed = LiveServerTest(ok: false, stage: "start", elapsedMs: 3000)
+        XCTAssertEqual(ServerText.result(failed, byURL: true), "停在连接 · 3.0 秒")
+        XCTAssertEqual(ServerText.result(failed), "停在启动 · 3.0 秒")
+        XCTAssertTrue(ServerText.afterAdding(project: "统计").hasPrefix("只在“统计”里用"))
+        XCTAssertFalse(ServerText.afterAdding(project: nil).contains("只在"))
+
+        let pack = LivePack(id: "docs", name: "docs", confirmed: false, servers: [server])
+        XCTAssertEqual(PackText.reaches(pack).map(\.target), [ServerText.target(server)])
+        XCTAssertEqual(PackText.reaches(pack).map(\.with), [["请求头 Authorization、X-Team"]])
+        XCTAssertEqual(PackText.confirming(pack), "确认后，会话会连接：")
+        XCTAssertTrue(PackText.removing(pack).contains("重新填"))
+        var both = pack
+        both.hooks = [LivePackHook(event: "stop", command: "say done")]
+        XCTAssertTrue(PackText.confirming(both).contains("运行") && PackText.confirming(both).contains("网址"))
+        XCTAssertEqual(PackText.confirming(LivePack(id: "e", name: "e")), "它不运行命令，也不连接网址。")
+    }
+
+    /// A lost header value is typed again only where there is a form for it;
+    /// any other server is brought in again, and both tabs say so.
+    func testLostHeaderValuesSayWhatToDo() {
+        let why = "请求头 X-Key 的值不在这台 Mac 的凭据库里，要重新填"
+        func view(_ origin: String, skills: [String] = [], _ basis: String = why) -> LivePackView {
+            LivePackView(pack: LivePack(id: "docs", name: "docs", sourceOrigin: origin, skills: skills, servers: [
+                LivePackServer(name: "docs", url: "https://docs.example/mcp", headers: ["X-Key": LivePackServer.mask]),
+            ]), trusted: true, places: [
+                LivePackPlace(place: "Claude", items: [LivePackItem(kind: "mcpServer", name: "docs", ready: false, basis: basis)]),
+            ])
+        }
+        func said(_ view: LivePackView) -> [String] {
+            [ServerText.marks(view, server: "docs"), PackItems.of(view)[0].marks].map { $0[0].reasons[0].why }
+        }
+        let own = view("aeroric"), project = view("/w/demo/.mcp.json"), pack = view("/w/team", skills: ["a"])
+        XCTAssertEqual(said(own), [why, why])
+        XCTAssertEqual(said(project), Array(repeating: why + "：先删掉，再从项目重新带进来", count: 2))
+        XCTAssertEqual(said(pack), Array(repeating: why + "：先删掉，再重新导入，pack.json 里要写着它的值", count: 2))
+        XCTAssertEqual(said(view("/w/team", "没有入口")), ["没有入口", "没有入口"])
+
+        XCTAssertTrue(PackText.removing(own.pack).hasSuffix("放回来后要重新填。"))
+        XCTAssertTrue(PackText.removing(project.pack).hasSuffix("放回来后连不上，要先删掉，再从项目重新带进来。"))
+        XCTAssertTrue(PackText.removing(pack.pack).hasSuffix("放回来后连不上，要先删掉，再重新导入。"))
+        XCTAssertFalse(PackText.removing(LivePack(id: "e", name: "e")).contains("密钥"))
+
+        XCTAssertTrue(PackText.lostValues(own, server: "docs"))
+        XCTAssertFalse(PackText.lostValues(own, server: "other"))
+        XCTAssertFalse(PackText.lostValues(view("aeroric", "没有入口"), server: "docs"))
+    }
+
+    /// VoiceOver reads each field by its name, not by the example or the state in it.
+    func testTheFormsFieldsHaveNames() {
+        // As VoiceOver does; without it there is no tree to read.
+        let assisted = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+        NSApplication.shared.accessibilitySetValue(true, forAttribute: assisted)
+        defer { NSApplication.shared.accessibilitySetValue(false, forAttribute: assisted) }
+        func ask(_ element: NSObject, _ what: String) -> Any? {
+            element.responds(to: Selector(what)) ? element.perform(Selector(what))?.takeUnretainedValue() : nil
+        }
+        func fields(_ element: NSObject) -> [String] {
+            (ask(element, "accessibilityRole") as? String == "AXTextField" ? [ask(element, "accessibilityLabel") as? String ?? "-"] : [])
+                + (ask(element, "accessibilityChildren") as? [NSObject] ?? []).flatMap(fields)
+        }
+        func names(_ draft: PackServerDraft) -> [String] {
+            let form = ServerForm(draft: draft, onCancel: {}, onSave: { _ in nil })
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 700), styleMask: [.titled],
+                                  backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: form)
+            defer { window.close() }
+            return fields(window.contentView!)
+        }
+        XCTAssertEqual(names(PackServerDraft()), ["名字", "用途", "命令"])
+        let stored = LivePackServer(name: "docs", url: "https://docs.example/mcp", headers: ["Authorization": LivePackServer.mask])
+        XCTAssertEqual(names(PackServerDraft(stored)), ["用途", "网址", "密钥"])
+    }
+
     /// Every command is named before a source is confirmed, hooks included.
     func testConfirmingNamesEveryCommand() {
         let pack = LivePack(id: "t", name: "团队包", confirmed: false,
                             servers: [LivePackServer(name: "fs", command: "npx", args: ["a b"],
                                                      env: ["NODE_OPTIONS": "--require ./x.js", "KEY": LivePackServer.mask])],
                             hooks: [LivePackHook(event: "preToolUse", command: "check.sh")])
-        let commands = PackText.commands(pack)
+        let commands = PackText.reaches(pack)
         XCTAssertEqual(commands.map(\.what), ["MCP 服务器 fs", "Hook · 工具运行前"])
-        XCTAssertEqual(commands.map(\.command), ["npx 'a b'", "check.sh"])
-        XCTAssertEqual(commands.map(\.env), [["KEY=••••••••", "NODE_OPTIONS=--require ./x.js"], []], "a variable can run a file too")
+        XCTAssertEqual(commands.map(\.target), ["npx 'a b'", "check.sh"])
+        XCTAssertEqual(commands.map(\.with), [["KEY=••••••••", "NODE_OPTIONS=--require ./x.js"], []], "a variable can run a file too")
     }
 
     func testHookWords() {

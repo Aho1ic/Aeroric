@@ -3,11 +3,11 @@
 //! what a source holds, keys masked; adding reads the source again here, so a
 //! key never passes through the page. The files are only read.
 //!
-//! What cannot be carried over as it stands (a URL, a limit on the tools, a
-//! value filled in from the environment, being switched off) is listed with why
-//! and not added: dropping it quietly would change what the server does.
+//! What cannot be carried over as it stands (a web login, a limit on the tools,
+//! a value filled in from the environment, being switched off) is listed with
+//! why and not added: dropping it quietly would change what the server does.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use aeroric_protocol::packs::{AddedServers, FoundServer, NotAdded, PackServer, ServerPreview};
@@ -15,6 +15,7 @@ use serde_json::{Map, Value};
 
 use super::user_config::{self, UserHomes};
 use super::{json_size, mcp, pack_store, packs, secret_text, REPLY_LIMIT};
+use crate::context::SecretStore;
 
 /// Longer pasted text is not a list of servers.
 const TEXT_LIMIT: usize = 512 * 1024;
@@ -25,8 +26,11 @@ pub enum Source<'a> {
     Text(&'a str),
     Claude,
     Codex,
-    /// A project's folder.
-    Project(&'a Path),
+    /// A registered project: its id and its folder.
+    Project {
+        id: &'a str,
+        folder: &'a Path,
+    },
 }
 
 /// A server as its source has it, and why it cannot be added.
@@ -56,6 +60,13 @@ pub fn preview(
                 .into_iter()
                 .map(|(key, value)| (key, shown(value)))
                 .collect(),
+            url: server.url.map(|url| shown(secret_text::mask_url(&url))),
+            // A line in the wrong shape can have the key in its name.
+            headers: server
+                .headers
+                .into_keys()
+                .map(|name| (shown(secret_text::mask_command(&name)), mcp::MASK.into()))
+                .collect(),
             name: shown(server.name),
             problem,
         })
@@ -74,9 +85,10 @@ pub fn preview(
 
 /// Add the servers called `names`, read from `source` once more. From pasted
 /// text, Claude and Codex they are the user's own; from a project's file they
-/// wait for the user to confirm the source.
+/// are for that project and wait for the user to confirm the source.
 pub fn add(
     data_dir: &Path,
+    secrets: &dyn SecretStore,
     homes: &UserHomes,
     source: &Source,
     names: &[String],
@@ -90,10 +102,13 @@ pub fn add(
                 let Found { server, problem } = found.remove(at);
                 match (problem, source, &origin) {
                     (Some(problem), _, _) => Err(problem),
-                    (None, Source::Project(_), Some(file)) => {
-                        pack_store::add_project_server(data_dir, server, file)
+                    (None, Source::Project { id, .. }, Some(file)) => {
+                        pack_store::add_project_server(data_dir, secrets, server, file, id)
                     }
-                    (None, _, _) => pack_store::save_server(data_dir, server, false).map(|_| ()),
+                    (None, _, _) => {
+                        pack_store::save_server(data_dir, secrets, server, false, None, &[])
+                            .map(|_| ())
+                    }
                 }
             }
         };
@@ -127,58 +142,23 @@ fn read(
             let config = user_config::toml(&file)?;
             (listed(config, "mcp_servers", &file)?, Some(file))
         }
-        Source::Project(folder) => {
+        Source::Project { folder, .. } => {
             let file = folder.join(".mcp.json");
             let config = user_config::json(&file)?;
             (listed(config, "mcpServers", &file)?, Some(file))
         }
     };
     let mut taken = Taken::read(data_dir);
-    let clashing = match source {
-        Source::Codex => BTreeSet::new(),
-        _ => codex_url_servers(homes),
-    };
     let found = entries
         .iter()
         .map(|(name, entry)| {
             let (server, problem) = server(name, entry);
-            let problem = packs::server_name_problem(name)
-                .map(str::to_string)
-                .or_else(|| taken.problem(name))
-                .or(problem)
-                .or_else(|| clashing.contains(name).then(|| CLASHES.to_string()));
+            let problem = taken.problem(name).or(problem);
             taken.take(name, SEEN);
             Found { server, problem }
         })
         .collect();
     Ok((found, origin))
-}
-
-const CLASHES: &str =
-    "你的 Codex 设置里有同名的网址类服务器，两份会合在一起，Codex 会话会起不来；换个名字再加";
-
-/// Why a server typed in by hand cannot have this name.
-pub fn clash(homes: &UserHomes, name: &str) -> Option<&'static str> {
-    codex_url_servers(homes)
-        .contains(name.trim())
-        .then_some(CLASHES)
-}
-
-/// The names of the URL servers in the user's own Codex. Codex merges a server
-/// Aeroric gives a session into the one of that name in `config.toml`, key by
-/// key, and refuses to start with both a `url` and a `command`
-/// (`config/src/merge.rs`, `mcp_types.rs`). A file that cannot be read stops
-/// Codex by itself.
-fn codex_url_servers(homes: &UserHomes) -> BTreeSet<String> {
-    let config = user_config::toml(&homes.codex.join("config.toml"));
-    let config = config.ok().flatten().unwrap_or_default();
-    let servers = config.get("mcp_servers").and_then(Value::as_object);
-    servers
-        .into_iter()
-        .flatten()
-        .filter(|(_, server)| server.get("url").is_some())
-        .map(|(name, _)| name.clone())
-        .collect()
 }
 
 /// The servers under `key` of a configuration file.
@@ -222,15 +202,19 @@ fn pasted(text: &str) -> Result<Map<String, Value>, String> {
     };
     if servers.is_empty() {
         return Err(
-            "粘贴的内容里没有 MCP 服务器：要有 mcpServers，或者直接是“名字: {command: …}”".into(),
+            "粘贴的内容里没有 MCP 服务器：要有 mcpServers，或者直接是“名字: {command 或 url: …}”"
+                .into(),
         );
     }
     Ok(servers)
 }
 
+const URL_KEYS: [&str; 3] = ["url", "serverUrl", "httpUrl"];
+
 fn is_server(entry: &Map<String, Value>) -> bool {
-    ["command", "url", "serverUrl", "httpUrl"]
+    ["command"]
         .iter()
+        .chain(&URL_KEYS)
         .any(|key| entry.get(*key).is_some_and(Value::is_string))
 }
 
@@ -292,6 +276,17 @@ fn word(value: &Value) -> Option<String> {
     }
 }
 
+/// Something is written under `key`.
+fn set(entry: &Map<String, Value>, key: &str) -> bool {
+    entry.get(key).is_some_and(|value| match value {
+        Value::Null => false,
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(items) => !items.is_empty(),
+        _ => true,
+    })
+}
+
 /// One entry as a server of ours, and why it cannot be one.
 fn server(name: &str, entry: &Value) -> (PackServer, Option<String>) {
     let mut server = PackServer {
@@ -302,29 +297,37 @@ fn server(name: &str, entry: &Value) -> (PackServer, Option<String>) {
     let Some(entry) = entry.as_object() else {
         return (server, Some("看不懂这一项".into()));
     };
-    let set = |key: &str| {
-        entry.get(key).is_some_and(|value| match value {
-            Value::Null => false,
-            Value::String(text) => !text.is_empty(),
-            Value::Array(items) => !items.is_empty(),
-            Value::Object(items) => !items.is_empty(),
-            _ => true,
-        })
-    };
+    let problem = fill_in(&mut server, entry)
+        .and_then(|()| limits(entry))
+        .and_then(|()| mcp::check_server(&server))
+        .err();
+    (server, problem)
+}
+
+/// Read a command or a URL and what goes with it into `server`, as far as it
+/// can be read.
+fn fill_in(server: &mut PackServer, entry: &Map<String, Value>) -> Result<(), String> {
     let kind = entry
         .get("type")
         .or_else(|| entry.get("transport"))
         .and_then(Value::as_str)
-        .unwrap_or("stdio");
-    let url = ["url", "serverUrl", "httpUrl"].into_iter().any(set);
-    if url || !kind.eq_ignore_ascii_case("stdio") {
-        let problem = if url {
-            "网址类的服务器，现在只支持本机命令".to_string()
-        } else {
+        .map(str::to_ascii_lowercase);
+    let url = URL_KEYS.iter().find(|key| set(entry, key));
+    if let Some(key) = url {
+        let text = entry[*key].as_str().ok_or("网址不是文字")?;
+        server.url = Some(text.trim().to_string());
+        read_headers(server, entry)?;
+    }
+    match (kind.as_deref(), url) {
+        (Some("sse"), _) => return Err("类型是 sse，这种旧的连接方式不支持".into()),
+        (None | Some("http" | "streamable-http"), Some(_)) => return by_url(server, entry),
+        (Some("http" | "streamable-http"), None) => return Err("没有写网址（url）".into()),
+        (None | Some("stdio"), None) => {}
+        (Some("stdio"), Some(_)) => return Err("类型是 stdio，写的却是网址".into()),
+        (Some(kind), _) => {
             let kind = secret_text::cut(kind, 40);
-            format!("类型是 {kind}，现在只支持本机命令")
-        };
-        return (server, Some(problem));
+            return Err(format!("类型是 {kind}，不支持"));
+        }
     }
     server.command = entry
         .get("command")
@@ -332,63 +335,98 @@ fn server(name: &str, entry: &Value) -> (PackServer, Option<String>) {
         .unwrap_or_default()
         .trim()
         .to_string();
-    if server.command.is_empty() {
-        return (server, Some("没有写要运行的命令（command）".into()));
-    }
     match entry.get("args") {
         None | Some(Value::Null) => {}
-        Some(Value::Array(args)) => match args.iter().map(word).collect() {
-            Some(args) => server.args = args,
-            None => return (server, Some("args 里有不是文字的内容".into())),
-        },
-        Some(_) => return (server, Some("args 不是一组参数".into())),
+        Some(Value::Array(args)) => {
+            let args: Option<Vec<String>> = args.iter().map(word).collect();
+            server.args = args.ok_or("args 里有不是文字的内容")?;
+        }
+        Some(_) => return Err("args 不是一组参数".into()),
     }
-    match entry.get("env") {
-        None | Some(Value::Null) => {}
-        Some(Value::Object(env)) => {
-            let read: Option<BTreeMap<String, String>> = env
-                .iter()
-                .map(|(key, value)| Some((key.clone(), word(value)?)))
-                .collect();
-            match read {
-                Some(env) => server.env = env,
-                None => return (server, Some("env 里有不是文字的内容".into())),
+    server.env = words(entry, "env")?;
+    let mut given = server.env.values().chain(&server.args);
+    if mcp::expands(&server.command) || given.clone().any(|value| mcp::expands(value)) {
+        return Err(mcp::EXPANDS.into());
+    }
+    if given.any(|value| mcp::looks_masked(value)) {
+        return Err("密钥是打了码的，换成真的再加".into());
+    }
+    Ok(())
+}
+
+/// A map of names to text under `key`; empty when there is none.
+fn words(entry: &Map<String, Value>, key: &str) -> Result<BTreeMap<String, String>, String> {
+    match entry.get(key) {
+        None | Some(Value::Null) => Ok(BTreeMap::new()),
+        Some(Value::Object(items)) => items
+            .iter()
+            .map(|(name, value)| Some((name.clone(), word(value)?)))
+            .collect::<Option<_>>()
+            .ok_or_else(|| format!("{key} 里有不是文字的内容")),
+        Some(_) => Err(format!("{key} 不是一组名字和值")),
+    }
+}
+
+/// `headers`, as Claude Code and OMP call them, and Codex's `http_headers`.
+fn read_headers(server: &mut PackServer, entry: &Map<String, Value>) -> Result<(), String> {
+    for key in ["headers", "http_headers"] {
+        for (name, value) in words(entry, key)? {
+            if server.headers.insert(name, value).is_some() {
+                return Err("headers 和 http_headers 里有同名的请求头".into());
             }
         }
-        Some(_) => return (server, Some("env 不是一组变量".into())),
     }
+    Ok(())
+}
+
+/// What a server reached by URL can ask for that a session cannot be given.
+fn by_url(server: &PackServer, entry: &Map<String, Value>) -> Result<(), String> {
+    if set(entry, "command") {
+        return Err("既写了网址又写了命令，只能留一个".into());
+    }
+    let written = |keys: &[&'static str]| keys.iter().copied().find(|key| set(entry, key));
+    let elsewhere = [
+        "bearer_token_env_var",
+        "env_http_headers",
+        "headersHelper",
+        "http_headers_helper",
+    ];
+    if let Some(key) = written(&elsewhere) {
+        return Err(format!(
+            "密钥要从别处取（{key}），还不支持；把值直接写进请求头再加"
+        ));
+    }
+    if let Some(key) = written(&["oauth", "auth", "scopes", "oauth_resource"]) {
+        return Err(format!("写了登录设置（{key}），要网页登录的暂不支持"));
+    }
+    match mcp::header_without_value(server) {
+        // Checked first: an unusable name is not repeated.
+        Some(header) => {
+            mcp::check_server(server)?;
+            Err(format!("请求头 {header} 没有写值"))
+        }
+        None => Ok(()),
+    }
+}
+
+/// What the source limits or switches off, for either kind.
+fn limits(entry: &Map<String, Value>) -> Result<(), String> {
+    let any = |keys: &[&str]| keys.iter().any(|key| set(entry, key));
     let is = |key: &str, on: bool| entry.get(key).and_then(Value::as_bool) == Some(on);
-    let expands = |text: &String| text.contains("${");
-    let problem = if expands(&server.command)
-        || server.args.iter().any(expands)
-        || server.env.values().any(expands)
-    {
-        // Claude Code fills these in, Codex does not: in a pack the same
-        // server would differ by who starts it.
-        Some("里面有 ${变量}，各家展开的规则不一样，换成实际的值再加".to_string())
-    } else if server
-        .env
-        .values()
-        .chain(&server.args)
-        .any(|value| mcp::looks_masked(value))
-    {
-        Some("密钥是打了码的，换成真的再加".into())
-    } else if ["env_vars", "envFile"].into_iter().any(set) {
-        Some("要从别处取环境变量（env_vars、envFile），还不支持".into())
-    } else if set("cwd") {
-        Some("要在指定的文件夹里运行（cwd），还不支持".into())
-    } else if ["enabled_tools", "disabled_tools"].into_iter().any(set) {
-        Some("限制了能用的工具，带进来会丢掉这条限制".into())
+    let problem = if any(&["env_vars", "envFile"]) {
+        "要从别处取环境变量（env_vars、envFile），还不支持"
+    } else if any(&["cwd"]) {
+        "要在指定的文件夹里运行（cwd），还不支持"
+    } else if any(&["enabled_tools", "disabled_tools"]) {
+        "限制了能用的工具，带进来会丢掉这条限制"
     } else if is("enabled", false) || is("disabled", true) {
         // Codex keeps its own `enabled = false` for a server of that name,
         // whatever Aeroric gives the session.
-        Some("在来源里是停用的，先在那里启用再带进来".into())
+        "在来源里是停用的，先在那里启用再带进来"
     } else {
-        mcp::validate_server(&server.name, &server.command, &server.env)
-            .err()
-            .map(|_| "命令或变量名里有不能用的字符".into())
+        return Ok(());
     };
-    (server, problem)
+    Err(problem.into())
 }
 
 const SEEN: &str = "来源里有两个只差大小写的名字";
