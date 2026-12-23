@@ -288,7 +288,7 @@ fn set(entry: &Map<String, Value>, key: &str) -> bool {
 }
 
 /// One entry as a server of ours, and why it cannot be one.
-fn server(name: &str, entry: &Value) -> (PackServer, Option<String>) {
+pub(super) fn server(name: &str, entry: &Value) -> (PackServer, Option<String>) {
     let mut server = PackServer {
         name: name.to_string(),
         enabled: true,
@@ -449,7 +449,7 @@ impl Taken {
         }
         let packs = found.iter().map(|pack| &pack.id);
         for pack in packs.chain(broken.iter().map(|(folder, _)| folder)) {
-            taken.take(pack, "已经有同名的能力包");
+            taken.take(pack, "已经有同名的");
         }
         taken
     }

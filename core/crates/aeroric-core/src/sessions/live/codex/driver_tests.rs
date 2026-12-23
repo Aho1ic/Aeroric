@@ -1558,3 +1558,189 @@ async fn a_name_codex_got_since_the_launch_is_left_out_when_it_resumes() {
         assert!(notices[0].contains("linear") && notices[0].contains("用你自己的"));
     }
 }
+
+fn a_hook(event: &str) -> GivenHook {
+    GivenHook {
+        pack: "检查".into(),
+        hook: aeroric_protocol::packs::PackHook {
+            event: event.into(),
+            command: "sh check.sh".into(),
+            timeout_secs: Some(60),
+            ..Default::default()
+        },
+    }
+}
+
+/// What `hooks/list` answers when Codex takes our two as `trust` says.
+fn listed(trust: [&str; 2]) -> Value {
+    let hook = |at: &str, trust: &str| {
+        json!({"key": format!("/<session-flags>/config.toml:{at}:0:0"),
+            "eventName": "stop", "source": "sessionFlags", "enabled": true, "trustStatus": trust})
+    };
+    json!({"data": [{"cwd": "/w", "errors": [], "warnings": [],
+        "hooks": [hook("post_tool_use", trust[0]), hook("stop", trust[1])]}]})
+}
+
+fn notices(h: &Harness) -> Vec<String> {
+    let updates = h.log.recent_notices(99).into_iter();
+    let text = updates.filter_map(|update| match update.kind {
+        SessionUpdateKind::Notice { message, .. } => Some(message),
+        _ => None,
+    });
+    text.collect()
+}
+
+/// 2026-12-23: started, resumed and forked, a thread is given our hooks with
+/// the record that has Codex run them, and is asked whether it will. One it
+/// does not agree to is said once; the session goes on whatever it answers.
+#[tokio::test]
+async fn a_thread_is_opened_with_our_hooks_and_asked_about_them() {
+    let config = json!({
+        "PostToolUse": [{"matcher": "*",
+            "hooks": [{"type": "command", "command": "sh check.sh", "timeout": 60}]}],
+        "Stop": [{"hooks": [{"type": "command", "command": "sh check.sh", "timeout": 60}]}],
+    });
+    let given = |request: &Value| {
+        let mut hooks = request["params"]["config"]["hooks"].clone();
+        let state = hooks.as_object_mut().unwrap().remove("state").unwrap();
+        assert_eq!(hooks, config, "{request}");
+        assert_eq!(
+            state["/<session-flags>/config.toml:post_tool_use:0:0"]["trusted_hash"],
+            "sha256:1427766342ad1da1552bddb48c55846b83b964c3fea0af0c599679b10c5cd5f1"
+        );
+        assert_eq!(state.as_object().unwrap().len(), 2);
+        assert!(!request.to_string().contains("bypass"));
+    };
+    for from in [
+        None,
+        Some("th0".to_string()),
+        Some(format!("{}th0", crate::sessions::live::FORK_PREFIX)),
+    ] {
+        let method = match from.as_deref() {
+            None => "thread/start",
+            Some("th0") => "thread/resume",
+            Some(_) => "thread/fork",
+        };
+        let mut h = start(CodexSessionSpec {
+            thread_id: from,
+            ..spec()
+        });
+        h.session
+            .set_pack_hooks(vec![a_hook("postToolUse"), a_hook("stop")]);
+        h.session.prompt("hi".into()).unwrap();
+        let mut peer = launched(&mut h.peers).await;
+        peer.handshake().await;
+        let open = peer.expect(method).await;
+        given(&open);
+        peer.reply(&open, json!({"thread": {"id": "th1"}}));
+        let ask = peer.expect("hooks/list").await;
+        assert_eq!(ask["params"], json!({"threadId": "th1"}));
+        peer.reply(&ask, listed(["trusted", "modified"]));
+        let turn = peer.expect("turn/start").await;
+        let said = notices(&h);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("“检查”（回合结束）") && !said[0].contains("工具运行后"));
+        peer.reply(&turn, json!({"turn": {"id": "u1"}}));
+        complete(&peer, "completed");
+        let sink = Arc::clone(&h.sink);
+        until("done", move || sink.last_status() == Some(TaskStatus::Done)).await;
+
+        // Released and opened again: given and asked again, not said again.
+        for answer in [Some(listed(["trusted", "modified"])), None] {
+            h.session.suspend();
+            let released = peer.expect("thread/unsubscribe").await;
+            peer.reply(&released, json!({"status": "unsubscribed"}));
+            h.session.attach().unwrap();
+            let resume = peer.expect("thread/resume").await;
+            given(&resume);
+            peer.reply(&resume, json!({"thread": {"id": "th1"}}));
+            let ask = peer.expect("hooks/list").await;
+            match answer {
+                Some(answer) => peer.reply(&ask, answer),
+                None => peer.reply_error(&ask, -32600, "no such thread"),
+            }
+        }
+        let count = h.sink.statuses().len();
+        let sink = Arc::clone(&h.sink);
+        h.session.attach().unwrap();
+        until("open", move || sink.statuses().len() > count).await;
+        assert_eq!(notices(&h).len(), 1);
+        assert_eq!(h.sink.last_status(), Some(TaskStatus::Done));
+    }
+}
+
+/// A Codex that cannot list one thread's hooks would list others: not asked. No
+/// hook of ours, nothing to ask either.
+#[tokio::test]
+async fn an_older_codex_is_not_asked_about_the_hooks() {
+    for (agent, hooks) in [
+        ("aeroric/0.166.9 (Mac OS 26.1; arm64)", 1),
+        ("aeroric/0.179.0", 0),
+    ] {
+        let mut h = start(spec());
+        h.session.set_pack_hooks(vec![a_hook("stop"); hooks]);
+        h.session.prompt("hi".into()).unwrap();
+        let mut peer = launched(&mut h.peers).await;
+        let initialize = peer.expect("initialize").await;
+        peer.reply(&initialize, json!({ "userAgent": agent }));
+        peer.expect("initialized").await;
+        let open = peer.expect("thread/start").await;
+        assert_eq!(open["params"]["config"]["hooks"].is_object(), hooks > 0);
+        peer.reply(&open, json!({"thread": {"id": "th1"}}));
+        peer.expect("turn/start").await;
+    }
+}
+
+/// A hook that failed or refused is said once, a subagent's run of it included;
+/// the turn ends as it would.
+#[tokio::test]
+async fn a_failed_hook_is_said_once_and_the_turn_goes_on() {
+    let mut h = start(spec());
+    let peer = running(&mut h).await;
+    let run = |thread: &str, id: &str, event: &str, status: &str, text: &str| {
+        let kind = if status == "blocked" {
+            "feedback"
+        } else {
+            "error"
+        };
+        let entries = if text.is_empty() {
+            json!([])
+        } else {
+            json!([{"kind": kind, "text": text}])
+        };
+        let order = id.split(':').nth(1).map(|n| n.parse::<u64>().unwrap());
+        let run = json!({"id": id, "eventName": event, "status": status, "entries": entries,
+            "displayOrder": order, "sourcePath": "/f"});
+        peer.notify("hook/completed", json!({"threadId": thread, "run": run}));
+    };
+    spawn_worker(&peer);
+    run("th1", "stop:9:/f", "stop", "completed", "");
+    let failed = "hook exited with code 1";
+    for id in ["post-tool-use:0:/f:call_1", "post-tool-use:0:/f:call_2"] {
+        run("th1", id, "postToolUse", "failed", failed);
+    }
+    run(
+        "th-kid",
+        "post-tool-use:0:/f:call_3",
+        "postToolUse",
+        "failed",
+        failed,
+    );
+    run(
+        "th-kid",
+        "pre-tool-use:1:/f:call_4",
+        "preToolUse",
+        "blocked",
+        "不许删",
+    );
+    complete(&peer, "completed");
+    let sink = Arc::clone(&h.sink);
+    until("done", move || sink.last_status() == Some(TaskStatus::Done)).await;
+    assert_eq!(
+        notices(&h),
+        [
+            "“工具运行后”的 Hook 没跑成（退出码 1）",
+            "“工具运行前”的 Hook 拦下了这一步：不许删"
+        ]
+    );
+}

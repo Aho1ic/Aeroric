@@ -26,7 +26,8 @@ use aeroric_core::extensions::user_config::{self, UserHomes};
 use aeroric_core::sessions::live::acp::driver::{AcpLauncher, AcpStart, TranscriptLocator};
 use aeroric_core::sessions::live::claude::driver::{ClaudeLauncher, ClaudeStart};
 use aeroric_core::sessions::live::claude::map::{
-    claude_permission_mode, version_supported as claude_version_supported,
+    claude_permission_mode, hooks_supported as claude_hooks_supported,
+    version_supported as claude_version_supported,
 };
 use aeroric_core::sessions::live::codex::rpc::{ChildGuard, Transport};
 use aeroric_core::sessions::live::codex::server::{
@@ -1309,10 +1310,7 @@ fn claude_launcher(context: Arc<CoreContext>, key: ClaudeKey) -> ClaudeLauncher 
                     project: Some(&start.project_id),
                 },
             ) {
-                args.extend([
-                    "--plugin-dir".to_string(),
-                    plugin.to_string_lossy().into_owned(),
-                ]);
+                args.extend(plugin_args(&plugin));
             }
         }
         let mut revoke: Option<Box<dyn FnOnce() + Send>> = None;
@@ -1330,6 +1328,11 @@ fn claude_launcher(context: Arc<CoreContext>, key: ClaudeKey) -> ClaudeLauncher 
                 Some(cwd),
                 crate::builtin_skills_services::Mount::Home(&home),
             );
+            // The home is several projects'; the hooks go with the process.
+            let project = Some(start.project_id.as_str());
+            if let Some(plugin) = crate::builtin_skills_services::prepare_hooks(&context, project) {
+                args.extend(plugin_args(&plugin));
+            }
             let token = aeroric_core::local_router::task_tokens::issue(
                 &start.task_id,
                 Some(config_id.clone()),
@@ -1367,7 +1370,11 @@ fn claude_launcher(context: Arc<CoreContext>, key: ClaudeKey) -> ClaudeLauncher 
             }
             drop(mcp_file);
         };
-        match spawn_checked(&spec, claude_version_supported, &args, "Claude Code") {
+        let check = match args.iter().any(|arg| arg == HOOK_EVENTS) {
+            true => claude_hooks_supported,
+            false => claude_version_supported,
+        };
+        match spawn_checked(&spec, check, &args, "Claude Code") {
             Ok((transport, guard)) => {
                 Ok((transport, guard.map(|guard| guard.with_cleanup(cleanup))))
             }
@@ -1377,6 +1384,21 @@ fn claude_launcher(context: Arc<CoreContext>, key: ClaudeKey) -> ClaudeLauncher 
             }
         }
     })
+}
+
+const HOOK_EVENTS: &str = "--include-hook-events";
+
+/// The flags for a session plugin. When it holds hooks, Claude is also asked to
+/// say how each one ended: a failed one is otherwise seen nowhere.
+fn plugin_args(plugin: &std::path::Path) -> Vec<String> {
+    let mut args = vec![
+        "--plugin-dir".to_string(),
+        plugin.to_string_lossy().into_owned(),
+    ];
+    if plugin.join("hooks").join("hooks.json").is_file() {
+        args.push(HOOK_EVENTS.to_string());
+    }
+    args
 }
 
 /// H6: move `--mcp-config`'s JSON into a private file and point the flag at
@@ -1621,6 +1643,34 @@ mod linked_folder_args {
             .position(|a| a == "--allowedTools")
             .unwrap();
         assert_eq!(with_context[at + 1], "mcp__aeroric_context");
+    }
+
+    /// 2026-12-23: a session of an Agent configuration is started with a plugin
+    /// of its project's hooks, and asked to say how each one ended; without a
+    /// hook there is neither.
+    #[test]
+    fn claude_gets_its_hooks_as_a_plugin_and_reports_them() {
+        let data = std::env::temp_dir().join(format!("aeroric-hooks-{}", uuid::Uuid::new_v4()));
+        let pack = data.join("packs/hook-1");
+        std::fs::create_dir_all(&pack).unwrap();
+        let text = serde_json::json!({"id": "hook-1", "name": "x", "confirmed": true,
+            "projects": ["p1"], "hooks": [{"event": "stop", "command": "say done"}]});
+        std::fs::write(pack.join("pack.json"), text.to_string()).unwrap();
+        let paths =
+            aeroric_core::paths::AppPaths::with_data_dir(std::path::Path::new("/"), Some(&data));
+        let context = CoreContext::read_only(paths);
+        let hooks = |project| crate::builtin_skills_services::prepare_hooks(&context, project);
+        assert_eq!(hooks(Some("p2")), None);
+        let plugin = hooks(Some("p1")).unwrap();
+        let folder = plugin.to_string_lossy().into_owned();
+        assert_eq!(
+            plugin_args(&plugin),
+            ["--plugin-dir", &folder, "--include-hook-events"]
+        );
+        let bare = data.join("bare");
+        assert_eq!(plugin_args(&bare)[..1], ["--plugin-dir"]);
+        assert_eq!(plugin_args(&bare).len(), 2);
+        std::fs::remove_dir_all(&data).ok();
     }
 
     /// H6: Claude's MCP config (which may hold a pack server's keys) goes

@@ -475,14 +475,16 @@ fn claude_plugin_with(
         std::fs::write(&manifest, serde_json::to_vec_pretty(&body).unwrap())
             .map_err(|e| e.to_string())?;
     }
-    link_offers(&dir.join("skills"), offers, &BTreeSet::new())?;
+    if !offers.is_empty() {
+        link_offers(&dir.join("skills"), offers, &BTreeSet::new())?;
+    }
     let hooks_file = dir.join("hooks").join("hooks.json");
     match hooks {
         Some(hooks) => {
-            let body = serde_json::to_vec_pretty(hooks).map_err(|e| e.to_string())?;
-            if std::fs::read(&hooks_file).ok().as_deref() != Some(body.as_slice()) {
-                std::fs::create_dir_all(hooks_file.parent().unwrap()).map_err(|e| e.to_string())?;
-                std::fs::write(&hooks_file, body).map_err(|e| e.to_string())?;
+            let body = serde_json::to_string_pretty(hooks).map_err(|e| e.to_string())?;
+            if std::fs::read_to_string(&hooks_file).ok().as_ref() != Some(&body) {
+                // Whole or not at all: another session may be starting with it.
+                super::atomic_install(&hooks_file, &body)?;
             }
         }
         None => {
@@ -490,6 +492,19 @@ fn claude_plugin_with(
         }
     }
     Ok(dir)
+}
+
+/// The plugin a Claude session of `project` with an Agent configuration is
+/// started with: the packs' event handlers and nothing else, as its home has
+/// the skills and roles. `None` when it is given no handler.
+pub fn claude_hooks_plugin(
+    data_dir: &Path,
+    project: Option<&str>,
+) -> Result<Option<PathBuf>, String> {
+    let hooks = super::pack_hooks::claude(&super::packs::load(data_dir).0, project);
+    hooks
+        .map(|hooks| claude_plugin_with(data_dir, &[], Some(&hooks), &[]))
+        .transpose()
 }
 
 /// Ids of Aeroric's marked copies in `cwd/.agents/skills`.
@@ -736,7 +751,7 @@ fn changed_since_made(copy: &Path) -> bool {
 /// while it stays inside `from`: a pack picked for import may link to
 /// anything on the disk, and its copy is handed to agents.
 pub(crate) fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
-    copy_all_but(from, to, None)
+    copy_all_but(from, to, &|_, _| false)
 }
 
 /// [`copy_tree`] without the file `left_out`, and without a link to it.
@@ -744,10 +759,16 @@ pub(super) fn copy_tree_without(from: &Path, to: &Path, left_out: &Path) -> Resu
     let left_out = left_out
         .canonicalize()
         .map_err(|e| format!("cannot read {}: {e}", left_out.display()))?;
-    copy_all_but(from, to, Some(&left_out))
+    copy_all_but(from, to, &|_, real| real == left_out)
 }
 
-fn copy_all_but(from: &Path, to: &Path, left_out: Option<&Path>) -> Result<(), String> {
+/// [`copy_tree`] without what `left_out` says, asked with each entry as it
+/// stands in `from` and with where it leads.
+pub(super) fn copy_all_but(
+    from: &Path,
+    to: &Path,
+    left_out: &dyn Fn(&Path, &Path) -> bool,
+) -> Result<(), String> {
     let root = from
         .canonicalize()
         .map_err(|e| format!("cannot read {}: {e}", from.display()))?;
@@ -760,7 +781,7 @@ fn copy_inside(
     root: &Path,
     from: &Path,
     to: &Path,
-    left_out: Option<&Path>,
+    left_out: &dyn Fn(&Path, &Path) -> bool,
     within: &mut Vec<PathBuf>,
 ) -> Result<(), String> {
     std::fs::create_dir_all(to).map_err(|e| format!("cannot create {}: {e}", to.display()))?;
@@ -778,7 +799,7 @@ fn copy_inside(
                 source.display()
             ));
         }
-        if left_out == Some(real.as_path()) {
+        if left_out(&source, &real) {
             continue;
         }
         if real.is_dir() {
@@ -977,9 +998,9 @@ pub fn mount(
             }
             Ok(None)
         }
-        Mount::ClaudePlugin { .. } => {
+        Mount::ClaudePlugin { project } => {
             // H6: the trusted packs' event handlers go in the same plugin.
-            let hooks = super::packs::claude_hooks(&super::packs::load(data_dir).0, scope);
+            let hooks = super::pack_hooks::claude(&super::packs::load(data_dir).0, project);
             let target = super::native_roles::Target::ClaudePlugin;
             let roles = super::native_roles::library(data_dir, scope);
             let definitions = super::native_roles::definitions(target, &roles);

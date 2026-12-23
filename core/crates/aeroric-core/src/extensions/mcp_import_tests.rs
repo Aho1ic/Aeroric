@@ -460,5 +460,5 @@ fn a_projects_servers_wait_for_confirmation() {
     pack_store::set_confirmed(&scratch.data(), "db", true).unwrap();
     assert_eq!(test("db", "db").unwrap().command, "db-mcp");
     assert!(test("db", "other").unwrap_err().contains("没有服务器"));
-    assert!(test("nope", "db").unwrap_err().contains("没有能力包"));
+    assert!(test("nope", "db").unwrap_err().contains("找不到"));
 }

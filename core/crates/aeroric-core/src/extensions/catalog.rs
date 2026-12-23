@@ -20,13 +20,17 @@ use sha2::{Digest, Sha256};
 
 use super::builtin_skills::{self as builtin, LearnedIndex};
 use super::packs::{self, Scope};
+use super::{json_size, REPLY_LIMIT};
 use crate::storage::launch_log;
 
 /// The harnesses Aeroric gives skills to.
 pub const HARNESSES: [&str; 4] = ["claude", "codex", "omp", "dsh"];
 /// What a built-in skill's version reads as.
 pub const BUILTIN_VERSION: &str = "随应用内置";
-const SUMMARY_CHARS: usize = 200;
+/// What the page can open; Claude Code itself reads about as much.
+const SUMMARY_CHARS: usize = 1000;
+/// Of each when there are so many that they do not fit in one reply.
+const SHORT_SUMMARY_CHARS: usize = 120;
 
 /// A SKILL.md's `description` (front matter) and a short hash of the file.
 fn skill_md(dir: &Path) -> (String, String) {
@@ -38,21 +42,27 @@ fn skill_md(dir: &Path) -> (String, String) {
 
 fn described(bytes: &[u8]) -> (String, String) {
     let text = String::from_utf8_lossy(bytes);
-    let summary = text
-        .strip_prefix("---")
-        .and_then(|rest| rest.split("\n---").next())
-        .and_then(|front| {
-            front.lines().find_map(|line| {
-                line.trim()
-                    .strip_prefix("description:")
-                    .map(|v| v.trim().trim_matches('"').trim_matches('\'').to_string())
-            })
-        })
-        .unwrap_or_default()
-        .chars()
-        .take(SUMMARY_CHARS)
-        .collect();
-    (summary, short_hash(bytes))
+    let front = text.strip_prefix("---");
+    let front = front.and_then(|rest| rest.split("\n---").next());
+    let said = front.and_then(description).unwrap_or_default();
+    let words: Vec<&str> = said.split_whitespace().collect();
+    (
+        super::secret_text::cut(&words.join(" "), SUMMARY_CHARS),
+        short_hash(bytes),
+    )
+}
+
+/// `description` of a header, which can go over several lines. Many a header is
+/// no good YAML, with a colon in its text: then what stands on the line.
+fn description(front: &str) -> Option<String> {
+    let read = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(front).ok();
+    let said = read.as_ref().and_then(|front| front.get("description"));
+    if let Some(said) = said.and_then(serde_yaml_ng::Value::as_str) {
+        return Some(said.to_string());
+    }
+    let mut lines = front.lines().map(str::trim);
+    let line = lines.find_map(|line| line.strip_prefix("description:"))?;
+    Some(line.trim().trim_matches('"').trim_matches('\'').to_string())
 }
 
 fn short_hash(bytes: &[u8]) -> String {
@@ -272,7 +282,7 @@ fn pack_definitions(
 }
 
 fn pack_version(pack: &aeroric_protocol::packs::Pack) -> String {
-    format!("能力包“{}”", pack.name)
+    format!("插件“{}”", pack.name)
 }
 
 /// Every skill from every source, by name; a name in more than one source
@@ -422,7 +432,17 @@ pub fn catalog(
         &user_of,
     ));
     out.sort_by(|a, b| (&a.id, a.source).cmp(&(&b.id, b.source)));
+    fit(&mut out, REPLY_LIMIT);
     out
+}
+
+/// One reply that is too large would leave the page without any skill.
+fn fit(skills: &mut [SkillDefinition], limit: usize) {
+    if json_size(&skills) > limit {
+        for skill in skills {
+            skill.summary = super::secret_text::cut(&skill.summary, SHORT_SUMMARY_CHARS);
+        }
+    }
 }
 
 fn names(harnesses: &[&str]) -> String {

@@ -97,8 +97,17 @@ public enum SkillText {
         case "learned": "记忆沉淀"
         case "user": "你自己的目录"
         case "plugin": "Claude Code 插件"
-        case "pack": "能力包"
+        case "pack": "插件"
         default: source
+        }
+    }
+
+    /// For the filter over the wall.
+    static func shortSource(_ source: String) -> String {
+        switch source {
+        case "user": "你自己的"
+        case "plugin": "Claude 插件"
+        default: Self.source(source)
         }
     }
 
@@ -108,7 +117,7 @@ public enum SkillText {
         case "learned": "由记忆里可信的经验沉淀、经你采纳的技能；在记忆页的技能提案里管理"
         case "user": "放在 Agent 自己的技能目录里，Agent 启动时自己读取；Aeroric 只读不改"
         case "plugin": "Claude Code 插件里的技能，由 Claude Code 自己加载，只给 Claude"
-        case "pack": "能力包带来的技能和命令；在“插件”里管理"
+        case "pack": "在这里装的插件带来的技能和命令；在“插件”里管理"
         default: ""
         }
     }
@@ -119,7 +128,7 @@ public enum SkillText {
         case "accepted": "你采纳的"
         case "userFolder": "你自己的目录"
         case "plugin": "Claude Code 插件"
-        case "pack": "能力包带来的"
+        case "pack": "插件带来的"
         default: reason
         }
     }
@@ -174,116 +183,6 @@ public enum SkillText {
         }
         for id in before.keys.sorted() where after[id] == nil { out.append("去掉 \(id)") }
         return out
-    }
-}
-
-/// C7: 扩展 → 技能 — every skill an agent can be given, by source.
-public struct SkillCatalogPage: View {
-    @Bindable var book: SkillCatalogBook
-    let projects: [(id: String, name: String)]
-    @State private var openPath: String?
-
-    public init(book: SkillCatalogBook, projects: [(id: String, name: String)]) {
-        self.book = book
-        self.projects = projects
-    }
-
-    public var body: some View {
-        let project = ProjectScopePicker.known(book.projectID, in: projects)
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: AeroricSpace.m) {
-                CapsuleField(systemImage: "magnifyingglass", placeholder: "搜索技能", text: $book.query, height: 28)
-                    .frame(maxWidth: 240)
-                    .accessibilityIdentifier("skills.search")
-                ProjectScopePicker(projectID: $book.projectID, projects: projects,
-                                   help: "选一个项目，把它自己的技能目录和项目专属的记忆技能也算进来",
-                                   identifier: "skills.project")
-                Spacer()
-                if book.loading { ProgressView().controlSize(.small) }
-                NativeIconButton(systemImage: "arrow.clockwise", label: "刷新", identifier: "skills.refresh") {
-                    Task { await book.load() }
-                }
-            }
-            .padding(.horizontal, AeroricSpace.xl)
-            .padding(.vertical, AeroricSpace.m)
-            if let error = book.errorText {
-                Text(error)
-                    .font(.system(size: AeroricType.caption))
-                    .foregroundStyle(AeroricColor.danger)
-                    .padding(.horizontal, AeroricSpace.xl)
-            }
-            List {
-                // A heading is a row: a section's floats, with a line of its own
-                // across the page and the rows showing through it.
-                ForEach(book.groups, id: \.source) { group in
-                    Text("\(SkillText.source(group.source)) · \(group.skills.count)")
-                        .font(AeroricType.sectionLabel())
-                        .foregroundStyle(AeroricColor.textSecondary)
-                        .padding(.top, group.source == book.groups.first?.source ? 0 : AeroricSpace.l)
-                        .help(SkillText.sourceHelp(group.source))
-                        .accessibilityAddTraits(.isHeader)
-                        .listRowSeparator(.hidden, edges: .top)
-                    ForEach(group.skills) { skill in row(skill) }
-                }
-            }
-            .listStyle(.inset)
-            .scrollContentBackground(.hidden)
-            .overlay {
-                if book.groups.isEmpty && !book.loading {
-                    AeroricEmptyState(systemImage: "puzzlepiece.extension",
-                                      title: book.query.isEmpty ? "没有技能" : "没有匹配的技能",
-                                      message: book.query.isEmpty ? "宿主没有返回任何技能。" : "换个词试试。")
-                }
-            }
-        }
-        .task(id: project) {
-            book.projectID = project
-            await book.load()
-        }
-        .accessibilityIdentifier("skills.catalog")
-    }
-
-    private func row(_ skill: LiveSkillDefinition) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: AeroricSpace.s) {
-                Text(skill.name)
-                    .font(.system(size: AeroricType.secondary, weight: .medium))
-                    .foregroundStyle(skill.active ? AeroricColor.text : AeroricColor.textTertiary)
-                if skill.name != skill.skillId {
-                    Text(skill.skillId)
-                        .font(.system(size: AeroricType.caption).monospaced())
-                        .foregroundStyle(AeroricColor.textTertiary)
-                }
-                Spacer(minLength: AeroricSpace.s)
-                CheckpointBadge(text: SkillText.version(skill.version, hash: skill.contentHash),
-                                tint: skill.embedded ? AeroricColor.textSecondary : AeroricColor.accent)
-                    .help(skill.embedded ? "随应用内置，版本同应用" : "内容哈希 \(skill.contentHash)")
-            }
-            if !skill.summary.isEmpty {
-                Text(skill.summary)
-                    .font(.system(size: AeroricType.caption))
-                    .foregroundStyle(AeroricColor.textSecondary)
-                    .lineLimit(2)
-            }
-            HStack(spacing: AeroricSpace.s) {
-                Text(skill.harnesses.map(SkillText.harness).joined(separator: "、"))
-                if let note = skill.note {
-                    Text(note).foregroundStyle(skill.active ? AeroricColor.textSecondary : AeroricColor.warning)
-                }
-                if let path = skill.path {
-                    Text(path)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .foregroundStyle(AeroricColor.textTertiary)
-                        .textSelection(.enabled)
-                        .help(path)
-                }
-            }
-            .font(.system(size: AeroricType.caption))
-            .foregroundStyle(AeroricColor.textTertiary)
-        }
-        .padding(.vertical, 2)
-        .accessibilityIdentifier("skills.catalog.\(skill.source).\(skill.skillId)")
     }
 }
 
@@ -432,7 +331,7 @@ struct SessionToolsSection: View {
                         Text("没有 " + line).foregroundStyle(AeroricColor.textTertiary)
                     }
                     if !launch.packs.isEmpty {
-                        Text("能力包").foregroundStyle(AeroricColor.textTertiary)
+                        Text("扩展").foregroundStyle(AeroricColor.textTertiary)
                         ForEach(Array(launch.packs.enumerated()), id: \.offset) { _, item in
                             Text(ToolText.pack(item))
                                 .foregroundStyle(item.ready ? AeroricColor.textSecondary : AeroricColor.textTertiary)

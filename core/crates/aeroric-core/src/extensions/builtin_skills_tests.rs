@@ -557,6 +557,54 @@ fn a_limited_pack_is_mounted_for_its_project_only() {
     std::fs::remove_dir_all(&data).ok();
 }
 
+/// A session with an Agent configuration is started with a plugin that holds the
+/// hooks of the packs open to its project and nothing else: the home has the
+/// rest. A project with other hooks has another folder, one with none has none.
+#[test]
+fn a_preset_session_is_given_its_hooks_alone() {
+    let data = temp();
+    limited_pack(&data);
+    let plugin = |project: &str| claude_hooks_plugin(&data, Some(project)).unwrap();
+    assert_eq!(plugin("p2"), None);
+    let first = plugin("p1").unwrap();
+    let mut held: Vec<String> = std::fs::read_dir(&first)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    held.sort();
+    assert_eq!(held, [".claude-plugin", "hooks"]);
+    let direct = Mount::ClaudePlugin {
+        project: Some("p1"),
+    };
+    let direct = mount(&data, "claude", None, direct).unwrap().unwrap();
+    assert_ne!(direct, first);
+    let hooks = |plugin: &Path| std::fs::read_to_string(plugin.join("hooks/hooks.json")).unwrap();
+    assert_eq!(
+        hooks(&direct),
+        hooks(&first),
+        "what a direct session is given"
+    );
+    assert_eq!(
+        plugin("p1").unwrap(),
+        first,
+        "the same hooks, the same folder"
+    );
+
+    let everyone = data.join("packs/all");
+    std::fs::create_dir_all(&everyone).unwrap();
+    let text = serde_json::json!({"id": "all", "name": "all", "confirmed": true,
+        "hooks": [{"event": "stop", "command": "say done"}]});
+    std::fs::write(everyone.join("pack.json"), text.to_string()).unwrap();
+    let (one, other) = (plugin("p1").unwrap(), plugin("p2").unwrap());
+    assert!(one != other && one != first);
+    assert!(hooks(&one).contains("say done") && hooks(&other).contains("say done"));
+    assert!(
+        !hooks(&first).contains("say done"),
+        "a running session keeps its own"
+    );
+    std::fs::remove_dir_all(&data).ok();
+}
+
 /// Two sessions whose roles alone differ do not share a plugin folder: each
 /// launch would rewrite the other's `agents/`.
 #[test]

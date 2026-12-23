@@ -137,4 +137,39 @@ final class LiveExtensionsTests: XCTestCase {
         ])]))
         XCTAssertEqual(hook?.hooks, [LivePackHook(event: "stop", command: "say done")])
     }
+
+    /// `packs.saveHook` and `plugins.*` as the host takes and gives them.
+    func testHooksAndPluginsOnTheWire() throws {
+        XCTAssertEqual(LiveOwnHook(name: "n", events: ["stop"], command: "c").fields.keys.sorted(), ["command", "events", "name"])
+        let all = LiveOwnHook(id: "hook-1", name: "n", events: ["stop"], matcher: "Bash", command: "c", timeoutSecs: 5).fields
+        XCTAssertEqual(all["timeoutSecs"], .number("5"))
+        XCTAssertEqual(all["matcher"], .string("Bash"))
+        XCTAssertEqual(LivePluginSource.git(url: "o/r", reference: nil, subdir: "a").json,
+                       .object(["kind": .string("git"), "url": .string("o/r"), "subdir": .string("a")]))
+        XCTAssertEqual(LivePluginSource.update(id: "x").json, .object(["kind": .string("update"), "id": .string("x")]))
+
+        let found = LivePluginPreview.decode(try json("""
+        {"previewId": "p1", "upToDate": false, "id": "tools", "name": "Tools", "version": "1.2", "description": "d",
+         "source": {"kind": "git", "origin": "https://github.com/o/r", "reference": "main", "revision": "abc"},
+         "contentHash": "h", "choices": [], "skills": ["a"], "commands": ["b"], "roles": [],
+         "servers": [{"name": "s", "command": "node", "args": ["x.js"], "env": {}}],
+         "hooks": [{"event": "preToolUse", "matcher": "Bash", "command": "c", "timeoutSecs": 30}],
+         "leftOut": [{"kind": "hook", "name": "Stop", "reason": "r"}],
+         "changes": {"added": ["x"], "removed": [], "changed": [], "files": 2, "needsConfirm": false}}
+        """))
+        XCTAssertEqual(found.revision, "abc")
+        XCTAssertEqual(found.servers.map(\.name), ["s"])
+        XCTAssertEqual(found.hooks, [LivePackHook(event: "preToolUse", command: "c", matcher: "Bash", timeoutSecs: 30)])
+        XCTAssertEqual(found.leftOut, [LiveLeftOut(kind: "hook", name: "Stop", reason: "r")])
+        XCTAssertEqual(found.changes, LivePluginPreview.Changes(added: ["x"], files: 2, needsConfirm: false))
+        XCTAssertNil(found.problem)
+        XCTAssertTrue(LivePluginPreview.decode(.object(["changes": .object([:])])).changes?.needsConfirm ?? false,
+                      "a change that says nothing has to be looked at")
+        let pack = LivePack.decode(try json("""
+        {"id": "tools", "version": "aabb", "source": {"kind": "git", "origin": "o", "reference": "main"}, "leftOut": [{"kind": "x", "name": "y", "reason": "z"}]}
+        """))
+        XCTAssertEqual(pack?.version, "aabb")
+        XCTAssertEqual(pack?.reference, "main")
+        XCTAssertEqual(pack?.leftOut.count, 1)
+    }
 }

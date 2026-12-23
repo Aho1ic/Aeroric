@@ -142,3 +142,17 @@ fn mounting_gives_claude_and_omp_the_roles() {
         std::fs::remove_dir_all(dir).ok();
     }
 }
+
+/// Claude Code ends a header at the first `---`: one in the description would
+/// leave out the tools a read-only role is held to.
+#[test]
+fn a_description_does_not_cut_off_the_tools() {
+    let mut role = builtin()
+        .into_iter()
+        .find(|r| r.id == "researcher")
+        .unwrap();
+    role.description = "a --- b".into();
+    let written = definition(Target::ClaudeHome, &role);
+    let header = written.split("---").nth(1).unwrap();
+    assert!(header.contains("\ntools: "), "{written}");
+}

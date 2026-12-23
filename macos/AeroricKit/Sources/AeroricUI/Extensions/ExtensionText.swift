@@ -56,14 +56,6 @@ public struct AgentMark: Equatable, Identifiable, Sendable {
         }
     }
 
-    /// Every reason once: one line when it is the same for all of them.
-    public static func lines(_ marks: [AgentMark]) -> [(label: String, ready: Bool, why: String)] {
-        let all = marks.flatMap { mark in mark.reasons.map { (label: $0.place, ready: mark.ready, why: $0.why) } }
-        guard marks.count > 1, let first = all.first,
-              all.allSatisfy({ $0.ready == first.ready && $0.why == first.why }) else { return all }
-        return [(label: "所有 Agent", ready: first.ready, why: first.why)]
-    }
-
     /// "Claude：已写进…", a line for each reason.
     public var help: String {
         reasons.map { $0.why.isEmpty ? $0.place : "\($0.place)：\($0.why)" }.joined(separator: "\n")
@@ -72,20 +64,24 @@ public struct AgentMark: Equatable, Identifiable, Sendable {
 
 /// The words of the MCP 服务器 tab.
 public enum ServerText {
+    /// Behind the ⓘ of the list.
+    static let rules = ["会话启动时运行或连接它们，把工具交给 Agent。", "用工具照常要批准。", "改动在会话下次启动时生效。"]
+
+    /// By its name, else by the package or host it is reached at.
+    static func art(_ server: LivePackServer) -> ExtensionArt {
+        let named = ExtensionArt.of(server.name)
+        if named.symbol != nil { return named }
+        let reached = ExtensionArt.of(short(server))
+        if reached.symbol != nil && server.url != nil { return ExtensionArt(symbol: reached.symbol, letters: named.letters, hue: reached.hue) }
+        return ExtensionArt(symbol: server.url == nil ? "terminal" : "globe", letters: named.letters, hue: .slate)
+    }
+
     /// Whether each Agent's new sessions get this server.
     public static func marks(_ view: LivePackView, server: String) -> [AgentMark] {
         AgentMark.fold(view.places.compactMap { place in
             place.items.first { $0.kind == "mcpServer" && $0.name == server }
                 .map { (place: place.place, ready: $0.ready, why: PackText.basis($0, of: view.pack)) }
         })
-    }
-
-    /// The marks where a row has no room for them.
-    public static func summary(_ marks: [AgentMark]) -> String {
-        let ready = marks.filter(\.ready).count
-        if marks.isEmpty { return "" }
-        if ready == marks.count { return "都能用" }
-        return ready == 0 ? "都没给" : "没给 " + marks.filter { !$0.ready }.map(\.title).joined(separator: "、")
     }
 
     /// As it would be typed: a part with spaces is quoted.
@@ -153,13 +149,13 @@ public enum ServerText {
         server.description.isEmpty ? short(server) : server.description
     }
 
-    /// Where it is from, short: "你添加的", "能力包“团队包”", "demo/.mcp.json".
+    /// Where it is from, short: "你添加的", "插件“团队包”", "demo/.mcp.json".
     public static func origin(_ pack: LivePack) -> String {
         if pack.isOwnServer { return "你添加的" }
         if pack.isSingleServer {
             return pack.sourceOrigin.split(separator: "/").suffix(2).joined(separator: "/")
         }
-        return "能力包“\(pack.name)”"
+        return "插件“\(pack.name)”"
     }
 
     // MARK: A test
@@ -229,8 +225,153 @@ public enum ServerText {
     }
 }
 
+/// Text someone else wrote, drawn so that it can neither pass for the app's own
+/// words nor hide what it is.
+enum Written {
+    /// A name or a sentence on one line, without what cannot be seen.
+    static func line(_ text: String, most: Int = 200) -> String {
+        var out = String.UnicodeScalarView()
+        let scalars = text.unicodeScalars
+        for scalar in scalars.prefix(most * 4) {
+            if scalar.properties.isWhitespace {
+                if out.last != " " { out.append(" ") }
+            } else if !unseen(scalar) || scalar == "\u{200D}" {
+                out.append(scalar)
+            }
+        }
+        let said = String(out).trimmingCharacters(in: .whitespaces)
+        return said.count > most || scalars.count > most * 4 ? said.prefix(most) + "…" : said
+    }
+
+    /// A command with its line breaks; what cannot be seen, or turns the
+    /// reading order round, is written out: `\u{202E}`.
+    static func code(_ text: String) -> String {
+        guard text.unicodeScalars.contains(where: unseen) else { return text }
+        var out = ""
+        for scalar in text.unicodeScalars {
+            if unseen(scalar) && scalar != "\n" && scalar != "\t" {
+                out += "\\u{\(String(scalar.value, radix: 16, uppercase: true))}"
+            } else {
+                out.unicodeScalars.append(scalar)
+            }
+        }
+        return out
+    }
+
+    /// A line that is part of what is agreed to: whole, with its breaks and
+    /// what cannot be seen written out.
+    static func whole(_ text: String) -> String {
+        code(text).replacingOccurrences(of: "\n", with: "\\u{A}").replacingOccurrences(of: "\t", with: "\\u{9}")
+    }
+
+    private static func unseen(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.properties.generalCategory {
+        case .control, .format, .lineSeparator, .paragraphSeparator: true
+        default: false
+        }
+    }
+}
+
 /// The words of the Hook tab.
 public enum HookText {
+    /// Behind the ⓘ of the list.
+    static let rules = ["每行是一条会自己运行的命令，圆点是它运行的时机，数字是那一段里有几个时机。",
+                        "空心：写了，但没有会话会跑；半满：那一段里有的会跑，有的不会。", "在这里添加的在这里改；写在 Claude、Codex 设置里的，去它写在的文件里改；插件带来的，在“插件”里管理。"]
+
+    private static let scripts: Set = ["sh", "bash", "zsh", "py", "js", "mjs", "cjs", "ts", "rb", "pl", "swift"]
+    private static let skipped: Set = ["if", "then", "else", "fi", "test", "exec", "env", "command", "nohup", "sudo", "sh", "bash",
+                                       "zsh", "python", "python3", "node", "bun", "deno", "npx", "uv", "uvx", "ruby", "run", "[", "[[",
+                                       "!", "&&", "||", "{", "(", ":", "true", "set", "export"]
+
+    /// A command as its author wrote it. In front of an installed plugin's the
+    /// host puts the plugin's two variables and a look for its folder, once and
+    /// always the same way. Only that is taken off, and only of such a plugin's:
+    /// anyone else could write something of the kind there themselves.
+    static func plain(_ command: String, of pack: LivePack?) -> String {
+        pack?.version == nil ? command : plain(command)
+    }
+
+    /// The same for a preview, which is of a plugin in any case.
+    static func plain(_ command: String) -> String {
+        // By bytes, as the shell reads it: a letter of Swift's can be a quote
+        // and what cannot be seen after it, or equal another sign.
+        var rest = Array(command.utf8)[...]
+        for name in ["CLAUDE_PLUGIN_ROOT", "CLAUDE_PLUGIN_DATA"] {
+            guard skip("export \(name)=", in: &rest), skipWord(in: &rest), skip("; ", in: &rest) else { return command }
+        }
+        // It runs nothing once its version is gone (`Places::exports`).
+        guard skip("[ -d \"$CLAUDE_PLUGIN_ROOT\" ] || exit 0; ", in: &rest), !rest.isEmpty else { return command }
+        return String(decoding: rest, as: UTF8.self)
+    }
+
+    private static let plainSigns = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-+=:,@%".utf8)
+
+    private static func skip(_ text: String, in rest: inout ArraySlice<UInt8>) -> Bool {
+        guard rest.starts(with: text.utf8) else { return false }
+        rest = rest.dropFirst(text.utf8.count)
+        return true
+    }
+
+    /// One word as the host quotes it: plain signs, or `'…'` with `'\\''` for a
+    /// quote. Anything else the shell could act on stays in sight.
+    private static func skipWord(in rest: inout ArraySlice<UInt8>) -> Bool {
+        let quote = UInt8(ascii: "'")
+        guard rest.first == quote else {
+            let word = rest.prefix(while: plainSigns.contains)
+            rest = rest.dropFirst(word.count)
+            return !word.isEmpty
+        }
+        while true {
+            rest = rest.dropFirst()
+            guard let end = rest.firstIndex(of: quote) else { return false }
+            rest = rest[(end + 1)...]
+            guard skip("\\'", in: &rest) else { return true }
+            guard rest.first == quote else { return false }
+        }
+    }
+
+    /// "Hook · 工具运行后 · 只在 Edit 时 · 最多 30 秒": over a command that is looked at.
+    static func heading(_ hook: LivePackHook) -> String {
+        // These two are about no tool: the host gives them no matcher.
+        let limited = !["stop", "userpromptsubmit"].contains(hook.event.lowercased())
+        return ["Hook · \(event(hook.event))", limited ? hook.matcher.map { "只在 \($0) 时" } : nil,
+                hook.timeoutSecs.map { "最多 \($0) 秒" }]
+            .compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// Said once where such commands are looked at.
+    static let variables = "插件的命令运行前，会先设好它自己的两个变量：CLAUDE_PLUGIN_ROOT 和 CLAUDE_PLUGIN_DATA；插件不在了就不运行。"
+
+    /// What a command is known by: the script it runs, else its program. The
+    /// command itself can be a page long.
+    public static func program(_ command: String) -> String {
+        var parts = plain(command).split { $0.isWhitespace || "\"'`;|&(){}<>".contains($0) }.map(String.init)
+        parts.removeAll { $0.first.map { $0.isLetter || $0 == "_" } ?? false && $0.contains("=") }
+        let last = { (part: String) in (part as NSString).lastPathComponent }
+        if let script = parts.first(where: { scripts.contains((last($0) as NSString).pathExtension.lowercased()) }) {
+            return last(script)
+        }
+        var moving = false
+        for part in parts {
+            // Where it goes first is not what it runs.
+            if moving { moving = false; continue }
+            if part == "cd" { moving = true; continue }
+            let name = last(part)
+            guard !part.hasPrefix("-"), !part.hasPrefix("/dev/"), !skipped.contains(name.lowercased()),
+                  name.contains(where: \.isLetter), !part.hasPrefix("$") || part.contains("/") else { continue }
+            return name
+        }
+        return parts.first ?? command
+    }
+
+    /// What a row is called. A hook that is no command is a text or an address,
+    /// and is known by how it begins.
+    static func name(_ hook: LiveHook) -> String {
+        guard hook.note?.contains("不是命令") ?? false else { return program(hook.command) }
+        let text = hook.command.split(whereSeparator: \.isNewline).first.map(String.init) ?? hook.command
+        return text.count > 40 ? text.prefix(40) + "…" : text
+    }
+
     /// `PreToolUse` or `preToolUse` → "工具运行前"; one not known stays as it is.
     public static func event(_ event: String) -> String {
         switch event.lowercased() {
@@ -248,18 +389,18 @@ public enum HookText {
         case "subagentstop": "子代理结束"
         case "precompact": "压缩上下文前"
         case "postcompact": "压缩上下文后"
+        case "notify": "回合结束"
+        case "interrupt": "被打断时"
+        case "setup": "初始化时"
+        case "permissiondenied": "批准被拒后"
+        case "teammateidle": "队友空闲时"
+        case "taskcreated": "新建任务时"
+        case "taskcompleted": "任务完成时"
+        case "premodelrequest": "请求模型前"
+        case "postmodelrequest": "请求模型后"
+        case "modules": "写在插件代码里"
         default: event
         }
-    }
-
-    /// "Claude、Codex 预设"; an Agent whose two kinds of session agree is named once.
-    public static func runs(_ hook: LiveHook) -> String {
-        let marks = marks(hook)
-        let running = marks.filter(\.ready).map { mark in
-            // "Claude" alone would read as both kinds.
-            marks.contains { $0.title == mark.title + " 预设" } ? "直连的 \(mark.title)" : mark.title
-        }
-        return running.isEmpty ? "不会运行" : running.joined(separator: "、")
     }
 
     public static func marks(_ hook: LiveHook) -> [AgentMark] {
@@ -269,8 +410,8 @@ public enum HookText {
     /// A group's heading: the host gives a pack's or a plugin's bare name.
     public static func title(_ group: LiveHookGroup) -> String {
         switch group.source {
-        case "pack": "能力包“\(group.title)”"
-        case "plugin": group.title.hasSuffix("插件") ? group.title : "插件 \(group.title)"
+        case "pack": "插件“\(group.title)”"
+        case "plugin": group.title.hasSuffix("插件") ? group.title : "Claude 插件 \(group.title)"
         default: group.title
         }
     }
@@ -278,16 +419,38 @@ public enum HookText {
 
 /// The words of the 插件 tab.
 public enum PluginText {
-    /// What a capability pack is, under the tabs.
-    static let packs = "一个能力包可以带技能、MCP 服务器、角色、命令和 Hook。导入一次，各家的新会话都能用；某一家用不上的，展开后写明原因。"
+    /// Behind the ⓘ of each group.
+    static let packs = ["插件可以带技能、命令、子代理、Hook 和 MCP 服务器，装一次，各家的新会话都能用；哪一家用不上，点开写着原因。",
+                        "装的是 Claude Code 格式的插件，或含 pack.json 的能力包。", "会运行命令或连接网址的，要先看过、确认来源。"]
+    static let claude = ["只有直连的 Claude 会话会加载它们。", "安装、更新和开关在 Claude Code 里做。"]
 
-    /// "3 个技能 · 1 个 Hook"; nil when its problem already says why there is nothing.
-    public static func contents(_ plugin: LivePlugin) -> String? {
-        let parts: [(Int, String)] = [(plugin.skills, "技能"), (plugin.commands, "命令"), (plugin.agents, "子代理"),
-                                      (plugin.hooks, " Hook"), (plugin.servers, " MCP 服务器")]
-        let text = parts.filter { $0.0 > 0 }.map { "\($0.0) 个\($0.1)" }.joined(separator: " · ")
-        if text.isEmpty { return plugin.problem == nil ? "没有找到它带的内容" : nil }
-        return text
+    /// "从 github.com/a/b 的 main，提交 1a2b3c4".
+    static func origin(_ found: LivePluginPreview) -> String {
+        guard let revision = found.revision else { return found.origin.isEmpty ? "" : "从 \(place(found.origin))" }
+        return "从 \(place(found.origin))\(found.reference.map { " 的 \($0)" } ?? "")，提交 \(revision.prefix(7))"
+            + (found.version.map { "，版本 \($0)" } ?? "")
+    }
+
+    /// A folder, or a Git address without what every one of them has.
+    static func place(_ origin: String) -> String {
+        guard !origin.hasPrefix("/") else { return homePath(origin) }
+        var short = origin.hasPrefix("https://") ? String(origin.dropFirst(8)) : origin
+        if short.hasSuffix(".git") { short.removeLast(4) }
+        return short
+    }
+
+    /// How much of one kind.
+    public struct Count: Equatable, Sendable {
+        /// As in `PackText.kind`.
+        public var kind: String
+        public var count: Int
+        public var what: String
+    }
+
+    public static func counts(_ plugin: LivePlugin) -> [Count] {
+        [Count(kind: "skill", count: plugin.skills, what: "技能"), Count(kind: "command", count: plugin.commands, what: "命令"),
+         Count(kind: "role", count: plugin.agents, what: "子代理"), Count(kind: "hook", count: plugin.hooks, what: "Hook"),
+         Count(kind: "mcpServer", count: plugin.servers, what: "MCP 服务器")].filter { $0.count > 0 }
     }
 
     /// "1.4.0 · claude-plugins-official · 只在一个项目里".

@@ -9,7 +9,7 @@
     "schema": "the file that also fixes the method's parameters and reply; a row without one is fixed by the host's service tests and the client's decoder",
     "unlistedMethod": "no host answers it: UNSUPPORTED_CAPABILITY"
   },
-  "count": 705,
+  "count": 710,
   "methods": [
     {
       "name": "adapters.capabilities",
@@ -2143,6 +2143,10 @@
       "offered": "product"
     },
     {
+      "name": "packs.saveHook",
+      "offered": "product"
+    },
+    {
       "name": "packs.saveServer",
       "offered": "product"
     },
@@ -2168,6 +2172,22 @@
     },
     {
       "name": "platform.get_platform_runtime_info",
+      "offered": "product"
+    },
+    {
+      "name": "plugins.cancel",
+      "offered": "product"
+    },
+    {
+      "name": "plugins.install",
+      "offered": "product"
+    },
+    {
+      "name": "plugins.preview",
+      "offered": "product"
+    },
+    {
+      "name": "plugins.rollBack",
       "offered": "product"
     },
     {

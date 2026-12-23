@@ -7,14 +7,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use aeroric_protocol::packs::{Pack, PackItem, PackScope, PackServer, PackSource};
+use aeroric_protocol::packs::{Pack, PackHook, PackItem, PackScope, PackServer, PackSource};
 use aeroric_protocol::ProtocolFamily;
 use parking_lot::Mutex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::packs::{self, Target};
 use super::user_config::{self, UserHomes};
-use super::{mcp, pack_secrets, secret_text};
+use super::{mcp, pack_hooks, pack_secrets, plugin_store, secret_text};
 use crate::context::SecretStore;
 
 /// What a masked key reads as; saving it back keeps the old one.
@@ -26,7 +26,7 @@ pub const OWN_ORIGIN: &str = "aeroric";
 
 /// Held from reading a `pack.json` to having written it back, and while a
 /// pack's keys are read: an entry of the vault goes when its file is replaced.
-static PACKS: Mutex<()> = Mutex::new(());
+pub(super) static PACKS: Mutex<()> = Mutex::new(());
 
 /// The six places a launch of `project` can be, as the page names them.
 pub fn targets(project: Option<&str>) -> Vec<(&'static str, Target<'_>)> {
@@ -61,6 +61,10 @@ pub struct PackView {
     pub trusted: bool,
     /// Every item at each of the six places.
     pub places: Vec<PlaceItems>,
+    /// The version of an installed plugin that was kept and can come back: its
+    /// commit, or the name it has here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -80,9 +84,12 @@ pub struct Overview {
 /// The pack as the page shows it, without its keys. One still waiting to be
 /// confirmed shows what it runs or connects to as it is written, and hides only
 /// headers and variables named as keys: text made to look like a key could hide
-/// a command from the user who is about to allow it.
-fn masked(mut pack: Pack) -> Pack {
+/// a command from the user who is about to allow it. An installed plugin's
+/// variables are not the user's either: its author wrote them, and their names.
+pub(super) fn masked(mut pack: Pack) -> Pack {
     let confirmed = packs::trusted(&pack);
+    let plugin = pack.version.is_some();
+    pack.confirmed_runs = None;
     for server in &mut pack.mcp_servers {
         server.secret_ref = None;
         for value in server.headers.values_mut() {
@@ -95,7 +102,7 @@ fn masked(mut pack: Pack) -> Pack {
             continue;
         }
         for (key, value) in server.env.iter_mut() {
-            if !value.is_empty() && mcp::names_a_secret(key) {
+            if !plugin && !value.is_empty() && mcp::names_a_secret(key) {
                 *value = MASK.to_string();
             }
         }
@@ -211,6 +218,11 @@ pub fn overview(
                         .collect(),
                 })
                 .collect(),
+            previous: pack
+                .version
+                .as_ref()
+                .and_then(|_| plugin_store::previous(&packs::dir(data_dir).join(&pack.id), pack))
+                .and_then(|kept| kept.source.revision.or(kept.version)),
         })
         .collect();
     Overview {
@@ -222,24 +234,25 @@ pub fn overview(
     }
 }
 
-fn pack_dir(data_dir: &Path, id: &str) -> Result<std::path::PathBuf, String> {
+pub(super) fn pack_dir(data_dir: &Path, id: &str) -> Result<std::path::PathBuf, String> {
     if !packs::valid_id(id) {
         return Err("id 只能用字母、数字、- 和 _".into());
     }
     Ok(packs::dir(data_dir).join(id))
 }
 
-fn read(data_dir: &Path, id: &str) -> Result<Pack, String> {
-    let file = pack_dir(data_dir, id)?.join(packs::MANIFEST);
-    let text = std::fs::read_to_string(&file).map_err(|_| format!("没有能力包 {id}"))?;
-    packs::parse(&text).map_err(|why| format!("能力包 {id} 的清单读不了：{why}"))
+pub(super) fn read(data_dir: &Path, id: &str) -> Result<Pack, String> {
+    let dir = pack_dir(data_dir, id)?;
+    let text = std::fs::read_to_string(dir.join(packs::MANIFEST));
+    let text = text.map_err(|_| format!("找不到 {id}，可能已经删掉了"))?;
+    packs::parse_in(&dir, &text).map_err(|why| format!("{id} 的清单读不了：{why}"))
 }
 
 fn write(data_dir: &Path, pack: &Pack) -> Result<(), String> {
     write_at(&pack_dir(data_dir, &pack.id)?, pack)
 }
 
-fn write_at(dir: &Path, pack: &Pack) -> Result<(), String> {
+pub(super) fn write_at(dir: &Path, pack: &Pack) -> Result<(), String> {
     let text = serde_json::to_string_pretty(pack).map_err(|e| e.to_string())?;
     crate::settings::atomic_write_private(&dir.join(packs::MANIFEST), &format!("{text}\n"))
 }
@@ -254,7 +267,7 @@ fn write_new(data_dir: &Path, pack: &Pack) -> Result<(), String> {
 
 /// Put the header values of `pack`'s servers in the vault, then `write` the
 /// pack, which has only their names left. A failure leaves neither.
-fn seal_and_write(
+pub(super) fn seal_and_write(
     pack: &mut Pack,
     secrets: &dyn SecretStore,
     write: impl FnOnce(&Pack) -> Result<(), String>,
@@ -294,7 +307,7 @@ fn headers_with_keys(server: &mut PackServer, old: &PackServer) -> Result<(), St
 /// The ids `scope` lists, none for every project. Each is a registered project
 /// or one of `listed`, the pack's own: a project that was removed stays until
 /// the user takes it off.
-fn projects_in(
+pub(super) fn projects_in(
     scope: &PackScope,
     registered: &[String],
     listed: Option<&Vec<String>>,
@@ -338,10 +351,9 @@ pub fn save_server(
         if pack.id != name {
             return Err(format!("已经有 {} 了，名字不分大小写", pack.id));
         }
-        if pack.source.kind != OWN_KIND || pack.source.origin != OWN_ORIGIN {
-            return Err(format!(
-                "已有一个叫 {name} 的能力包，不是在这里添加的服务器"
-            ));
+        let own = pack.source.kind == OWN_KIND && pack.source.origin == OWN_ORIGIN;
+        if !own || is_own_hook(pack) {
+            return Err(format!("已有一个叫 {name} 的插件，不是在这里添加的服务器"));
         }
         if !replace {
             return Err(format!("已经有叫 {name} 的服务器了"));
@@ -374,7 +386,7 @@ pub fn save_server(
         source: PackSource {
             kind: OWN_KIND.into(),
             origin: OWN_ORIGIN.into(),
-            revision: None,
+            ..PackSource::default()
         },
         confirmed: true,
         enabled: existing.as_ref().is_none_or(|p| p.enabled),
@@ -390,6 +402,150 @@ pub fn save_server(
         }
     }
     Ok(masked(pack))
+}
+
+/// A hook the user adds in Aeroric, as the page sends it: one command, at one
+/// or more moments.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OwnHook {
+    /// The one to replace; none for a new one.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// What it is for, in the user's words.
+    pub name: String,
+    pub events: Vec<String>,
+    #[serde(default)]
+    pub matcher: Option<String>,
+    pub command: String,
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+    #[serde(default)]
+    pub scope: Option<PackScope>,
+}
+
+/// The moments the user can put a hook at. A pack can also name `sessionEnd`,
+/// where a harness gives a command about a second.
+const OWN_EVENTS: [&str; 9] = [
+    "sessionStart",
+    "userPromptSubmit",
+    "preToolUse",
+    "permissionRequest",
+    "postToolUse",
+    "subagentStop",
+    "preCompact",
+    "stop",
+    "notification",
+];
+/// Unless the user says otherwise; the harnesses' own limit is ten minutes.
+const HOOK_SECONDS: u64 = 60;
+const MOST_HOOK_SECONDS: u64 = 600;
+
+/// Save a hook of the user's own: a pack that holds nothing else, trusted
+/// because the user wrote it. One that is replaced stays on or off, and without
+/// a `scope` for the projects it had.
+pub fn save_hook(data_dir: &Path, hook: OwnHook, registered: &[String]) -> Result<Pack, String> {
+    let name = hook.name.trim().to_string();
+    if name.is_empty() {
+        return Err("写一下它是做什么的".into());
+    }
+    if hook.events.is_empty() {
+        return Err("至少选一个时机".into());
+    }
+    if let Some(event) = hook
+        .events
+        .iter()
+        .find(|e| !OWN_EVENTS.contains(&e.as_str()))
+    {
+        return Err(format!("没有 {} 这个时机", secret_text::cut(event, 64)));
+    }
+    let seconds = hook.timeout_secs.unwrap_or(HOOK_SECONDS);
+    if !(1..=MOST_HOOK_SECONDS).contains(&seconds) {
+        return Err(format!("超时要在 1 到 {MOST_HOOK_SECONDS} 秒之间"));
+    }
+    let _packs = PACKS.lock();
+    let old = hook
+        .id
+        .as_deref()
+        .map(|id| read(data_dir, id))
+        .transpose()?;
+    if old.as_ref().is_some_and(|pack| !is_own_hook(pack)) {
+        return Err("这不是在这里添加的 Hook，不能改".into());
+    }
+    let held = old.as_ref().and_then(|pack| pack.hooks.first());
+    let command = command_with_keys(hook.command.trim(), held.map(|h| h.command.as_str()))?;
+    if command.is_empty() {
+        return Err("没有写要运行的命令".into());
+    }
+    let listed = old.as_ref().and_then(|pack| pack.projects.clone());
+    let projects = match &hook.scope {
+        Some(scope) => projects_in(scope, registered, listed.as_ref())?,
+        None => listed,
+    };
+    let matcher = hook.matcher.as_deref().map(str::trim);
+    let matcher = matcher.filter(|matcher| !matcher.is_empty());
+    let mut events: Vec<String> = Vec::new();
+    for event in hook.events {
+        if !events.contains(&event) {
+            events.push(event);
+        }
+    }
+    let hooks = events.into_iter().map(|event| PackHook {
+        matcher: matcher
+            .filter(|_| pack_hooks::about_a_tool(&event))
+            .map(str::to_string),
+        event,
+        command: command.clone(),
+        timeout_secs: Some(seconds),
+    });
+    let mut pack = Pack {
+        id: String::new(),
+        name,
+        source: PackSource {
+            kind: OWN_KIND.into(),
+            origin: OWN_ORIGIN.into(),
+            ..PackSource::default()
+        },
+        confirmed: true,
+        enabled: old.as_ref().is_none_or(|pack| pack.enabled),
+        projects,
+        hooks: hooks.collect(),
+        ..Pack::default()
+    };
+    match old {
+        Some(old) => {
+            pack.id = old.id;
+            write(data_dir, &pack)?;
+        }
+        None => {
+            pack.id = loop {
+                let id = format!("hook-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+                if !pack_dir(data_dir, &id)?.exists() {
+                    break id;
+                }
+            };
+            write_new(data_dir, &pack)?;
+        }
+    }
+    Ok(masked(pack))
+}
+
+/// A pack [`save_hook`] wrote.
+fn is_own_hook(pack: &Pack) -> bool {
+    pack.source.kind == OWN_KIND
+        && pack.source.origin == OWN_ORIGIN
+        && !pack.hooks.is_empty()
+        && pack.mcp_servers.is_empty()
+}
+
+/// The command the page sent back; the one it was shown with its keys masked
+/// is the `old` one, unchanged.
+fn command_with_keys(sent: &str, old: Option<&str>) -> Result<String, String> {
+    match old {
+        _ if !mcp::looks_masked(sent) => Ok(sent.to_string()),
+        Some(old) if secret_text::mask_command(old) == sent => Ok(old.to_string()),
+        _ => Err("命令改过了，里面的 •••••••• 要换成原来的密钥".into()),
+    }
 }
 
 /// The server the page sent, with the keys of `old` in place of their masks and
@@ -444,7 +600,7 @@ pub(super) fn add_project_server(
         source: PackSource {
             kind: OWN_KIND.into(),
             origin: file.to_string_lossy().into_owned(),
-            revision: None,
+            ..PackSource::default()
         },
         confirmed: false,
         enabled: true,
@@ -485,7 +641,7 @@ pub fn server_to_test(
 }
 
 /// How the name of a folder that is still being imported starts, under `packs/`.
-const IMPORTING: &str = ".importing-";
+pub(super) const IMPORTING: &str = ".importing-";
 
 /// Remove what an import that never ended left: only the host that holds the
 /// data folder, before it takes a request.
@@ -513,7 +669,7 @@ pub fn import(data_dir: &Path, secrets: &dyn SecretStore, folder: &Path) -> Resu
     let _packs = PACKS.lock();
     let dir = pack_dir(data_dir, &pack.id)?;
     if dir.exists() {
-        return Err(format!("已有一个 id 为 {} 的能力包", pack.id));
+        return Err(format!("已经有一个 id 是 {} 的", pack.id));
     }
     for server in &pack.mcp_servers {
         mcp::check_server(server).map_err(|why| {
@@ -533,8 +689,12 @@ pub fn import(data_dir: &Path, secrets: &dyn SecretStore, folder: &Path) -> Resu
         kind: OWN_KIND.into(),
         origin: folder.to_string_lossy().into_owned(),
         revision: pack.source.revision.take(),
+        ..PackSource::default()
     };
     pack.confirmed = false;
+    // Only an install makes an installed plugin; the folder's skills are its own.
+    pack.version = None;
+    pack.confirmed_runs = None;
     let staging =
         packs::dir(data_dir).join(format!("{IMPORTING}{}", uuid::Uuid::new_v4().simple()));
     // The folder's own manifest stays out of the data folder: a host that ends
@@ -566,9 +726,14 @@ pub fn set_enabled(data_dir: &Path, id: &str, enabled: bool) -> Result<(), Strin
     change(data_dir, id, |pack| pack.enabled = enabled)
 }
 
-/// The user confirms (or withdraws) a pack's source.
+/// The user confirms (or withdraws) a pack's source; of an installed plugin,
+/// what it runs now.
 pub fn set_confirmed(data_dir: &Path, id: &str, confirmed: bool) -> Result<(), String> {
-    change(data_dir, id, |pack| pack.confirmed = confirmed)
+    change(data_dir, id, |pack| {
+        pack.confirmed = confirmed;
+        let plugin = confirmed && pack.version.is_some();
+        pack.confirmed_runs = plugin.then(|| packs::runs_digest(pack));
+    })
 }
 
 /// Which projects a pack is for; answers their ids, none for every project.
@@ -598,9 +763,15 @@ pub fn remove(
     let _packs = PACKS.lock();
     let dir = pack_dir(data_dir, id)?;
     if !dir.is_dir() {
-        return Err(format!("没有能力包 {id}"));
+        return Err(format!("找不到 {id}，可能已经删掉了"));
     }
-    let servers = read(data_dir, id).map_or(Vec::new(), |pack| pack.mcp_servers);
+    let pack = read(data_dir, id).ok();
+    // The version of a plugin that can come back has header values of its own.
+    let kept = pack
+        .as_ref()
+        .and_then(|pack| plugin_store::previous(&dir, pack));
+    let servers = pack.into_iter().chain(kept);
+    let servers: Vec<PackServer> = servers.flat_map(|pack| pack.mcp_servers).collect();
     if servers.iter().any(|server| server.secret_ref.is_some()) {
         secrets.open().map_err(|why| {
             format!("凭据库现在读不了，它存在里面的请求头删不掉，所以没有删除：{why}")

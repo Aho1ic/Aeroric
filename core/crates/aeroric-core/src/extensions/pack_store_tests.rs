@@ -312,7 +312,7 @@ fn an_imported_pack_waits_for_confirmation() {
 
     set_confirmed(&data, "team", true).unwrap();
     assert!(server(&listed(&data)).ready);
-    assert!(bring(&data, &folder).unwrap_err().contains("已有"));
+    assert!(bring(&data, &folder).unwrap_err().contains("已经有"));
     assert!(bring(&data, &data).unwrap_err().contains("没有 pack.json"));
     assert!(
         !std::fs::read_dir(packs::dir(&data))
@@ -379,7 +379,7 @@ fn removing_a_pack_hands_its_folder_to_the_discard() {
     assert_eq!(*seen.lock().unwrap(), [packs::dir(&data).join("github")]);
     assert!(remove(&data, &MemorySecrets::default(), "github", &discard)
         .unwrap_err()
-        .contains("没有能力包"));
+        .contains("找不到"));
     assert!(remove(&data, &MemorySecrets::default(), "../x", &discard)
         .unwrap_err()
         .contains("字母"));
@@ -1018,4 +1018,190 @@ fn a_name_in_the_users_codex_is_said() {
         assert_eq!(depends, place.place == "Codex（Agent 预设）");
     }
     std::fs::remove_dir_all(&data).ok();
+}
+
+fn check(events: &[&str]) -> OwnHook {
+    OwnHook {
+        name: " 检查格式 ".into(),
+        events: events.iter().map(|event| event.to_string()).collect(),
+        matcher: Some(" Edit|Write ".into()),
+        command: " sh check.sh --token t-secret ".into(),
+        ..OwnHook::default()
+    }
+}
+
+fn own_hook(data: &Path, hook: OwnHook) -> Result<Pack, String> {
+    save_hook(data, hook, &["p1".to_string(), "p2".to_string()])
+}
+
+/// A hook added here is a trusted pack of its own that says which places run it;
+/// saved again it keeps its switch, its projects and the key it was shown
+/// masked.
+#[test]
+fn an_added_hook_is_its_own_trusted_pack() {
+    let data = temp();
+    let saved = own_hook(&data, check(&["preToolUse", "stop", "preToolUse"])).unwrap();
+    let (prefix, random) = saved.id.split_at(5);
+    assert_eq!(prefix, "hook-");
+    assert!(random.len() == 8 && random.chars().all(|c| c.is_ascii_hexdigit()));
+    assert_eq!(saved.name, "检查格式");
+    assert_eq!(
+        (saved.source.kind.as_str(), saved.source.origin.as_str()),
+        (OWN_KIND, OWN_ORIGIN)
+    );
+    let hook = |event: &str, matcher: Option<&str>, command: &str, seconds: u64| PackHook {
+        event: event.into(),
+        command: command.into(),
+        matcher: matcher.map(str::to_string),
+        timeout_secs: Some(seconds),
+    };
+    let masked = "sh check.sh --token ••••••••";
+    assert_eq!(
+        saved.hooks,
+        [
+            hook("preToolUse", Some("Edit|Write"), masked, 60),
+            hook("stop", None, masked, 60)
+        ]
+    );
+
+    let view = listed(&data);
+    assert!(view.packs[0].trusted);
+    let ready: Vec<&str> = view.packs[0]
+        .places
+        .iter()
+        .filter(|place| place.items.len() == 2 && place.items.iter().all(|i| i.ready))
+        .map(|place| place.place.as_str())
+        .collect();
+    let takes = [
+        "Claude",
+        "Claude（Agent 预设）",
+        "Codex",
+        "Codex（Agent 预设）",
+    ];
+    assert_eq!(ready, takes);
+
+    set_enabled(&data, &saved.id, false).unwrap();
+    let only = PackScope::Projects {
+        ids: vec!["p1".into()],
+    };
+    set_scope(&data, &saved.id, &only, &["p1".into()]).unwrap();
+    let again = OwnHook {
+        id: Some(saved.id.clone()),
+        name: "改过".into(),
+        command: masked.into(),
+        timeout_secs: Some(600),
+        ..check(&["postToolUse"])
+    };
+    assert_eq!(own_hook(&data, again.clone()).unwrap().id, saved.id);
+    let (found, _) = packs::load(&data);
+    assert_eq!(found.len(), 1);
+    let pack = &found[0];
+    assert_eq!(pack.name, "改过");
+    assert!(!pack.enabled && pack.confirmed);
+    assert_eq!(pack.projects, Some(vec!["p1".to_string()]));
+    let command = "sh check.sh --token t-secret";
+    assert_eq!(
+        pack.hooks,
+        [hook("postToolUse", Some("Edit|Write"), command, 600)]
+    );
+
+    // Changed around a mask, the key is not known any more.
+    let edited = OwnHook {
+        command: format!("{masked} --all"),
+        ..again.clone()
+    };
+    assert!(own_hook(&data, edited).unwrap_err().contains("原来的密钥"));
+    let everywhere = OwnHook {
+        scope: Some(PackScope::All),
+        ..again
+    };
+    own_hook(&data, everywhere).unwrap();
+    assert_eq!(packs::load(&data).0[0].projects, None);
+    // A server cannot take its place.
+    let named = PackServer {
+        name: saved.id,
+        ..github()
+    };
+    assert!(save(&data, named, true)
+        .unwrap_err()
+        .contains("不是在这里添加的"));
+    std::fs::remove_dir_all(&data).ok();
+}
+
+#[test]
+fn a_hook_that_cannot_be_saved_says_why() {
+    let data = temp();
+    save(&data, github(), false).unwrap();
+    let why = |change: fn(&mut OwnHook)| {
+        let mut hook = check(&["stop"]);
+        change(&mut hook);
+        own_hook(&data, hook).unwrap_err()
+    };
+    assert!(why(|h| h.name = " ".into()).contains("做什么"));
+    assert!(why(|h| h.events.clear()).contains("至少选一个时机"));
+    assert!(why(|h| h.events.push("sessionEnd".into())).contains("没有 sessionEnd"));
+    assert!(why(|h| h.command = " ".into()).contains("没有写要运行的命令"));
+    assert!(why(|h| h.command = "x --token ••••••••".into()).contains("原来的密钥"));
+    assert!(why(|h| h.timeout_secs = Some(0)).contains("1 到 600"));
+    assert!(why(|h| h.timeout_secs = Some(601)).contains("1 到 600"));
+    assert!(why(|h| h.id = Some("hook-00000000".into())).contains("找不到"));
+    assert!(why(|h| h.id = Some("../x".into())).contains("id 只能用"));
+    assert!(why(|h| h.id = Some("github".into())).contains("不是在这里添加的 Hook"));
+    let gone = |h: &mut OwnHook| {
+        h.scope = Some(PackScope::Projects {
+            ids: vec!["gone".into()],
+        })
+    };
+    assert!(why(gone).contains("找不到"));
+    assert_eq!(packs::load(&data).0.len(), 1, "nothing was written");
+    std::fs::remove_dir_all(&data).ok();
+}
+
+/// Confirming an installed plugin keeps what it runs now; the page is not sent
+/// it. A folder that calls itself an installed plugin is imported as any other.
+#[test]
+fn confirming_a_plugin_keeps_what_it_runs() {
+    let data = temp();
+    let plugin = Pack {
+        id: "tools".into(),
+        name: "tools".into(),
+        enabled: true,
+        version: Some("0123456789ab".into()),
+        hooks: vec![PackHook {
+            event: "stop".into(),
+            command: "echo hi".into(),
+            ..PackHook::default()
+        }],
+        ..Pack::default()
+    };
+    write_new(&data, &plugin).unwrap();
+    std::fs::create_dir_all(packs::dir(&data).join("tools/versions/0123456789ab")).unwrap();
+    let trusted = || listed(&data).packs[0].trusted;
+    assert!(!trusted());
+    set_confirmed(&data, "tools", true).unwrap();
+    let kept = packs::load(&data).0[0].confirmed_runs.clone();
+    assert_eq!(kept, Some(packs::runs_digest(&plugin)));
+    assert!(trusted());
+    assert_eq!(listed(&data).packs[0].pack.confirmed_runs, None);
+    change(&data, "tools", |pack| pack.hooks[0].command = "x".into()).unwrap();
+    assert!(!trusted());
+    set_confirmed(&data, "tools", false).unwrap();
+    assert_eq!(packs::load(&data).0[0].confirmed_runs, None);
+
+    let folder = temp();
+    std::fs::create_dir_all(&folder).unwrap();
+    let text = serde_json::json!({"id": "claims", "name": "claims", "confirmed": true,
+        "version": "../../x", "confirmedRuns": "x"});
+    std::fs::write(folder.join("pack.json"), text.to_string()).unwrap();
+    let brought = bring(&data, &folder).unwrap();
+    assert_eq!((brought.version, brought.confirmed), (None, false));
+    // An author's own number for it is no reason to refuse the folder.
+    let text = r#"{"id": "numbered", "name": "numbered", "version": 2}"#;
+    std::fs::write(folder.join("pack.json"), text).unwrap();
+    assert_eq!(bring(&data, &folder).unwrap().version, None);
+    let (found, broken) = packs::load(&data);
+    assert_eq!((found[0].confirmed_runs.clone(), broken.len()), (None, 0));
+    for dir in [&data, &folder] {
+        std::fs::remove_dir_all(dir).ok();
+    }
 }

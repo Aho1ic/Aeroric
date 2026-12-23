@@ -44,7 +44,7 @@ public struct AgentConfigPage: View {
                     }
                     .buttonStyle(AeroricCapsuleButtonStyle(.ghost, compact: true))
                     .fixedSize()
-                    .help("MCP 服务器、Hook、插件和能力包在“扩展”页")
+                    .help("MCP 服务器、Hook 和插件在“扩展”页")
                     .accessibilityLabel("打开扩展页的 MCP 服务器")
                     .accessibilityIdentifier("agent-config.open-extensions")
                 }

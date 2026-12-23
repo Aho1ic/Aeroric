@@ -37,19 +37,22 @@ final class CapabilityPacksTests: XCTestCase {
         XCTAssertTrue(view.trusted)
         XCTAssertTrue(view.pack.isOwnServer)
         XCTAssertEqual(view.pack.servers[0].args, ["--stdio"])
-        XCTAssertEqual(PackText.contents(view.pack), "1 个 MCP 服务器")
+        XCTAssertEqual(PackText.counts(view.pack).map { "\($0.what) \($0.count)" }, ["MCP 服务器 1"])
         XCTAssertEqual(PackText.source(view.pack), "你添加的")
-        XCTAssertEqual(view.places.map(PackText.place), ["Claude：1/1 项可用", "DSH：0/1 项可用"])
-        XCTAssertEqual(PackText.item(view.places[1].items[0]), "Hook sessionStart：DSH 没有事件处理的入口")
+        XCTAssertEqual(view.places.map(\.place), ["Claude", "DSH"])
+        XCTAssertEqual(view.places[1].items[0].basis, "DSH 没有事件处理的入口")
         XCTAssertEqual(overview.broken.first?.folder, "bad")
 
         let imported = LivePack(id: "team", name: "团队包", sourceKind: "local", sourceOrigin: "/Users/me/team",
                                 revision: "r1", confirmed: false, skills: ["a", "b"], commands: ["c"],
                                 hooks: [LivePackHook(event: "stop", command: "say done")])
         XCTAssertEqual(PackText.source(imported), "从 /Users/me/team 导入 · 版本 r1")
-        XCTAssertEqual(PackText.contents(imported), "2 个技能 · 1 个命令 · 1 个 Hook")
+        XCTAssertEqual(PackText.source(LivePack(id: "s", name: "s", sourceKind: "git", sourceOrigin: "https://github.com/o/r.git", revision: "1a2b3c4d5e6f", version: "aabbccddeeff")),
+                       "从 github.com/o/r 安装 · 提交 1a2b3c4")
+        XCTAssertEqual(PackText.source(LivePack(id: "s", name: "s", sourceOrigin: "/x", version: "aabbccddeeff")), "从 /x 安装 · 版本 aabbccd")
+        XCTAssertEqual(PackText.counts(imported).map(\.kind), ["skill", "command", "hook"])
         XCTAssertFalse(imported.isOwnServer)
-        XCTAssertEqual(PackText.contents(LivePack(id: "e", name: "e")), "空包")
+        XCTAssertTrue(PackText.counts(LivePack(id: "e", name: "e")).isEmpty)
     }
 
     /// The form reads args and env by lines; an edit keeps masked values as they are.

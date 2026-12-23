@@ -76,6 +76,12 @@ fn run_by(hook: &ListedHook) -> Vec<&str> {
     runs.map(|r| r.place.as_str()).collect()
 }
 
+/// The groups of the packs that are for `harness`.
+fn packs_of<'a>(groups: &'a [HookGroup], harness: &str) -> Vec<&'a HookGroup> {
+    let of = |g: &&HookGroup| g.source == HookSource::Pack && g.harness == harness;
+    groups.iter().filter(of).collect()
+}
+
 fn why<'a>(hook: &'a ListedHook, place: &str) -> &'a str {
     &hook.runs.iter().find(|r| r.place == place).unwrap().why
 }
@@ -95,10 +101,17 @@ fn hooks_are_grouped_by_who_put_them_there() {
             PackHook {
                 event: "preToolUse".into(),
                 command: "check --token t-secret".into(),
+                ..PackHook::default()
             },
             PackHook {
                 event: "noSuchEvent".into(),
                 command: "x".into(),
+                ..PackHook::default()
+            },
+            PackHook {
+                event: "notification".into(),
+                command: "x".into(),
+                ..PackHook::default()
             },
         ],
         ..Pack::default()
@@ -141,6 +154,7 @@ fn hooks_are_grouped_by_who_put_them_there() {
         titles,
         [
             (HookSource::Pack, "团队包"),
+            (HookSource::Pack, "团队包"),
             (HookSource::User, "你的 Claude 设置"),
             (HookSource::Plugin, "off"),
             (HookSource::Plugin, "tools"),
@@ -148,23 +162,37 @@ fn hooks_are_grouped_by_who_put_them_there() {
             (HookSource::Project, "项目的 Claude 设置（只在这台 Mac 上）"),
         ]
     );
-    assert!(groups
-        .iter()
-        .all(|g| g.harness == "claude" && g.problem.is_none()));
-    assert_eq!(groups[1].path, Some(user.display().to_string()));
+    assert!(groups.iter().all(|g| g.problem.is_none()));
+    let harnesses: Vec<&str> = groups.iter().map(|g| g.harness.as_str()).collect();
+    assert_eq!(harnesses[..3], ["claude", "codex", "claude"]);
+    for (at, group) in groups.iter().enumerate() {
+        assert_eq!(group.pack.as_deref(), (at < 2).then_some("team"));
+    }
+    assert_eq!(groups[2].path, Some(user.display().to_string()));
     let said = serde_json::to_string(&groups).unwrap();
     assert!(!said.contains("secret"), "{said}");
 
-    // A pack's follow the launch plan, item by item.
-    let pack = &groups[0].hooks;
+    // A pack's follow the launch plan, item by item: a line for each harness
+    // that has the event, which the sessions of that harness run.
+    let (pack, codex) = (&groups[0].hooks, &groups[1].hooks);
     assert_eq!(pack[0].event, "PreToolUse");
     assert_eq!(pack[0].matcher.as_deref(), Some("*"));
     assert_eq!(pack[0].command, "check --token ••••••••");
-    assert_eq!(run_by(&pack[0]), ["Claude"]);
+    assert_eq!(run_by(&pack[0]), ["Claude", "Claude（Agent 预设）"]);
+    assert!(why(&pack[0], "Codex").contains("另有一行"));
     assert!(run_by(&pack[1]).is_empty());
-    assert!(why(&pack[1], "Claude").contains("noSuchEvent"));
+    for place in ["Claude", "Codex"] {
+        assert!(why(&pack[1], place).contains("noSuchEvent"), "{place}");
+    }
+    assert_eq!(run_by(&pack[2]).len(), 2);
+    assert!(why(&pack[2], "Codex").contains("没有 notification"));
+    assert_eq!(codex.len(), 1, "{codex:?}");
+    assert_eq!(codex[0].event, "PreToolUse");
+    assert_eq!(run_by(&codex[0]), ["Codex", "Codex（Agent 预设）"]);
+    assert!(why(&codex[0], "Claude").contains("另有一行"));
+    assert!(why(&codex[0], "OMP").contains("JS/TS"));
 
-    let own = &groups[1].hooks;
+    let own = &groups[2].hooks;
     assert_eq!(own[0].command, "API_KEY=•••••••• say done");
     assert_eq!((own[0].matcher.as_deref(), own[0].enabled), (None, true));
     assert!(own[0].note.as_deref().unwrap().contains("Bash(git *)"));
@@ -172,23 +200,23 @@ fn hooks_are_grouped_by_who_put_them_there() {
     assert!(why(&own[0], "Claude（Agent 预设）").contains("Aeroric 管的目录"));
     assert_eq!(own[1].command, "POST https://me:••••••••@x.dev/h");
 
-    let off = &groups[2].hooks[0];
+    let off = &groups[3].hooks[0];
     assert!(!off.enabled && run_by(off).is_empty());
     assert!(off.note.as_deref().unwrap().contains("没有启用"));
-    let tools = &groups[3].hooks;
+    let tools = &groups[4].hooks;
     assert_eq!(run_by(&tools[0]), ["Claude"]);
     assert_eq!(tools[1].command, "./register.ts");
 
     // The project's files are found from the folder, whatever the home.
     assert_eq!(
-        run_by(&groups[4].hooks[0]),
+        run_by(&groups[5].hooks[0]),
         ["Claude", "Claude（Agent 预设）"]
     );
-    assert_eq!(scratch.list().len(), 4, "no project asked about");
+    assert_eq!(scratch.list().len(), 5, "no project asked about");
 }
 
 /// `disableAllHooks` stops a pack's too; the most particular file wins, and a
-/// preset never reads the user's.
+/// preset never reads the user's. Codex's own switch is the user's as well.
 #[test]
 fn a_switch_that_stops_every_hook_is_said() {
     let scratch = Scratch::new();
@@ -200,6 +228,7 @@ fn a_switch_that_stops_every_hook_is_said() {
         hooks: vec![PackHook {
             event: "stop".into(),
             command: "x".into(),
+            ..PackHook::default()
         }],
         ..Pack::default()
     });
@@ -209,30 +238,48 @@ fn a_switch_that_stops_every_hook_is_said() {
     );
     let shared = json!({"hooks": hooks("Stop", "x")});
     scratch.write("project/.claude/settings.json", &shared);
+    let preset = "Claude（Agent 预设）";
     let groups = scratch.list_in_project();
-    for group in &groups[..2] {
-        let hook = &group.hooks[0];
-        assert!(!hook.enabled && run_by(hook).is_empty(), "{hook:?}");
+    let (pack, user, project) = (
+        &groups[0].hooks[0],
+        &groups[2].hooks[0],
+        &groups[3].hooks[0],
+    );
+    assert!(!user.enabled && run_by(user).is_empty(), "{user:?}");
+    for hook in [pack, user] {
         assert!(hook.note.as_deref().unwrap().contains("disableAllHooks"));
         assert!(why(hook, "Claude").contains("settings.json"));
     }
-    let hook = &groups[2].hooks[0];
-    assert!(hook.enabled);
-    assert_eq!(run_by(hook), ["Claude（Agent 预设）"]);
+    for hook in [pack, project] {
+        assert!(hook.enabled);
+        assert_eq!(run_by(hook), [preset]);
+    }
+    assert_eq!(
+        run_by(&groups[1].hooks[0]).len(),
+        2,
+        "Codex reads another file"
+    );
 
     scratch.write(
         "project/.claude/settings.local.json",
         json!({"disableAllHooks": false}),
     );
     let groups = scratch.list_in_project();
-    assert_eq!(run_by(&groups[0].hooks[0]), ["Claude"]);
-    assert_eq!(run_by(&groups[2].hooks[0]).len(), 2);
+    assert_eq!(run_by(&groups[0].hooks[0]), ["Claude", preset]);
+    assert_eq!(run_by(&groups[3].hooks[0]).len(), 2);
     scratch.write(
         "project/.claude/settings.local.json",
         json!({"disableAllHooks": true}),
     );
-    let hook = &scratch.list_in_project()[2].hooks[0];
-    assert!(!hook.enabled && run_by(hook).is_empty());
+    let groups = scratch.list_in_project();
+    for hook in [&groups[0].hooks[0], &groups[3].hooks[0]] {
+        assert!(!hook.enabled && run_by(hook).is_empty(), "{hook:?}");
+    }
+
+    scratch.write("home/.codex/config.toml", "[features]\nhooks = false\n");
+    let hook = &scratch.list_in_project()[1].hooks[0];
+    assert!(hook.note.as_deref().unwrap().contains("hooks 功能关着"));
+    assert_eq!(run_by(hook), ["Codex（Agent 预设）"]);
 }
 
 /// A plugin installed for one project is loaded there and nowhere else.
@@ -325,16 +372,20 @@ fn a_pack_that_is_off_or_unconfirmed_runs_nothing() {
             hooks: vec![PackHook {
                 event: "stop".into(),
                 command: "x".into(),
+                ..PackHook::default()
             }],
             ..Pack::default()
         });
     }
     let groups = scratch.list();
-    let (a, b) = (&groups[0].hooks[0], &groups[1].hooks[0]);
-    assert!(a.enabled && !b.enabled);
-    assert!(run_by(a).is_empty() && run_by(b).is_empty());
-    assert!(a.note.as_deref().unwrap().contains("还没有确认"));
-    assert_eq!(b.note.as_deref(), Some("能力包已停用"));
+    for harness in ["claude", "codex"] {
+        let of = packs_of(&groups, harness);
+        let (a, b) = (&of[0].hooks[0], &of[1].hooks[0]);
+        assert!(a.enabled && !b.enabled);
+        assert!(run_by(a).is_empty() && run_by(b).is_empty());
+        assert!(a.note.as_deref().unwrap().contains("还没有确认"));
+        assert_eq!(b.note.as_deref(), Some("已停用"));
+    }
 }
 
 /// A pack for some projects says so, and is asked about as the project the page
@@ -357,24 +408,28 @@ fn a_limited_packs_hooks_run_in_its_projects() {
             hooks: vec![PackHook {
                 event: "stop".into(),
                 command: "x".into(),
+                ..PackHook::default()
             }],
             ..Pack::default()
         });
     }
-    let groups = scratch.list();
+    let all = scratch.list();
+    let groups = packs_of(&all, "claude");
     let notes: Vec<_> = groups.iter().map(|g| g.hooks[0].note.clone()).collect();
     assert!(notes[0].as_deref().unwrap().contains("1 个项目"));
     assert!(notes[1].as_deref().unwrap().contains("2 个项目"));
     assert!(notes[2].as_deref().unwrap().contains("没有选中"));
     assert_eq!(notes[3].as_deref(), Some("选的项目都已移除"));
-    let run = |groups: &[HookGroup]| -> Vec<usize> {
+    let run = |groups: &[&HookGroup]| -> Vec<usize> {
         groups.iter().map(|g| run_by(&g.hooks[0]).len()).collect()
     };
-    assert_eq!(run(&groups), [1, 1, 0, 0]);
+    // An Agent configuration's sessions too: hooks go with the process.
+    assert_eq!(run(&groups), [2, 2, 0, 0]);
+    assert_eq!(run(&packs_of(&all, "codex")), [2, 2, 0, 0]);
     assert_eq!(why(&groups[3].hooks[0], "Claude"), "选的项目都已移除");
-    assert!(why(&groups[0].hooks[0], "Claude（Agent 预设）").contains("共用"));
     let here = scratch.list_in_project();
-    assert_eq!(run(&here), [1, 1, 0, 0], "a session of p1");
+    let here = packs_of(&here, "claude");
+    assert_eq!(run(&here), [2, 2, 0, 0], "a session of p1");
     assert!(why(&here[3].hooks[0], "Claude").contains("不包括这个项目"));
 }
 

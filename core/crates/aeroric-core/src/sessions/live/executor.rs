@@ -694,8 +694,8 @@ impl StructuredExecutor {
         *self.packs.lock() = Some(Arc::new(Packs { data_dir, secrets }));
     }
 
-    /// H6: plan the packs for this launch and hand the driver its servers;
-    /// every item, given or not, with why.
+    /// H6: plan the packs for this launch and hand the driver its servers and
+    /// hooks; every item, given or not, with why.
     fn give_packs(
         &self,
         route: &Route,
@@ -747,6 +747,9 @@ impl StructuredExecutor {
         );
         if !plan.servers.is_empty() && !session.set_pack_servers(plan.servers) {
             packs::refused(&mut plan.items, route.family());
+        }
+        if !plan.hooks.is_empty() {
+            session.set_pack_hooks(plan.hooks);
         }
         plan.items
     }

@@ -550,6 +550,17 @@ pub fn version_supported(output: &str) -> Result<(), String> {
     }
 }
 
+/// The first Codex that answers `hooks/list` for one thread. An older one
+/// ignores `threadId` and lists other hooks.
+pub const LISTS_THREAD_HOOKS: (u64, u64) = (0, 167);
+
+/// The version in `initialize`'s `userAgent`, `aeroric/0.179.0 (Mac OS …)`.
+pub fn server_version(answer: &Value) -> Option<(u64, u64)> {
+    let (_, version) = s(answer, "userAgent")?.split_once('/')?;
+    let mut parts = version.split('.').map(|part| part.parse().ok());
+    Some((parts.next()??, parts.next()??))
+}
+
 /// Methods the driver calls or answers; checked against the schema snapshot.
 pub const CLIENT_METHODS: &[&str] = &[
     "initialize",
@@ -562,6 +573,7 @@ pub const CLIENT_METHODS: &[&str] = &[
     "thread/compact/start",
     "review/start",
     "model/list",
+    "hooks/list",
 ];
 pub const SERVER_REQUESTS: &[&str] = &[
     "item/commandExecution/requestApproval",

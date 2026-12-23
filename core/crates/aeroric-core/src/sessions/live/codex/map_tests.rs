@@ -480,3 +480,15 @@ fn collab_cards_are_named_by_what_their_tool_does() {
         assert_eq!(title(tool, Some("keep going")), name, "{tool}");
     }
 }
+
+#[test]
+fn the_server_s_version_is_read_from_its_user_agent() {
+    let version = |agent: &str| server_version(&json!({ "userAgent": agent }));
+    assert_eq!(
+        version("aeroric/0.179.0 (Mac OS 26.1.0; arm64) x"),
+        Some((0, 179))
+    );
+    assert_eq!(version("aeroric/0.180.0-alpha.1"), Some((0, 180)));
+    assert_eq!(version("fake"), None);
+    assert_eq!(server_version(&json!({})), None);
+}

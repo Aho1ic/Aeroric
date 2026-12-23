@@ -33,6 +33,7 @@ pub mod maintenance_services;
 pub mod notebook_services;
 pub mod packs_services;
 pub mod platform_adapter;
+pub mod plugin_services;
 pub mod push_host;
 pub mod remote_headless;
 pub mod remote_packages;

@@ -941,7 +941,7 @@ async fn pack_servers_are_given_in_the_shapes_dsh_takes() {
     );
     assert_eq!(
         notices(&h.sink, "warning"),
-        ["DSH 这次没带能力包的 MCP 服务器：lost（在 PATH 里找不到 aeroric-no-such-command）"]
+        ["DSH 这次没带扩展里的 MCP 服务器：lost（在 PATH 里找不到 aeroric-no-such-command）"]
     );
     std::fs::remove_dir_all(&dir).ok();
 }

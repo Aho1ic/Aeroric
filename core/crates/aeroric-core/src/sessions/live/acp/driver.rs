@@ -959,7 +959,7 @@ impl Actor {
             self.push(SessionUpdateKind::Notice {
                 level: "error".into(),
                 message: format!(
-                    "{label} 带着能力包的 MCP 服务器 {} 时{}失败（{}），这次没带它们，会话照常打开；请到“扩展 → MCP 服务器”测试这些服务器",
+                    "{label} 带着扩展里的 MCP 服务器 {} 时{}失败（{}），这次没带它们，会话照常打开；请到“扩展 → MCP 服务器”测试这些服务器",
                     names.join("、"),
                     if resume.is_some() { "恢复会话" } else { "新建会话" },
                     said.masked(&error),
@@ -1235,7 +1235,7 @@ impl Actor {
             self.push(SessionUpdateKind::Notice {
                 level: "warning".into(),
                 message: format!(
-                    "{} 这次没带能力包的 MCP 服务器：{}",
+                    "{} 这次没带扩展里的 MCP 服务器：{}",
                     self.label(),
                     left_out.join("、")
                 ),

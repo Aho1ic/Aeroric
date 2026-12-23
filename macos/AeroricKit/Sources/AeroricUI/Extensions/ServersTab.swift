@@ -1,16 +1,17 @@
 import AeroricProtocol
 import SwiftUI
 
-/// 扩展 → MCP 服务器: every server of every pack, one row each — what it is
-/// for, which Agents and projects get it, and a test that says how far it gets.
+/// 扩展 → MCP 服务器: every server of every pack, one capsule each — what it is
+/// for, whether it answers and which Agents get it. The rest is in the panel.
 struct ServersTab: View {
     let book: PackBook
-    let projects: [PackProject]
+    var projects: [PackProject] = []
     @Binding var sheet: ServerSheet?
     /// 插件, where a pack's own servers are managed.
     let openPlugins: () -> Void
-    @State var open: Set<ServerRef> = []
-    @State var toolsOpen: Set<ServerRef> = []
+    /// Opens the sheet that reads a source.
+    var bringIn: (ServerBringIn.Kind) -> Void = { _ in }
+    @State var picked: ServerRef?
     @State private var confirming: LivePack?
     @State private var removing: LivePack?
 
@@ -18,6 +19,7 @@ struct ServersTab: View {
         let view: LivePackView
         let server: LivePackServer
         var id: ServerRef { ServerRef(pack: view.id, server: server.name) }
+        var off: Bool { !view.pack.enabled || !server.enabled }
     }
 
     /// The user's own first, then those packs bring.
@@ -32,23 +34,10 @@ struct ServersTab: View {
 
     var body: some View {
         Group {
-            if !book.loaded {
-                ExtensionWaiting(errorText: book.errorText) { Task { await book.refresh() } }
+            if book.loaded {
+                board(Self.entries(book.overview))
             } else {
-                VStack(spacing: 0) {
-                    if let error = book.errorText {
-                        CapsuleErrorLine(error, identifier: "extensions.servers.error") { book.errorText = nil }
-                            .frame(maxWidth: NativePanelGeometry.mainShell.readingColumnWidth)
-                            .padding(.horizontal, AeroricSpace.xxxl)
-                            .padding(.top, AeroricSpace.m)
-                    }
-                    if Self.isEmpty(book.overview) {
-                        PaneEmptyState(systemImage: ExtensionsTab.servers.systemImage, title: "还没有 MCP 服务器",
-                                       hint: "点右上角“添加”填一条命令或一个网址，或把 Claude、Codex、项目里配好的带进来。")
-                    } else {
-                        list(Self.entries(book.overview))
-                    }
-                }
+                ExtensionWaiting(errorText: book.errorText) { Task { await book.refresh() } }
             }
         }
         .task(id: book.generation) { await book.refresh() }
@@ -57,242 +46,332 @@ struct ServersTab: View {
         .accessibilityIdentifier("extensions.servers")
     }
 
-    private func list(_ entries: [Entry]) -> some View {
-        ExtensionColumn {
-            ExtensionNote("会话启动时运行或连接它们，把工具交给 Agent；用工具照常要批准。改动在会话下次启动时生效。")
-                .padding(.bottom, AeroricSpace.m)
-            ForEach(entries) { entry in
-                row(entry)
-                if entry.id != entries.last?.id { HairlineDivider() }
+    private func board(_ entries: [Entry]) -> some View {
+        let shown = Binding(get: { picked.flatMap { id in entries.contains { $0.id == id } ? id : nil } }, set: { picked = $0 })
+        return ExtensionBoard(picked: shown,
+                              error: book.errorText.map { .init(text: $0, identifier: "extensions.servers.error") { book.errorText = nil } },
+                              identifier: "extensions.servers.board") {
+            if Self.isEmpty(book.overview) {
+                start
+            } else {
+                ExtensionSection(title: "已添加", count: entries.isEmpty ? nil : entries.count, info: ServerText.rules,
+                                 identifier: "extensions.servers.added") {
+                    VStack(spacing: AeroricSpace.m) { ForEach(entries) { row($0) } }
+                    BrokenPacks(broken: book.overview.broken, identifier: "extensions.servers.broken")
+                }
             }
-            BrokenPacks(broken: book.overview.broken, identifier: "extensions.servers.broken")
+            let ideas = ServerIdea.all.filter { idea in !entries.contains { idea.isThere($0.server) } }
+            if !ideas.isEmpty {
+                ExtensionSection(title: "常用", info: ["点一下填好表单，看过再保存。它们由各自的作者维护，不随 Aeroric 提供。"],
+                                 identifier: "extensions.servers.ideas") {
+                    ExtensionGrid { ForEach(ideas) { ideaCard($0) } }
+                }
+            }
+        } panel: { id in
+            if let entry = entries.first(where: { $0.id == id }) { panel(entry).id(id) }
         }
+    }
+
+    // MARK: Nothing yet
+
+    private var start: some View {
+        ExtensionStart(symbol: ExtensionsTab.servers.systemImage, title: "给 Agent 接上新工具",
+                       line: "加一次，Claude、Codex、OMP、DSH 的新会话都能用。") {
+            FlowLayout(spacing: AeroricSpace.m, centered: true) {
+                Button("填写…") { sheet = .form(PackServerDraft()) }
+                    .buttonStyle(AeroricCapsuleButtonStyle(.primary))
+                Button("粘贴 JSON…") { bringIn(.text) }
+                    .buttonStyle(AeroricCapsuleButtonStyle(.tinted))
+                Button("从 Claude 带进来…") { bringIn(.claude) }
+                    .buttonStyle(AeroricCapsuleButtonStyle(.tinted))
+                Button("从 Codex 带进来…") { bringIn(.codex) }
+                    .buttonStyle(AeroricCapsuleButtonStyle(.tinted))
+            }
+        }
+    }
+
+    private func ideaCard(_ idea: ServerIdea) -> some View {
+        ExtensionCard(label: "添加 \(idea.title)", identifier: "extensions.servers.idea.\(idea.id)", selected: false,
+                      onOpen: { sheet = .form(idea.draft) }) {
+            HStack(spacing: AeroricSpace.l) {
+                ExtensionTile(art: .of(idea.id))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(idea.title)
+                        .font(.system(size: AeroricType.body, weight: .semibold))
+                        .foregroundStyle(AeroricColor.text)
+                    Text(idea.line)
+                        .font(.system(size: AeroricType.caption))
+                        .foregroundStyle(AeroricColor.textSecondary)
+                }
+                .lineLimit(1)
+                Spacer(minLength: 0)
+                Image(systemName: "plus")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(AeroricColor.textSecondary)
+                    .frame(width: 24, height: 24)
+                    .background(AeroricColor.textSecondary.opacity(0.1), in: Circle())
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
+    // MARK: One server
+
+    /// The host's marks, but none is ready when every chosen project is gone.
+    private func marks(_ entry: Entry) -> [AgentMark] {
+        AgentMark.blocked(ServerText.marks(entry.view, server: entry.server.name),
+                          ScopeText.nobody(entry.view.pack.projects, projects))
     }
 
     private func row(_ entry: Entry) -> some View {
         let pack = entry.view.pack
-        let marks = AgentMark.blocked(ServerText.marks(entry.view, server: entry.server.name),
-                                      ScopeText.nobody(pack.projects, projects))
         let server = entry.server
-        let off = !pack.enabled || !server.enabled
         let scope = ScopeText.short(pack.projects, projects)
-        let names = ScopeText.names(pack.projects, projects)
-        return VStack(alignment: .leading, spacing: 0) {
-            ExtensionRow(label: server.name, identifier: "extensions.server.\(pack.id).\(server.name)",
-                         open: Binding(get: { open.contains(entry.id) },
-                                       set: { if $0 { open.insert(entry.id) } else { open.remove(entry.id) } })) {
-                ExtensionTitle(name: server.name, badge: entry.view.trusted ? nil : "待确认来源",
-                               line: ServerText.purpose(server),
-                               tail: [ServerText.origin(pack), scope].compactMap { $0 }.joined(separator: " · "), dimmed: off,
-                               help: [ServerText.short(server), names.map { "项目：\($0)" }].compactMap { $0 }.joined(separator: "\n"))
-            } trailing: {
-                // Each Agent by name while there is room, else a few words.
+        return ExtensionCapsule(label: server.name, identifier: "extensions.server.\(pack.id).\(server.name)",
+                                selected: picked == entry.id, onOpen: { picked = picked == entry.id ? nil : entry.id }) {
+            HStack(spacing: AeroricSpace.l) {
+                ExtensionTile(art: ServerText.art(server), size: 38, round: true, dimmed: entry.off)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(server.name)
+                        .font(.system(size: AeroricType.body, weight: .semibold))
+                        .foregroundStyle(entry.off ? AeroricColor.textTertiary : AeroricColor.text)
+                    // The limit first: it is what a narrow window must not cut.
+                    Text([scope, ServerText.purpose(server), pack.isOwnServer ? nil : ServerText.origin(pack)]
+                        .compactMap { $0 }.joined(separator: " · "))
+                    .truncationMode(.tail)
+                    .font(.system(size: AeroricType.caption))
+                    .foregroundStyle(entry.off ? AeroricColor.textTertiary : AeroricColor.textSecondary)
+                }
+                .lineLimit(1)
+                .help(ServerText.short(server))
+                Spacer(minLength: AeroricSpace.m)
+                state(entry)
+                // In a narrow window the names have the room; the panel says it too.
                 ViewThatFits(in: .horizontal) {
-                    AgentMarks(marks: marks)
-                    Text(ServerText.summary(marks))
-                        .font(.system(size: AeroricType.caption))
-                        .foregroundStyle(AeroricColor.textTertiary)
-                        .lineLimit(1)
-                        .fixedSize()
-                        .help(marks.map(\.help).joined(separator: "\n"))
+                    AgentLogos(marks: marks(entry))
+                    EmptyView()
                 }
-                HStack(spacing: AeroricSpace.l) {
-                    action(entry).frame(width: 72, alignment: .trailing)
-                    enabledSwitch(pack).frame(width: 30)
-                    Menu { menu(entry) } label: {
-                        Image(systemName: "ellipsis").frame(width: 20, height: 24).contentShape(Rectangle())
-                    }
-                    .labelledMenuStyle()
-                    .foregroundStyle(AeroricColor.textSecondary)
-                    .fixedSize()
-                    .accessibilityLabel("\(server.name) 的更多操作")
-                    .accessibilityIdentifier("extensions.server.menu.\(pack.id).\(server.name)")
-                }
-            } detail: {
-                ExtensionFacts {
-                    ExtensionFact(label: server.url == nil ? "命令" : "网址", value: ServerText.target(server), monospaced: true)
-                    if !server.env.isEmpty {
-                        ExtensionFact(label: "环境变量", value: ServerText.env(server.env), monospaced: true)
-                    }
-                    if !server.headers.isEmpty {
-                        ExtensionFact(label: "请求头", value: ServerText.headerNames(server.headers), monospaced: true)
-                    }
-                    ExtensionFact(label: "来源", value: PackText.source(pack))
-                    if let scope { ExtensionFact(label: "项目", value: names ?? scope) }
-                    ExtensionReasons(marks: marks)
-                }
-            }
-            if let state = book.tests[entry.id] {
-                ServerTestLine(state: state, byURL: server.url != nil, toolsOpen: Binding(get: { toolsOpen.contains(entry.id) },
-                                                                set: { if $0 { toolsOpen.insert(entry.id) } else { toolsOpen.remove(entry.id) } }),
-                               identifier: "extensions.server.test.\(pack.id).\(server.name)") {
-                    toolsOpen.remove(entry.id)
-                    book.clearTest(entry.id)
-                }
-                .padding(.leading, 20)
-                .padding(.bottom, AeroricSpace.l)
+                .layoutPriority(-1)
+                // A pack's servers go with their pack.
+                Color.clear.frame(width: 30, height: 1)
+                    .overlay { if pack.isSingleServer { PackSwitch(book: book, pack: pack) } }
             }
         }
+        .contextMenu { menu(entry) }
+        .id(entry.id)
     }
 
-    /// 测试, 取消 while it runs, or 确认来源 before it may run at all.
-    @ViewBuilder private func action(_ entry: Entry) -> some View {
+    /// One place says how it is and does what comes next: 确认来源, 测试, how
+    /// far a test is, and how the last one went.
+    @ViewBuilder private func state(_ entry: Entry) -> some View {
+        let id = "\(entry.view.id).\(entry.server.name)"
         if !entry.view.trusted {
-            Button("确认来源") { confirming = entry.view.pack }
-                .buttonStyle(AeroricCapsuleButtonStyle(.tinted, compact: true))
+            Button("确认来源…") { confirming = entry.view.pack }
+                .buttonStyle(AeroricCapsuleButtonStyle(.primary, compact: true))
                 .fixedSize()
                 .help("先看它会运行什么、连接哪里，再确认")
                 .accessibilityIdentifier("extensions.server.confirm.\(entry.view.id)")
-        } else if case let .running(_, _, cancelling)? = book.tests[entry.id] {
-            Button("取消") { Task { await book.cancelTest(entry.id) } }
-                .buttonStyle(AeroricCapsuleButtonStyle(.ghost, compact: true))
-                .fixedSize()
-                .disabled(cancelling)
-                .accessibilityLabel("取消测试 \(entry.server.name)")
-                .accessibilityIdentifier("extensions.server.cancel.\(entry.view.id).\(entry.server.name)")
         } else {
-            Button("测试") { Task { await book.test(entry.id) } }
-                .buttonStyle(AeroricCapsuleButtonStyle(.ghost, compact: true))
-                .fixedSize()
-                .help(ServerText.testing(entry.server))
-                .accessibilityLabel("测试 \(entry.server.name)")
-                .accessibilityIdentifier("extensions.server.run-test.\(entry.view.id).\(entry.server.name)")
+            switch book.tests[entry.id] {
+            case let .running(_, since, cancelling)?:
+                TimelineView(.periodic(from: since, by: 1)) { context in
+                    ExtensionTag(text: (cancelling ? "正在取消" : "测试中") + " \(max(0, Int(context.date.timeIntervalSince(since)))) 秒", tone: .busy)
+                }
+            case let .done(test)? where test.ok:
+                ExtensionTag(text: "\(test.tools.count) 个工具", tone: .good, symbol: "checkmark")
+            case let .done(test)? where !test.cancelled:
+                ExtensionTag(text: "没连上", tone: .warning, symbol: "exclamationmark.triangle.fill")
+            case .failed?:
+                ExtensionTag(text: "没有测成", tone: .warning, symbol: "exclamationmark.triangle.fill")
+            default:
+                Button("测试") { Task { await book.test(entry.id) } }
+                    .buttonStyle(AeroricCapsuleButtonStyle(.tinted, compact: true))
+                    .fixedSize()
+                    .help(ServerText.testing(entry.server))
+                    .accessibilityLabel("测试 \(entry.server.name)")
+                    .accessibilityIdentifier("extensions.server.run-test.\(id)")
+            }
         }
-    }
-
-    /// Only a server of its own is switched here; a pack's goes with its pack.
-    @ViewBuilder private func enabledSwitch(_ pack: LivePack) -> some View {
-        if pack.isSingleServer { PackSwitch(book: book, pack: pack) } else { Color.clear.frame(height: 1) }
     }
 
     @ViewBuilder private func menu(_ entry: Entry) -> some View {
         let pack = entry.view.pack
-        if pack.isOwnServer {
-            Button("编辑…") {
-                sheet = .form(PackServerDraft(entry.server, projects: pack.projects,
-                                              lost: PackText.lostValues(entry.view, server: entry.server.name)))
-            }
-        }
+        if pack.isOwnServer { Button("编辑…") { edit(entry) } }
         if pack.isSingleServer {
             Button("在哪些项目里用…") { sheet = .scope(pack) }
             if entry.view.trusted && !pack.isOwnServer {
                 Button("撤销确认") { Task { await book.setConfirmed(pack.id, false) } }
             }
+            Divider()
             Button("删除…", role: .destructive) { removing = pack }
         } else {
-            Button("在“插件”里管理它所在的能力包") { openPlugins() }
+            Button("在“插件”里管理") { openPlugins() }
+        }
+    }
+
+    private func edit(_ entry: Entry) {
+        let lost = PackText.lostValues(entry.view, server: entry.server.name)
+        sheet = .form(PackServerDraft(entry.server, projects: entry.view.pack.projects, lost: lost))
+    }
+
+    // MARK: The panel
+
+    private func panel(_ entry: Entry) -> some View {
+        let pack = entry.view.pack
+        let server = entry.server
+        return ExtensionPanel(title: server.name, subtitle: server.description, onClose: { picked = nil }) {
+            ExtensionTile(art: ServerText.art(server), size: 48, dimmed: entry.off)
+        } actions: {
+            HStack(spacing: AeroricSpace.m) {
+                if !entry.view.trusted {
+                    Button("确认来源…") { confirming = pack }
+                        .buttonStyle(AeroricCapsuleButtonStyle(.primary, compact: true))
+                } else if case let .running(_, _, cancelling)? = book.tests[entry.id] {
+                    Button("取消测试") { Task { await book.cancelTest(entry.id) } }
+                        .buttonStyle(AeroricCapsuleButtonStyle(.tinted, compact: true))
+                        .disabled(cancelling)
+                        .accessibilityIdentifier("extensions.server.cancel.\(entry.view.id).\(server.name)")
+                } else {
+                    Button("测试") { Task { await book.test(entry.id) } }
+                        .buttonStyle(AeroricCapsuleButtonStyle(.primary, compact: true))
+                        .help(ServerText.testing(server))
+                        .accessibilityIdentifier("extensions.server.panel-test")
+                }
+                if pack.isOwnServer {
+                    Button("编辑…") { edit(entry) }
+                        .buttonStyle(AeroricCapsuleButtonStyle(.tinted, compact: true))
+                        .accessibilityIdentifier("extensions.server.edit")
+                }
+                Spacer(minLength: 0)
+                Menu { menu(entry) } label: {
+                    Image(systemName: "ellipsis").frame(width: 28, height: 24).contentShape(Rectangle())
+                }
+                .labelledMenuStyle()
+                .foregroundStyle(AeroricColor.textSecondary)
+                .fixedSize()
+                .accessibilityLabel("\(server.name) 的更多操作")
+                .accessibilityIdentifier("extensions.server.menu.\(pack.id).\(server.name)")
+                if pack.isSingleServer { PackSwitch(book: book, pack: pack) }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        } content: {
+            if let state = book.tests[entry.id] {
+                ServerTestReport(state: state, byURL: server.url != nil,
+                                 identifier: "extensions.server.test.\(pack.id).\(server.name)") { book.clearTest(entry.id) }
+            }
+            PanelBlock(title: server.url == nil ? "运行" : "连接") {
+                PanelCode(text: ServerText.target(server))
+                if !server.env.isEmpty { PanelCode(text: ServerText.envLines(server.env).joined(separator: "\n")) }
+                if !server.headers.isEmpty {
+                    PanelText("请求头 \(ServerText.headerNames(server.headers))，值存在钥匙串里", quiet: true)
+                }
+            }
+            PanelBlock(title: "谁能用") { PanelAgents(marks: marks(entry)) }
+            PanelBlock(title: "在哪些项目里用") {
+                PanelText(ScopeText.short(pack.projects, projects)
+                    .map { ScopeText.names(pack.projects, projects) ?? $0 } ?? "所有项目", quiet: true)
+            }
+            PanelBlock(title: "来源") { PanelText(PackText.source(pack), quiet: true) }
         }
     }
 }
 
-/// How a test is going, or how it went.
-struct ServerTestLine: View {
+extension String {
+    var nonEmpty: String? { isEmpty ? nil : self }
+}
+
+/// How a test is going, or how it went and what it found.
+struct ServerTestReport: View {
     let state: ServerTestState
-    /// It is connected to, not started.
+    /// Reached by URL: it was connected to, not started.
     var byURL = false
-    @Binding var toolsOpen: Bool
     let identifier: String
     let onClose: () -> Void
+    @State private var allTools = false
+
+    /// A server can have dozens.
+    static let firstTools = 5
 
     var body: some View {
-        VStack(alignment: .leading, spacing: AeroricSpace.s) {
+        VStack(alignment: .leading, spacing: AeroricSpace.l) {
             switch state {
             case let .running(_, since, cancelling):
-                HStack(spacing: AeroricSpace.s) {
-                    ProgressView().controlSize(.mini).frame(width: 14)
+                HStack(spacing: AeroricSpace.m) {
+                    ProgressView().controlSize(.small)
                     TimelineView(.periodic(from: since, by: 1)) { context in
                         Text((cancelling ? "正在取消" : "正在测试") + " · \(max(0, Int(context.date.timeIntervalSince(since)))) 秒")
                             .monospacedDigit()
                     }
                 }
+                .font(.system(size: AeroricType.secondary))
                 .foregroundStyle(AeroricColor.textSecondary)
             case let .done(test):
-                HStack(spacing: AeroricSpace.s) {
-                    Image(systemName: test.ok ? "checkmark.circle.fill" : test.cancelled ? "xmark.circle" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(test.ok ? AeroricColor.success : test.cancelled ? AeroricColor.textTertiary : AeroricColor.warning)
-                        .frame(width: 14)
-                    Text(ServerText.result(test, byURL: byURL))
-                        .foregroundStyle(test.cancelled ? AeroricColor.textSecondary : AeroricColor.text)
-                        .monospacedDigit()
-                    if test.ok && !test.tools.isEmpty {
-                        Button(toolsOpen ? "收起工具" : "看工具") { toolsOpen.toggle() }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(AeroricColor.accent)
-                            .accessibilityIdentifier("\(identifier).tools")
-                    }
-                    close
-                }
-                if !test.ok && !test.cancelled { failure(test) }
-                if test.ok && toolsOpen { tools(test) }
+                head(ServerText.result(test, byURL: byURL), good: test.ok, quiet: test.cancelled)
+                if test.ok { tools(test) } else if !test.cancelled { failure(test) }
             case let .failed(why):
-                HStack(spacing: AeroricSpace.s) {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(AeroricColor.warning).frame(width: 14)
-                    Text("没有测成：\(why)").foregroundStyle(AeroricColor.text)
-                    close
-                }
+                head("没有测成", good: false, quiet: false)
+                PanelText(why, quiet: true)
             }
         }
-        .font(.system(size: AeroricType.caption))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(identifier)
     }
 
-    private var close: some View {
-        Button(action: onClose) { Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)) }
-            .buttonStyle(.plain)
-            .foregroundStyle(AeroricColor.textTertiary)
-            .accessibilityLabel("收起测试结果")
+    private func head(_ text: String, good: Bool, quiet: Bool) -> some View {
+        HStack(spacing: AeroricSpace.m) {
+            Image(systemName: good ? "checkmark.circle.fill" : quiet ? "xmark.circle" : "exclamationmark.triangle.fill")
+                .foregroundStyle(good ? AeroricColor.success : quiet ? AeroricColor.textTertiary : AeroricColor.warning)
+            Text(text)
+                .foregroundStyle(AeroricColor.text)
+                .monospacedDigit()
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Button(action: onClose) { Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)) }
+                .buttonStyle(.plain)
+                .foregroundStyle(AeroricColor.textTertiary)
+                .accessibilityLabel("清掉测试结果")
+        }
+        .font(.system(size: AeroricType.secondary, weight: .medium))
     }
 
     @ViewBuilder private func failure(_ test: LiveServerTest) -> some View {
-        VStack(alignment: .leading, spacing: AeroricSpace.s) {
-            if let error = test.error, !error.isEmpty {
-                Text(error)
-                    .foregroundStyle(AeroricColor.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-            }
-            if let stderr = test.stderr?.trimmingCharacters(in: .whitespacesAndNewlines), !stderr.isEmpty {
-                Text(stderr)
-                    .font(AeroricType.mono(AeroricType.caption))
-                    .foregroundStyle(AeroricColor.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-                    .padding(.horizontal, AeroricSpace.l)
-                    .padding(.vertical, AeroricSpace.m)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(AeroricColor.layer1, in: AeroricRadius.shape(AeroricRadius.m))
-                    .accessibilityLabel("它最后的报错：\(stderr)")
-            }
+        if let error = test.error, !error.isEmpty { PanelText(error, quiet: true) }
+        if let stderr = test.stderr?.trimmingCharacters(in: .whitespacesAndNewlines), !stderr.isEmpty {
+            PanelCode(text: stderr).accessibilityLabel("它最后的报错：\(stderr)")
         }
-        .padding(.leading, 20)
     }
 
     private func tools(_ test: LiveServerTest) -> some View {
-        VStack(alignment: .leading, spacing: AeroricSpace.s) {
+        VStack(alignment: .leading, spacing: AeroricSpace.l) {
             if let name = test.serverName {
                 Text([name, test.serverVersion].compactMap { $0 }.joined(separator: " "))
+                    .font(.system(size: AeroricType.caption))
                     .foregroundStyle(AeroricColor.textTertiary)
             }
-            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: AeroricSpace.l, verticalSpacing: AeroricSpace.xs) {
-                ForEach(Array(test.tools.enumerated()), id: \.offset) { _, tool in
-                    GridRow {
-                        Text(tool.name)
-                            .font(AeroricType.mono(AeroricType.caption))
-                            .foregroundStyle(AeroricColor.text)
-                            .lineLimit(1)
-                            .fixedSize()
+            let shown = allTools || test.tools.count <= Self.firstTools + 1 ? test.tools : Array(test.tools.prefix(Self.firstTools))
+            ForEach(Array(shown.enumerated()), id: \.offset) { _, tool in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(tool.name)
+                        .font(AeroricType.mono(AeroricType.caption))
+                        .foregroundStyle(AeroricColor.text)
+                    if !tool.description.isEmpty {
                         Text(tool.description)
-                            .foregroundStyle(AeroricColor.textSecondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
+                            .font(.system(size: AeroricType.caption))
+                            .foregroundStyle(AeroricColor.textTertiary)
+                            .lineLimit(allTools ? nil : 2)
                             .help(tool.description)
-                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
             }
+            if shown.count < test.tools.count || allTools {
+                Button(allTools ? "收起" : "另外 \(test.tools.count - shown.count) 个") { allTools.toggle() }
+                    .buttonStyle(.plain)
+                    .font(.system(size: AeroricType.caption, weight: .medium))
+                    .foregroundStyle(AeroricColor.textSecondary)
+                    .accessibilityIdentifier("\(identifier).all-tools")
+            }
         }
-        .padding(.leading, 20)
+        .textSelection(.enabled)
     }
 }
 
@@ -320,7 +399,7 @@ extension View {
                 Task { await book.setConfirmed(pack.id, true) }
             }
         }
-        .confirmationDialog(removing.wrappedValue?.isSingleServer == true ? "删除这个 MCP 服务器？" : "删除这个能力包？",
+        .confirmationDialog(removing.wrappedValue.map(PackText.asked) ?? "",
                             isPresented: Binding(get: { removing.wrappedValue != nil },
                                                  set: { if !$0 { removing.wrappedValue = nil } }),
                             presenting: removing.wrappedValue) { pack in
@@ -342,7 +421,7 @@ struct SourceConfirmSheet: View {
         let reaches = PackText.reaches(pack)
         VStack(alignment: .leading, spacing: AeroricSpace.l) {
             VStack(alignment: .leading, spacing: AeroricSpace.xs) {
-                Text("确认“\(pack.name)”的来源")
+                Text("确认“\(Written.line(pack.name))”的来源")
                     .font(.system(size: AeroricType.headline, weight: .semibold))
                 Text(PackText.source(pack))
                     .font(.system(size: AeroricType.secondary))
@@ -356,32 +435,21 @@ struct SourceConfirmSheet: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: AeroricSpace.m) {
                         ForEach(Array(reaches.enumerated()), id: \.offset) { _, entry in
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(entry.what)
-                                    .font(.system(size: AeroricType.caption))
-                                    .foregroundStyle(AeroricColor.textTertiary)
-                                Text(entry.target)
-                                    .font(AeroricType.mono(AeroricType.secondary))
-                                    .textSelection(.enabled)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                ForEach(entry.with, id: \.self) { line in
-                                    Text(line)
-                                        .font(AeroricType.mono(AeroricType.caption))
-                                        .foregroundStyle(AeroricColor.textSecondary)
-                                        .textSelection(.enabled)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                            }
+                            Reach(what: entry.what, target: entry.target, with: entry.with)
+                        }
+                        if reaches.contains(where: { $0.with.contains { $0.contains("••") } }) {
+                            PanelText("打码的变量名字像密钥，它们的值不显示，但会一起交给它。", quiet: true)
+                        }
+                        if pack.hooks.contains(where: { HookText.plain($0.command, of: pack) != $0.command }) {
+                            PanelText(HookText.variables, quiet: true)
                         }
                     }
-                    .padding(AeroricSpace.l)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 // What does not fit has to be noticed.
                 .scrollIndicatorsFlash(onAppear: true)
                 .frame(maxHeight: 360)
                 .fixedSize(horizontal: false, vertical: true)
-                .background(AeroricColor.layer1, in: AeroricRadius.shape(AeroricRadius.m))
             }
             HStack(spacing: AeroricSpace.m) {
                 Spacer()

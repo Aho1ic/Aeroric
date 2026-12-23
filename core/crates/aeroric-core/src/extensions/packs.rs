@@ -1,8 +1,9 @@
 //! H6 (2026-11-21): capability packs on disk, whether to trust them, and
 //! what one launch of a harness is given from them. The plan here decides
 //! every item; the drivers put the given MCP servers where their harness
-//! reads them, and the skill mount (`builtin_skills::mount`) places the
-//! skills, commands, roles and event handlers with the same rules.
+//! reads them, the skill mount (`builtin_skills::mount`) places the skills,
+//! commands and roles with the same rules, and `pack_hooks` has the event
+//! handlers.
 //!
 //! An untrusted pack's MCP servers and event handlers are never projected:
 //! they run commands. Nothing here runs anything.
@@ -13,8 +14,10 @@ use std::path::{Path, PathBuf};
 use aeroric_protocol::delegation::Role;
 use aeroric_protocol::packs::{Pack, PackItem, PackKind, PackServer};
 use aeroric_protocol::ProtocolFamily;
+use serde_json::Value;
 
 use super::mcp;
+use super::pack_hooks::{self, GivenHook};
 
 /// `<data>/packs/<id>/pack.json`.
 pub const DIR: &str = "packs";
@@ -50,7 +53,8 @@ pub fn load(data_dir: &Path) -> (Vec<Pack>, Vec<(String, String)>) {
         let read = std::fs::read_to_string(&file)
             .map_err(|e| format!("读不到 {MANIFEST}：{e}"))
             .and_then(|text| {
-                parse(&text).map_err(|why| format!("{MANIFEST} 不是有效的能力包清单：{why}"))
+                parse_in(&entry.path(), &text)
+                    .map_err(|why| format!("{MANIFEST} 不是有效的能力包清单：{why}"))
             });
         match read {
             Ok(pack) if pack.id != folder => {
@@ -69,25 +73,97 @@ pub fn load(data_dir: &Path) -> (Vec<Pack>, Vec<(String, String)>) {
 }
 
 /// Read a manifest. What is wrong is said without quoting the text, where a key
-/// can stand.
+/// can stand. A `version` that no install wrote is its author's own, whatever it
+/// is, and says nothing here.
 pub(super) fn parse(text: &str) -> Result<Pack, String> {
-    serde_json::from_str(text).map_err(|e| {
+    let without_version = || {
+        let mut keys: serde_json::Map<String, Value> = serde_json::from_str(text).ok()?;
+        keys.remove("version")?;
+        serde_json::from_value(Value::Object(keys)).ok()
+    };
+    let read = serde_json::from_str(text).or_else(|e| without_version().ok_or(e));
+    let mut pack: Pack = read.map_err(|e| {
         let said = e.to_string();
         if said.starts_with("missing field") {
             return said;
         }
         format!("第 {} 行第 {} 列附近写得不对", e.line(), e.column())
-    })
+    })?;
+    let installed = |version: &String| {
+        let mut digits = version.bytes();
+        version.len() == VERSION_DIGITS && digits.all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+    };
+    pack.version = pack.version.filter(installed);
+    Ok(pack)
+}
+
+/// [`parse`] for the pack in the folder `dir`. Twelve digits can be its author's
+/// own as well: an install has the folder they name, or a record of what the
+/// user confirmed.
+pub(super) fn parse_in(dir: &Path, text: &str) -> Result<Pack, String> {
+    let mut pack = parse(text)?;
+    let version = pack.version.as_ref();
+    let there = version.is_some_and(|version| dir.join(VERSIONS).join(version).is_dir());
+    if !there && pack.confirmed_runs.is_none() {
+        pack.version = None;
+    }
+    Ok(pack)
+}
+
+/// The versions of an installed plugin, under its pack's folder, each named by
+/// the first digits of its content's digest.
+pub const VERSIONS: &str = "versions";
+pub(super) const VERSION_DIGITS: usize = 12;
+
+/// The folder that holds the pack's `skills/`: its own, or for an installed
+/// plugin the one of the version in use.
+pub fn content_dir(data_dir: &Path, pack: &Pack) -> PathBuf {
+    let own = dir(data_dir).join(&pack.id);
+    match &pack.version {
+        Some(version) => own.join(VERSIONS).join(version),
+        None => own,
+    }
 }
 
 /// May its MCP servers and event handlers run: a built-in or official pack
-/// at a known revision, or one whose source the user confirmed.
+/// at a known revision, or one whose source the user confirmed. An installed
+/// plugin has to run what was confirmed, too.
 pub fn trusted(pack: &Pack) -> bool {
-    pack.confirmed
+    let known = pack.confirmed
         || (matches!(
             pack.source.kind.as_str(),
             "builtin" | "official-marketplace"
-        ) && pack.source.revision.is_some())
+        ) && pack.source.revision.is_some());
+    known && !changed(pack)
+}
+
+/// An installed plugin that no longer runs what the user confirmed.
+fn changed(pack: &Pack) -> bool {
+    pack.version.is_some() && pack.confirmed_runs.as_deref() != Some(runs_digest(pack).as_str())
+}
+
+/// A SHA-256 over all that the pack runs or connects to. A header is in it by
+/// name only: the values are in the credential vault, not in the pack's file.
+pub fn runs_digest(pack: &Pack) -> String {
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+    let servers = pack.mcp_servers.iter().map(|server| {
+        let headers: Vec<&String> = server.headers.keys().collect();
+        json!([
+            server.name,
+            server.command,
+            server.args,
+            server.env,
+            server.url,
+            headers
+        ])
+    });
+    let hooks = pack
+        .hooks
+        .iter()
+        .map(|hook| json!([hook.event, hook.matcher, hook.command, hook.timeout_secs]));
+    let runs = json!([servers.collect::<Vec<_>>(), hooks.collect::<Vec<_>>()]);
+    format!("{:x}", Sha256::digest(runs.to_string()))
 }
 
 /// Who is launching.
@@ -104,8 +180,8 @@ pub struct Target<'a> {
     pub project: Option<&'a str>,
 }
 
-/// Who reads the place that a pack's skills, commands, roles and event handlers
-/// are put in.
+/// Who reads the place that a pack's skills, commands and roles are put in. Its
+/// servers and event handlers are always one session's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope<'a> {
     /// The sessions of several projects: the folder of an Agent configuration,
@@ -116,8 +192,8 @@ pub enum Scope<'a> {
 }
 
 impl<'a> Scope<'a> {
-    /// Who reads the folders a session of `project` has its skills, roles and
-    /// handlers put in. Only a direct Claude or Codex session has its own.
+    /// Who reads the folders a session of `project` has its skills and roles
+    /// put in. Only a direct Claude or Codex session has its own.
     pub fn of(family: ProtocolFamily, managed: bool, project: Option<&'a str>) -> Self {
         match (family, managed) {
             (ProtocolFamily::Claude | ProtocolFamily::Codex, false) => Self::Session(project),
@@ -127,14 +203,23 @@ impl<'a> Scope<'a> {
 }
 
 /// Why nothing of `pack` is put in a place read by `scope`.
-fn closed(pack: &Pack, scope: Scope) -> Option<&'static str> {
+pub(super) fn closed(pack: &Pack, scope: Scope) -> Option<&'static str> {
     if !pack.enabled {
         return Some(OFF);
+    }
+    // A plugin's skill can run a command before the model reads it, so not
+    // even its text goes out before the user has confirmed it.
+    if pack.version.is_some() && !trusted(pack) {
+        return Some(if pack.confirmed {
+            CHANGED
+        } else {
+            "插件还没有确认，先什么都不给"
+        });
     }
     let projects = pack.projects.as_ref()?;
     match scope {
         _ if projects.is_empty() => Some("没有选中任何项目，谁都不给"),
-        Scope::Shared => Some("这个目录由几个项目的会话共用，只给部分项目的能力包不放进去"),
+        Scope::Shared => Some("这个目录由几个项目的会话共用，只给部分项目的不放进去"),
         Scope::Session(None) => Some(ALL_REMOVED),
         Scope::Session(Some(project)) => {
             let chosen = projects.iter().any(|id| id == project);
@@ -160,7 +245,7 @@ pub(super) fn own_project<'a>(pack: &'a Pack, registered: &'a [String]) -> Optio
     own_projects(pack, registered).next()
 }
 
-fn harness(family: ProtocolFamily) -> &'static str {
+pub(super) fn harness(family: ProtocolFamily) -> &'static str {
     match family {
         ProtocolFamily::Claude => "Claude",
         ProtocolFamily::Codex => "Codex",
@@ -170,8 +255,7 @@ fn harness(family: ProtocolFamily) -> &'static str {
 }
 
 impl<'a> Target<'a> {
-    /// Who reads the folders this launch puts skills, roles and handlers in.
-    /// Its MCP servers are always its own.
+    /// Who reads the folders this launch puts skills and roles in.
     fn scope(self) -> Scope<'a> {
         Scope::of(self.family, self.managed, self.project)
     }
@@ -207,16 +291,25 @@ impl<'a> Target<'a> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Plan {
     pub servers: Vec<PackServer>,
+    /// For the harnesses that take commands ([`pack_hooks`]).
+    pub hooks: Vec<GivenHook>,
     pub items: Vec<PackItem>,
 }
 
-pub(super) const OFF: &str = "能力包已停用";
+pub(super) const OFF: &str = "已停用";
 pub(super) const ALL_REMOVED: &str = "选的项目都已移除";
+const CHANGED: &str = "插件要运行的内容和你确认过的不一样，重新确认后才给";
 /// Why no command is ever an event handler of these two.
 pub(super) const NO_OMP_HOOKS: &str = "OMP 的事件处理是 JS/TS 模块，不接受命令";
 pub(super) const NO_DSH_HOOKS: &str = "DSH 没有事件处理的入口";
 
-fn item(pack: &Pack, kind: PackKind, name: &str, ready: bool, basis: String) -> PackItem {
+pub(super) fn item(
+    pack: &Pack,
+    kind: PackKind,
+    name: &str,
+    ready: bool,
+    basis: String,
+) -> PackItem {
     PackItem {
         pack: pack.id.clone(),
         kind,
@@ -260,7 +353,7 @@ pub fn plan(data_dir: &Path, packs: &[Pack], target: Target, names: &BTreeSet<St
         });
     }
     plan_roles(data_dir, packs, target, &mut out);
-    plan_hooks(packs, target, &mut out);
+    pack_hooks::plan(packs, target, &mut out);
     out
 }
 
@@ -293,7 +386,7 @@ fn withheld(
         return Some("这个服务器已停用".into());
     }
     if !trusted(pack) {
-        return Some("能力包的来源还没有确认，它的 MCP 服务器先不给".into());
+        return Some("来源还没有确认，它的 MCP 服务器先不给".into());
     }
     if target.remote {
         return Some("远端会话不投影这台 Mac 上的 MCP 服务器".into());
@@ -330,7 +423,7 @@ fn plan_servers(packs: &[Pack], target: Target, names: &BTreeSet<String>, out: &
                 taken
                     .iter()
                     .find(|(name, _)| *name == server.name)
-                    .map(|(_, by)| format!("同名服务器已由能力包“{by}”提供"))
+                    .map(|(_, by)| format!("同名服务器已由“{by}”提供"))
             });
             let (ready, basis) = match withheld {
                 Some(why) => (false, why),
@@ -351,6 +444,21 @@ fn plan_servers(packs: &[Pack], target: Target, names: &BTreeSet<String>, out: &
                 .push(item(pack, PackKind::McpServer, &server.name, ready, basis));
         }
     }
+}
+
+/// `text` as one line of a header written here. Claude Code ends a header at the
+/// first `---`, wherever it stands: what follows in a description would be read
+/// as the skill's text, where a command can run, and a role's tools be left out.
+pub(super) fn header_line(text: &str) -> String {
+    text.replace('\n', " ").replace("---", "—")
+}
+
+/// Claude Code loads a folder among its skills that has a `.claude-plugin` in it
+/// as a plugin, with hooks and servers nobody was shown (plugins/loading, about
+/// `@skills-dir`). The disk does not tell the cases apart.
+pub(super) fn makes_a_plugin(path: &str) -> bool {
+    path.split('/')
+        .any(|name| name.eq_ignore_ascii_case(".claude-plugin"))
 }
 
 /// Where a skill comes from.
@@ -381,7 +489,7 @@ pub fn skills<'a>(
             .skills
             .iter()
             .map(|name| {
-                let folder = dir(data_dir).join(&pack.id).join("skills").join(name);
+                let folder = content_dir(data_dir, pack).join("skills").join(name);
                 let source = if folder.join("SKILL.md").is_file() {
                     Ok(SkillSource::Folder(folder))
                 } else {
@@ -394,14 +502,14 @@ pub fn skills<'a>(
                     Err("命令正文为空".to_string())
                 } else {
                     let description = if command.description.trim().is_empty() {
-                        format!("能力包“{}”的命令 {}", pack.name, command.name)
+                        format!("插件“{}”的命令 {}", pack.name, command.name)
                     } else {
                         command.description.clone()
                     };
                     Ok(SkillSource::Text(format!(
                         "---\nname: {}\ndescription: {}\n---\n\n{}\n",
                         command.name,
-                        serde_json::Value::String(description.replace('\n', " ")),
+                        Value::String(header_line(&description)),
                         command.body.trim()
                     )))
                 };
@@ -415,7 +523,7 @@ pub fn skills<'a>(
             } else if builtin.contains(&name) {
                 Err("和 Aeroric 的内置技能同名，用内置的".to_string())
             } else if let Some((_, by)) = taken.iter().find(|(n, _)| *n == name) {
-                Err(format!("同名技能已由能力包“{by}”提供"))
+                Err(format!("同名技能已由“{by}”提供"))
             } else {
                 source
             };
@@ -429,7 +537,8 @@ pub fn skills<'a>(
 }
 
 /// Put a pack skill in Aeroric's skill store (so links to it count as
-/// Aeroric's) under a folder named by its content; returns the offer.
+/// Aeroric's) under a folder named by its content; returns the offer. It goes
+/// there without what would make it a plugin ([`makes_a_plugin`]).
 pub fn materialize(
     data_dir: &Path,
     pack: &str,
@@ -439,7 +548,12 @@ pub fn materialize(
     use sha2::{Digest, Sha256};
     let digest = match source {
         SkillSource::Folder(folder) => {
-            Sha256::digest(super::builtin_skills::manifest_of(folder)?.as_bytes())
+            let files = super::builtin_skills::manifest_of(folder)?;
+            let copied = files.split_inclusive('\n').filter(|line| {
+                let path = line.split_once("  ").map(|(_, path)| path);
+                !path.is_some_and(makes_a_plugin)
+            });
+            Sha256::digest(copied.collect::<String>())
         }
         SkillSource::Text(text) => Sha256::digest(text.as_bytes()),
     };
@@ -452,7 +566,12 @@ pub fn materialize(
     if !done.is_file() {
         let _ = std::fs::remove_dir_all(&target);
         match source {
-            SkillSource::Folder(folder) => super::builtin_skills::copy_tree(folder, &target)?,
+            SkillSource::Folder(folder) => {
+                super::builtin_skills::copy_all_but(folder, &target, &|path, _| {
+                    let name = path.file_name().unwrap_or_default();
+                    makes_a_plugin(&name.to_string_lossy())
+                })?
+            }
             SkillSource::Text(text) => {
                 std::fs::create_dir_all(&target).map_err(|e| e.to_string())?;
                 std::fs::write(target.join("SKILL.md"), text).map_err(|e| e.to_string())?;
@@ -550,98 +669,6 @@ fn plan_roles(data_dir: &Path, packs: &[Pack], target: Target, out: &mut Plan) {
             (None, None) => unreachable!("a role with no native target is withheld"),
         });
     }
-}
-
-/// Claude's name for an event, or `None` when it has no such event.
-pub(super) fn claude_event(event: &str) -> Option<&'static str> {
-    Some(match event {
-        "sessionStart" => "SessionStart",
-        "sessionEnd" => "SessionEnd",
-        "userPromptSubmit" => "UserPromptSubmit",
-        "preToolUse" => "PreToolUse",
-        "postToolUse" => "PostToolUse",
-        "stop" => "Stop",
-        "subagentStop" => "SubagentStop",
-        "preCompact" => "PreCompact",
-        "notification" => "Notification",
-        _ => return None,
-    })
-}
-
-/// What Claude's `event` is limited to: a pack's handler takes every tool.
-pub(super) fn claude_matcher(event: &str) -> Option<&'static str> {
-    matches!(event, "PreToolUse" | "PostToolUse").then_some("*")
-}
-
-fn plan_hooks(packs: &[Pack], target: Target, out: &mut Plan) {
-    for pack in packs {
-        for hook in &pack.hooks {
-            let withheld = if let Some(why) = closed(pack, target.scope()) {
-                Some(why.to_string())
-            } else if !trusted(pack) {
-                Some("能力包的来源还没有确认，会运行命令的事件处理不投影".to_string())
-            } else if target.remote {
-                Some("远端会话不投影这台 Mac 上的事件处理".to_string())
-            } else if hook.command.trim().is_empty() {
-                Some("命令为空".to_string())
-            } else {
-                match (target.family, target.managed) {
-                    (ProtocolFamily::Claude, false) => claude_event(&hook.event)
-                        .is_none()
-                        .then(|| format!("Claude 没有 {} 这个事件", hook.event)),
-                    (ProtocolFamily::Claude, true) => Some(
-                        "走 Agent 配置的 Claude 没有会话插件，事件处理只投给直连的 Claude"
-                            .to_string(),
-                    ),
-                    (ProtocolFamily::Codex, _) => Some(
-                        "Codex 按会话下发的事件处理还没在真实会话里验证过，先不投影".to_string(),
-                    ),
-                    (ProtocolFamily::Omp, _) => Some(NO_OMP_HOOKS.to_string()),
-                    (ProtocolFamily::Dsh, _) => Some(NO_DSH_HOOKS.to_string()),
-                }
-            };
-            out.items.push(match withheld {
-                Some(why) => item(pack, PackKind::Hook, &hook.event, false, why),
-                None => item(
-                    pack,
-                    PackKind::Hook,
-                    &hook.event,
-                    true,
-                    "写进会话插件的 hooks/hooks.json".to_string(),
-                ),
-            });
-        }
-    }
-}
-
-/// The `hooks/hooks.json` a direct Claude session's plugin holds: the handlers
-/// of every trusted pack open to `scope`, for the events Claude has. `None`
-/// when there are none.
-pub fn claude_hooks(packs: &[Pack], scope: Scope) -> Option<serde_json::Value> {
-    let mut events = serde_json::Map::new();
-    let open = |pack: &&Pack| closed(pack, scope).is_none() && trusted(pack);
-    for pack in packs.iter().filter(open) {
-        for hook in &pack.hooks {
-            let Some(event) = claude_event(&hook.event) else {
-                continue;
-            };
-            if hook.command.trim().is_empty() {
-                continue;
-            }
-            let handler = serde_json::json!({"type": "command", "command": hook.command});
-            let group = match claude_matcher(event) {
-                Some(matcher) => serde_json::json!({"matcher": matcher, "hooks": [handler]}),
-                None => serde_json::json!({"hooks": [handler]}),
-            };
-            events
-                .entry(event)
-                .or_insert_with(|| serde_json::json!([]))
-                .as_array_mut()
-                .expect("an array")
-                .push(group);
-        }
-    }
-    (!events.is_empty()).then(|| serde_json::json!({ "hooks": events }))
 }
 
 /// The driver did not take the servers: each one planned is not given.

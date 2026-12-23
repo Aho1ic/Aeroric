@@ -83,11 +83,11 @@ pub fn support(family: ProtocolFamily, place: Place, feature: Feature) -> Capabi
         (P::Dsh, F::SurfaceSkills) => yes(Some("受管配置目录")),
         (_, F::SurfaceEvents) if place == Place::Remote => no("远端会话没有接 Harness 自己的 Hook"),
         (P::Claude, F::SurfaceEvents) => {
-            no("还没接：会话插件可以带 hooks/hooks.json，Aeroric 没放（H4）")
+            yes(Some("启动时用 --plugin-dir 给，写在插件的 hooks/hooks.json 里"))
         }
-        (P::Codex, F::SurfaceEvents) => no(
-            "还没接：Hook 可以经 thread/start 的 config 按次下发，要同时给出信任哈希，未实测（H4）",
-        ),
+        (P::Codex, F::SurfaceEvents) => {
+            yes(Some("开会话时写进 config.hooks，带信任记录"))
+        }
         (P::Omp, F::SurfaceEvents) => no("还没接：OMP 可以按次传 --hook，Aeroric 没传（H4）"),
         (P::Dsh, F::SurfaceEvents) => {
             no("DSH 没有能从外部配置的 Hook：它的扩展点是同进程插件")

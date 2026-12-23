@@ -514,6 +514,11 @@ impl HostServices {
             Arc::clone(&context),
             wiring.agent_config_external_home.clone(),
         );
+        crate::plugin_services::register_plugin_services(
+            &mut set,
+            Arc::clone(&context),
+            wiring.agent_config_external_home.clone(),
+        );
         // D1: GitHub pull requests pinned as snapshots (read only).
         crate::github_services::register_github_services(&mut set, Arc::clone(&context));
         // Registered unconditionally above, so advertised unconditionally: the

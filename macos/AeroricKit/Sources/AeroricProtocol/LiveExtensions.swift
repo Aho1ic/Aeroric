@@ -173,22 +173,25 @@ public struct LiveHookGroup: Equatable, Sendable {
     /// `claude` `codex`.
     public var harness: String
     public var title: String
+    /// The pack they come from.
+    public var pack: String?
     /// The file they are written in.
     public var path: String?
     /// Why the source could not be read in full.
     public var problem: String?
     public var hooks: [LiveHook]
 
-    public init(source: String, harness: String = "claude", title: String, path: String? = nil,
+    public init(source: String, harness: String = "claude", title: String, pack: String? = nil, path: String? = nil,
                 problem: String? = nil, hooks: [LiveHook] = []) {
-        self.source = source; self.harness = harness; self.title = title
+        self.pack = pack; self.source = source; self.harness = harness; self.title = title
         self.path = path; self.problem = problem; self.hooks = hooks
     }
 
     public static func decodeAll(_ value: JSONValue) -> [LiveHookGroup] {
         (value["groups"]?.arrayValue ?? []).map { group in
             LiveHookGroup(source: group["source"]?.stringValue ?? "", harness: group["harness"]?.stringValue ?? "",
-                          title: group["title"]?.stringValue ?? "", path: group["path"]?.stringValue,
+                          title: group["title"]?.stringValue ?? "", pack: group["pack"]?.stringValue,
+                          path: group["path"]?.stringValue,
                           problem: group["problem"]?.stringValue,
                           hooks: (group["hooks"]?.arrayValue ?? []).map(LiveHook.decode))
         }

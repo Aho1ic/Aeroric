@@ -1491,6 +1491,8 @@ impl Routing for Kept {
 /// and what the kept list says of each.
 struct Given {
     servers: serde_json::Map<String, serde_json::Value>,
+    /// Codex's `config.hooks`.
+    hooks: serde_json::Value,
     items: Vec<aeroric_protocol::packs::PackItem>,
     asked: bool,
 }
@@ -1547,11 +1549,13 @@ async fn launch_at(
         })
         .unwrap();
     let by_name = |servers: &serde_json::Value| servers.as_object().cloned().unwrap_or_default();
+    let mut hooks = serde_json::Value::Null;
     let servers = match family {
         ProtocolFamily::Codex => {
             let mut peer = launched(&mut codex_peers).await;
             peer.handshake().await;
             let start = peer.expect("thread/start").await;
+            hooks = start["params"]["config"]["hooks"].clone();
             by_name(&start["params"]["config"]["mcp_servers"])
         }
         ProtocolFamily::Claude => {
@@ -1590,6 +1594,7 @@ async fn launch_at(
     let asked = *kept.asked.lock();
     Given {
         servers,
+        hooks,
         items,
         asked,
     }
@@ -1635,6 +1640,54 @@ async fn every_route_is_given_its_projects_packs_with_their_keys() {
             );
             assert_eq!(given.said_of("db").0, project == "p1", "{place:?}");
             assert!(!format!("{:?}", given.items).contains("h-secret"));
+        }
+    }
+    std::fs::remove_dir_all(&data).ok();
+}
+
+/// 2026-12-23: a direct Codex session and one with an Agent configuration are
+/// given the hooks of the packs open to their project; the kept list says the
+/// same, and that Claude's get them.
+#[tokio::test]
+async fn both_kinds_of_codex_session_are_given_their_projects_hooks() {
+    use aeroric_protocol::packs::PackKind;
+    let data = std::env::temp_dir().join(format!("aeroric-exec-hooks-{}", uuid::Uuid::new_v4()));
+    let hook = |command: &str| json!([{"event": "stop", "command": command, "timeoutSecs": 9}]);
+    for pack in [
+        json!({"id": "all", "name": "all", "confirmed": true, "hooks": hook("every")}),
+        json!({"id": "only", "name": "only", "confirmed": true, "projects": ["p1"],
+            "hooks": hook("one")}),
+        json!({"id": "new", "name": "new", "hooks": hook("unknown")}),
+    ] {
+        let at = data.join("packs").join(pack["id"].as_str().unwrap());
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::write(at.join("pack.json"), pack.to_string()).unwrap();
+    }
+    for place in PLACES {
+        for (project, commands) in [("p1", vec!["every", "one"]), ("p2", vec!["every"])] {
+            let secrets = Arc::new(MemorySecrets::default());
+            let own = Own::default();
+            let given = launch_at(place, &data, secrets, &own, project, &data).await;
+            let ready = given
+                .items
+                .iter()
+                .filter(|i| i.kind == PackKind::Hook && i.ready);
+            let takes = matches!(place.0, ProtocolFamily::Claude | ProtocolFamily::Codex);
+            let count = if takes { commands.len() } else { 0 };
+            assert_eq!(ready.count(), count, "{place:?} {project}");
+            if place.0 != ProtocolFamily::Codex {
+                continue;
+            }
+            let groups = given.hooks["Stop"].as_array().unwrap();
+            let handlers: Vec<_> = groups.iter().map(|g| g["hooks"][0].clone()).collect();
+            let expected: Vec<_> = commands
+                .iter()
+                .map(|command| json!({"type": "command", "command": command, "timeout": 9}))
+                .collect();
+            assert_eq!(handlers, expected, "{place:?} {project}");
+            let state = given.hooks["state"].as_object().unwrap();
+            assert_eq!(state.len(), commands.len());
+            assert!(!given.asked, "no server, no file of the user's is read");
         }
     }
     std::fs::remove_dir_all(&data).ok();

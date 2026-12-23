@@ -19,6 +19,7 @@ pub mod delivery;
 pub mod discussion;
 pub mod envelope;
 pub mod executor;
+pub mod hook_notices;
 pub mod host_approvals;
 pub mod isolated_copy;
 pub mod login;
@@ -190,6 +191,9 @@ pub trait SessionDriver: Send + Sync {
     fn set_pack_servers(&self, _servers: Vec<aeroric_protocol::packs::PackServer>) -> bool {
         false
     }
+    /// The packs' hooks, for a harness that takes them from its driver. Claude
+    /// reads them from the plugin folder its process is started with.
+    fn set_pack_hooks(&self, _hooks: Vec<crate::extensions::pack_hooks::GivenHook>) {}
     /// Forget a remembered "always allow in this session" grant.
     fn revoke_grant(&self, _subject: &str) -> Result<(), DriverError> {
         Err(DriverError::Unsupported(

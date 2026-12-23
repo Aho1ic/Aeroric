@@ -35,7 +35,7 @@ final class SkillCatalogTests: XCTestCase {
                 self.definition("brainstorming", "builtin", version: "随应用内置",
                                 note: "在 Claude 里被你自己的同名技能盖过"),
                 self.definition("csv-bom", "learned", version: "v2", active: false, note: "被同名的内置技能盖过"),
-                self.definition("triage", "pack", version: "能力包“团队包”"),
+                self.definition("triage", "pack", version: "插件“团队包”"),
             ])])
         }
         book.projectID = "p1"
@@ -61,6 +61,27 @@ final class SkillCatalogTests: XCTestCase {
         await book.load()
         XCTAssertTrue(book.errorText?.hasPrefix("读取技能目录失败：") ?? false)
         XCTAssertEqual(book.skills.count, 5, "what was read stays")
+    }
+
+    /// The same skill in the folders of several Agents is one card; another
+    /// content under that name is another.
+    func testCopiesOfOneSkillAreOneCard() {
+        func skill(_ id: String, _ harness: String, hash: String, note: String? = nil, active: Bool = true) -> LiveSkillDefinition {
+            LiveSkillDefinition(skillId: id, source: "user", contentHash: hash, path: "/\(harness)/\(id)", summary: harness == "codex" ? "说明" : "",
+                                harnesses: [harness], active: active, note: note)
+        }
+        let cards = SkillCard.merge([skill("pdf", "codex", hash: "a"), skill("pdf", "claude", hash: "a", note: "被盖过", active: false),
+                                     skill("pdf", "omp", hash: "b"), skill("x", "claude", hash: ""), skill("x", "codex", hash: "")])
+        XCTAssertEqual(cards.map(\.harnesses), [["claude", "codex"], ["omp"], ["claude"], ["codex"]])
+        XCTAssertEqual(cards[0].paths, ["/codex/pdf", "/claude/pdf"])
+        XCTAssertEqual(cards[0].skill.summary, "说明")
+        XCTAssertEqual(cards[0].notes, ["被盖过"])
+        XCTAssertTrue(cards[0].active, "one copy counts")
+        XCTAssertEqual(cards[0].calls.map(\.text), ["/pdf", "$pdf"])
+        let own = SkillCard.merge([LiveSkillDefinition(skillId: "tdd", source: "builtin", contentHash: "a", harnesses: ["claude", "codex", "omp", "dsh"])])
+        XCTAssertEqual(own[0].calls.map(\.text), ["/aeroric:tdd", "/tdd", "$tdd"])
+        XCTAssertEqual(own[0].calls[1].titles, ["Claude 预设", "OMP", "DSH"], "only a direct Claude has it in a plugin")
+        XCTAssertEqual(Set(cards.map(\.id)).count, 4)
     }
 
     /// 会话信息 says how many skills the last launch had, what changed from
@@ -96,8 +117,8 @@ final class SkillCatalogTests: XCTestCase {
         XCTAssertEqual(SkillText.mounted(launches[0].skills[0]), "brainstorming · 默认挂载 · aaaaaa")
         XCTAssertEqual(SkillText.reason("userFolder"), "你自己的目录")
         XCTAssertEqual(SkillText.source("plugin"), "Claude Code 插件")
-        XCTAssertEqual(SkillText.source("pack"), "能力包")
-        XCTAssertEqual(SkillText.reason("pack"), "能力包带来的")
+        XCTAssertEqual(SkillText.source("pack"), "插件")
+        XCTAssertEqual(SkillText.reason("pack"), "插件带来的")
         XCTAssertEqual(SkillText.harness("dsh"), "DSH")
     }
 

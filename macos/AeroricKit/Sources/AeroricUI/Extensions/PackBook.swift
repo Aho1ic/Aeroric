@@ -35,6 +35,11 @@ public final class PackBook {
         public var cancelTest: @Sendable (String) async throws -> Bool
         public var preview: @Sendable (LiveServerSource) async throws -> LiveServerPreview
         public var add: @Sendable (LiveServerSource, [String]) async throws -> LiveServersAdded
+        public var saveHook: @Sendable (LiveOwnHook, LivePackScope?) async throws -> Void
+        public var previewPlugin: @Sendable (LivePluginSource, String) async throws -> LivePluginPreview
+        public var installPlugin: @Sendable (LivePluginPreview, LivePackScope?) async throws -> Void
+        public var rollBack: @Sendable (String) async throws -> Void
+        public var cancelPlugin: @Sendable (String) async throws -> Void
 
         public init(list: @escaping @Sendable () async throws -> LivePackOverview,
                     saveServer: @escaping @Sendable (LivePackServer, Bool, LivePackScope?) async throws -> Void
@@ -50,7 +55,15 @@ public final class PackBook {
                     preview: @escaping @Sendable (LiveServerSource) async throws -> LiveServerPreview
                         = { _ in throw ConnectionError.notConnected },
                     add: @escaping @Sendable (LiveServerSource, [String]) async throws -> LiveServersAdded
-                        = { _, _ in throw ConnectionError.notConnected }) {
+                        = { _, _ in throw ConnectionError.notConnected },
+                    saveHook: @escaping @Sendable (LiveOwnHook, LivePackScope?) async throws -> Void = { _, _ in },
+                    previewPlugin: @escaping @Sendable (LivePluginSource, String) async throws -> LivePluginPreview
+                        = { _, _ in throw ConnectionError.notConnected },
+                    installPlugin: @escaping @Sendable (LivePluginPreview, LivePackScope?) async throws -> Void = { _, _ in },
+                    rollBack: @escaping @Sendable (String) async throws -> Void = { _ in },
+                    cancelPlugin: @escaping @Sendable (String) async throws -> Void = { _ in }) {
+            self.saveHook = saveHook; self.previewPlugin = previewPlugin; self.installPlugin = installPlugin
+            self.rollBack = rollBack; self.cancelPlugin = cancelPlugin
             self.list = list; self.saveServer = saveServer; self.setScope = setScope; self.importFolder = importFolder
             self.setEnabled = setEnabled; self.setConfirmed = setConfirmed; self.remove = remove
             self.testServer = testServer; self.cancelTest = cancelTest; self.preview = preview; self.add = add
@@ -85,7 +98,12 @@ public final class PackBook {
                      testServer: { try await client.testServer(pack: $0.pack, server: $0.server, runID: $1) },
                      cancelTest: { try await client.cancelTest(runID: $0) },
                      preview: { try await client.previewServers($0) },
-                     add: { try await client.addServers($0, names: $1) }))
+                     add: { try await client.addServers($0, names: $1) },
+                     saveHook: { try await client.saveHook($0, scope: $1) },
+                     previewPlugin: { try await client.plugins.preview($0, runID: $1) },
+                     installPlugin: { try await client.plugins.install($0, scope: $1) },
+                     rollBack: { try await client.plugins.rollBack(id: $0) },
+                     cancelPlugin: { try await client.plugins.cancel(runID: $0) }))
     }
 
     public func attach(_ calls: Calls?) {
@@ -234,6 +252,27 @@ public final class PackBook {
         tests[server] = nil
     }
 
+    // MARK: Hooks and plugins
+
+    @discardableResult
+    public func saveHook(_ hook: LiveOwnHook, scope: LivePackScope?) async -> Bool {
+        await change("保存") { try await $0.saveHook(hook, scope) }
+    }
+
+    public func rollBack(_ id: String) async { await change("退回") { try await $0.rollBack(id) } }
+
+    /// What the install sheet works on; the page reads the packs again after.
+    public func install(_ source: LivePluginSource? = nil) -> PluginInstall {
+        let calls = calls
+        return PluginInstall(source: source, preview: { source, run in
+            guard let calls else { throw ConnectionError.notConnected }
+            return try await calls.previewPlugin(source, run)
+        }, install: { preview, scope in
+            guard let calls else { throw ConnectionError.notConnected }
+            try await calls.installPlugin(preview, scope)
+        }, cancel: { run in try? await calls?.cancelPlugin(run) }, onInstalled: { [weak self] in await self?.refresh() })
+    }
+
     // MARK: Bringing servers in
 
     /// What the 带进来 sheet works on; the page reads the servers again after.
@@ -351,21 +390,28 @@ public enum PackText {
         switch kind {
         case "skill": "技能"
         case "mcpServer": "MCP 服务器"
-        case "role": "角色"
+        case "role": "子代理"
         case "command": "命令"
         case "hook": "Hook"
+        // What only a plugin has, and is left out of a pack.
+        case "file": "文件"
+        case "submodule": "Git 子模块"
+        case "dependency": "依赖"
+        case "option": "选项"
+        case "outputStyle": "输出样式"
+        case "lspServer": "语言服务器"
+        case "theme": "主题"
+        case "monitor": "监视器"
+        case "workflow": "工作流"
+        case "channel": "消息通道"
+        case "bin": "命令行程序"
         default: kind
         }
     }
 
-    /// "1 个 MCP 服务器 · 2 个技能".
-    public static func contents(_ pack: LivePack) -> String {
-        let parts: [(Int, String)] = [(pack.servers.count, " MCP 服务器"), (pack.skills.count, "技能"),
-                                      (pack.commands.count, "命令"), (pack.roles.count, "角色"),
-                                      (pack.hooks.count, " Hook")]
-        // "1 个 MCP 服务器": a space before Latin letters, none before Chinese.
-        let text = parts.filter { $0.0 > 0 }.map { "\($0.0) 个\($0.1)" }.joined(separator: " · ")
-        return text.isEmpty ? "空包" : text
+    public static func counts(_ pack: LivePack) -> [PluginText.Count] {
+        [("skill", pack.skills.count), ("command", pack.commands.count), ("role", pack.roles.count), ("hook", pack.hooks.count),
+         ("mcpServer", pack.servers.count)].filter { $0.1 > 0 }.map { .init(kind: $0.0, count: $0.1, what: Self.kind($0.0)) }
     }
 
     public static func source(_ pack: LivePack) -> String {
@@ -374,20 +420,13 @@ public enum PackText {
         case "builtin": return "Aeroric 内置"
         case "official-marketplace": return "官方市场"
         default:
-            let from = pack.sourceOrigin.isEmpty ? "本机" : homePath(pack.sourceOrigin)
-            return "从 \(from) 导入" + (pack.revision.map { " · 版本 \($0)" } ?? "")
+            let from = pack.sourceOrigin.isEmpty ? "本机" : PluginText.place(pack.sourceOrigin)
+            guard let version = pack.version else {
+                return "从 \(from) 导入" + (pack.revision.map { " · 版本 \($0)" } ?? "")
+            }
+            // One of a folder has no commit, but its content has a mark.
+            return "从 \(from) 安装 · " + (pack.revision.map { "提交 \($0.prefix(7))" } ?? "版本 \(version.prefix(7))")
         }
-    }
-
-    /// "OMP：2/3 项可用".
-    public static func place(_ place: LivePackPlace) -> String {
-        let ready = place.items.filter(\.ready).count
-        return "\(place.place)：\(ready)/\(place.items.count) 项可用"
-    }
-
-    /// "MCP 服务器 github：已写进…".
-    public static func item(_ item: LivePackItem) -> String {
-        "\(kind(item.kind)) \(item.name)：\(item.basis)"
     }
 
     /// Everything sessions run or connect to once the source is confirmed: what
@@ -398,7 +437,7 @@ public enum PackText {
             ("MCP 服务器 \(server.name)", ServerText.target(server),
              server.url == nil ? ServerText.envLines(server.env)
                  : server.headers.isEmpty ? [] : ["请求头 \(ServerText.headerNames(server.headers))"])
-        } + pack.hooks.map { ("Hook · \(HookText.event($0.event))", $0.command, []) }
+        } + pack.hooks.map { (HookText.heading($0), HookText.plain($0.command, of: pack), []) }
     }
 
     /// What the confirm sheet says over that list.
@@ -413,6 +452,11 @@ public enum PackText {
         }
     }
 
+    /// The question before that.
+    static func asked(_ pack: LivePack) -> String {
+        pack.isSingleServer ? "删除这个 MCP 服务器？" : pack.isOwnHook ? "删除这条 Hook？" : "删除这个插件？"
+    }
+
     /// Before a pack goes to the Trash.
     public static func removing(_ pack: LivePack) -> String {
         let said = "“\(pack.name)”会移到废纸篓，会话下次启动时不会带上它。"
@@ -423,13 +467,15 @@ public enum PackText {
 
     /// How a pack not typed in here gets its header values back: there is no
     /// form for them.
-    private static func again(_ pack: LivePack) -> String { pack.isSingleServer ? "从项目重新带进来" : "重新导入" }
+    private static func again(_ pack: LivePack) -> String {
+        pack.isSingleServer ? "从项目重新带进来" : pack.version == nil ? "重新导入" : "重新安装"
+    }
 
     /// Why `item` of `pack` is given or not. Of a lost header value the host
     /// only says that it has to be given again, not how.
     static func basis(_ item: LivePackItem, of pack: LivePack) -> String {
         guard lostValue(item), !pack.isOwnServer else { return item.basis }
-        return "\(item.basis)：先删掉，再\(again(pack))" + (pack.isSingleServer ? "" : "，pack.json 里要写着它的值")
+        return "\(item.basis)：先删掉，再\(again(pack))" + (pack.isSingleServer || pack.version != nil ? "" : "，pack.json 里要写着它的值")
     }
 
     /// Whether the host no longer has the header values of this server. It says
@@ -465,6 +511,8 @@ public struct PackServerDraft: Equatable, Sendable {
     /// One `Name: value` per line, without the kept `Authorization`.
     public var headers = ""
     public var scope = PackScopeDraft()
+    /// What key a server offered by the page needs.
+    public var keyHint: String?
     /// Editing an existing server: the name is fixed.
     public var editing = false
     /// The server as it was. A box left alone gives back what it held, also
@@ -542,7 +590,7 @@ public struct PackServerDraft: Equatable, Sendable {
 
     /// What the empty key field says.
     public var keyPlaceholder: String {
-        !keepsKey || lost ? "粘贴密钥" : moved ? "要重新填" : "已保存，留空不改"
+        !keepsKey || lost ? keyHint.map { "粘贴 \($0)" } ?? "粘贴密钥" : moved ? "要重新填" : "已保存，留空不改"
     }
 
     /// How the key is sent; nil while the one the server has stays.

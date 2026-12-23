@@ -420,6 +420,15 @@ fn modes_and_version_gate() {
         .unwrap_err()
         .contains("请升级"));
     assert!(version_supported("garbage").is_err());
+    assert!(version_supported("2.1 (Claude Code)").is_ok());
+
+    assert!(hooks_supported("2.1.89 (Claude Code)").is_ok());
+    assert!(hooks_supported("2.2.0 (Claude Code)").is_ok());
+    let old = hooks_supported("2.1.88 (Claude Code)").unwrap_err();
+    assert!(old.contains("2.1.89") && old.contains("Hook"), "{old}");
+    assert!(hooks_supported("2.0.9 (Claude Code)")
+        .unwrap_err()
+        .contains("原生会话"));
 }
 
 /// 2026-11-07: a background command is not a subagent, Claude's own
@@ -525,4 +534,29 @@ fn counts_from_the_stream_when_the_messages_carry_none() {
         "delta": {}, "usage": {"output_tokens": 90}}}),
     );
     assert_eq!(usage(&delta), Some((Some(38774), Some(364), Some(20090))));
+}
+
+/// 2026-12-23: a hook that failed is one notice; one that ran well, its start
+/// and the same end again are none.
+#[test]
+fn a_failed_hook_is_a_notice() {
+    let mut mapper = ClaudeMapper::default();
+    let response = |outcome: &str, code: i64| {
+        json!({"type": "system", "subtype": "hook_response", "hook_id": "h", "hook_name": "Stop",
+            "hook_event": "Stop", "stdout": "", "stderr": "no such file\n",
+            "output": "no such file\n", "exit_code": code, "outcome": outcome})
+    };
+    let started = json!({"type": "system", "subtype": "hook_started", "hook_event": "Stop"});
+    assert_eq!(mapper.map(&started), (vec![], None));
+    assert_eq!(mapper.map(&response("success", 0)), (vec![], None));
+    let (updates, signal) = mapper.map(&response("error", 1));
+    assert_eq!(signal, None);
+    assert_eq!(
+        updates,
+        [SessionUpdateKind::Notice {
+            level: "warning".into(),
+            message: "“回合结束”的 Hook 没跑成（退出码 1）：no such file".into(),
+        }]
+    );
+    assert_eq!(mapper.map(&response("error", 1)), (vec![], None));
 }

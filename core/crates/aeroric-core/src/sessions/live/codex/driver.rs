@@ -16,10 +16,11 @@ use tokio::sync::mpsc;
 
 use super::map::{
     approval_response, codex_policy, map_approval_request, map_notification, subagent_name,
-    TurnSignal, ELICITATION, WARNING_METHODS,
+    TurnSignal, ELICITATION, LISTS_THREAD_HOOKS, WARNING_METHODS,
 };
 use super::rpc::{Inbound, RpcClient, RpcError};
 use super::server::{CodexServer, Connection, SERVER_EXITED};
+use crate::extensions::pack_hooks::{self, GivenHook};
 use crate::sessions::live::mcp_startup::GivenUrls;
 use crate::sessions::live::update::{
     PermissionSendState, PlanEntry, SessionUpdateKind, ToolStatus, TurnEndReason,
@@ -124,6 +125,7 @@ struct State {
     /// H6: the packs' servers, put beside it each time the thread is opened.
     pack_servers: Vec<PackServer>,
     own_names: Option<OwnNames>,
+    pack_hooks: Vec<GivenHook>,
     project_id: String,
     generation: u64,
     agent: String,
@@ -182,6 +184,7 @@ impl CodexSession {
             config: None,
             pack_servers: Vec::new(),
             own_names: None,
+            pack_hooks: Vec::new(),
             project_id: spec.project_id,
             generation: spec.generation,
             agent: spec.agent,
@@ -218,6 +221,7 @@ impl CodexSession {
             connection: None,
             warned: Default::default(),
             mcp: Default::default(),
+            hooks: Default::default(),
         };
         runtime.spawn(actor.run(command_rx, inbox_rx));
         Arc::new(Self {
@@ -286,6 +290,10 @@ impl SessionDriver for CodexSession {
     fn set_pack_servers(&self, servers: Vec<PackServer>) -> bool {
         self.state.lock().pack_servers = servers;
         true
+    }
+
+    fn set_pack_hooks(&self, hooks: Vec<GivenHook>) {
+        self.state.lock().pack_hooks = hooks;
     }
 
     fn family(&self) -> ProtocolFamily {
@@ -456,6 +464,7 @@ struct Actor {
     warned: std::collections::HashSet<String>,
     /// E15: each MCP server's start, timed, to say which one failed.
     mcp: crate::sessions::live::mcp_startup::CodexStartups,
+    hooks: crate::sessions::live::hook_notices::HookNotices,
 }
 
 impl Actor {
@@ -632,7 +641,11 @@ impl Actor {
         if let (Some(thread), true) = (&thread_id, subscribed) {
             return Ok((client, thread.clone()));
         }
-        let config = self.thread_config().await;
+        let mut config = self.thread_config().await;
+        let hooks = pack_hooks::codex(&self.state.lock().pack_hooks);
+        if let Some(hooks) = &hooks {
+            config.get_or_insert_with(|| json!({}))["hooks"] = hooks.config.clone();
+        }
         let response = match &thread_id {
             Some(thread) => match crate::sessions::live::fork_source(thread) {
                 // 1127e: the fork carries the opening and the config (the
@@ -710,7 +723,39 @@ impl Actor {
             &thread,
             path,
         );
+        if let Some(hooks) = hooks {
+            if connection.version.is_none_or(|v| v >= LISTS_THREAD_HOOKS) {
+                self.check_hooks(&client, &thread, &hooks.keys).await;
+            }
+        }
         Ok((client, thread))
+    }
+
+    /// Say which of our hooks Codex will not run: it skips one whose trust
+    /// record it does not agree with, without a word. An answer that does not
+    /// come is no reason to hold the session.
+    async fn check_hooks(&mut self, client: &RpcClient, thread: &str, keys: &[(String, String)]) {
+        const LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+        let asked = client.request("hooks/list", json!({"threadId": thread}));
+        let listed = match tokio::time::timeout(LIMIT, asked).await {
+            Ok(Ok(listed)) => listed,
+            Ok(Err(error)) => return eprintln!("[aeroric] Codex did not list its hooks: {error}"),
+            Err(_) => return eprintln!("[aeroric] Codex did not list its hooks in time"),
+        };
+        let left = pack_hooks::not_run_by_codex(keys, &listed);
+        if left.is_empty() {
+            return;
+        }
+        let message = format!(
+            "Codex 没有认可这些 Hook，这个会话里不会运行：{}",
+            left.join("、")
+        );
+        if self.warned.insert(message.clone()) {
+            self.push(SessionUpdateKind::Notice {
+                level: "warning".into(),
+                message,
+            });
+        }
     }
 
     /// The config the thread is opened with. The packs' servers are compared once
@@ -741,7 +786,7 @@ impl Actor {
             self.push(SessionUpdateKind::Notice {
                 level: "warning".into(),
                 message: format!(
-                    "你的 Codex 里已有同名的 MCP 服务器 {}，这个会话用你自己的，能力包里的不给了",
+                    "你的 Codex 里已有同名的 MCP 服务器 {}，这个会话用你自己的，扩展里的不给了",
                     names.join("、")
                 ),
             });
@@ -1094,6 +1139,13 @@ impl Actor {
                         self.remember(&update);
                         self.push(update);
                     }
+                }
+            }
+            // A subagent's thread runs the same hooks: said here too.
+            Inbound::Notification { method, params } if method == "hook/completed" => {
+                let run = params.get("run").unwrap_or(&Value::Null);
+                if let Some(update) = self.hooks.codex(run) {
+                    self.push(update);
                 }
             }
             Inbound::Notification { method, params } => {

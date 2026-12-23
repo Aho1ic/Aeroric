@@ -88,8 +88,8 @@ Aeroric 的 Context 工具（记忆、Wiki、黑板、委派、计划提议、�
 
 | Harness | 系统层 | 工具 | 技能 | 事件 | 子代理 | 命令行 |
 |---|---|---|---|---|---|---|
-| Claude Code | 有：`--append-system-prompt` | 有 | 有：会话插件或受管 home | 没有：会话插件可带 `hooks/hooks.json`，未放（H4） | 有：`Task`、`Agent` 工具与 `task_*` 事件 | 不挂：已有工具 |
-| Codex | 有：`thread/start` 的 `developerInstructions` | 有 | 有：项目 `.agents/skills` 下带标记的副本 | 没有：可经 `thread/start` 的 `config` 按次下发，未接（H4） | 有：`subAgentActivity`、`collabAgentToolCall` | 不挂：已有工具 |
+| Claude Code | 有：`--append-system-prompt` | 有 | 有：会话插件或受管 home | 有：能力包和自己添加的 Hook，见 §7 | 有：`Task`、`Agent` 工具与 `task_*` 事件 | 不挂：已有工具 |
+| Codex | 有：`thread/start` 的 `developerInstructions` | 有 | 有：项目 `.agents/skills` 下带标记的副本 | 有：会话的 `config.hooks`，见 §7 | 有：`subAgentActivity`、`collabAgentToolCall` | 不挂：已有工具 |
 | OMP | 有：`--append-system-prompt`，内容在会话自己的 0600 临时文件里，进程退出时删除 | 有 | 有：受管 home | 没有：上游可按次传 `--hook`，未传（H4） | 有：启动时订阅子代理事件 | 不挂：已有工具 |
 | DSH | 没有：DSH 的 ACP 没有声明 `systemPrompt` | 有 | 有：受管配置目录 | 没有：没有能从外部配置的 Hook | 没有：ACP 不发子代理事件 | 不挂：已有工具 |
 
@@ -159,10 +159,10 @@ Aeroric 的 Context 工具（记忆、Wiki、黑板、委派、计划提议、�
    - 请求里的 `config` 落在会话层（`SessionFlags`）；
    - Hook 能从会话层发现，但会话层的 Hook 不算受管 Hook，要有信任哈希才运行。信任状态会从用户层和会话层读（`hooks/src/config_rules.rs`），所以同一份 `config` 里可以连同 `hooks.state.<键>.trusted_hash` 一起给；
    - 自定义代理用 `agents.<角色名>` 声明，带 `description` 和 `config_file`（绝对路径），文件可以放在 Aeroric 自己的目录里，不碰 `~/.codex`；
-   - 实际是否生效：NOT RUN。条件是用真实 Codex 开一个会话，下发一个 `SessionStart` Hook 和一个角色，看 Hook 是否运行、子代理能否按角色生成。
-3. **Claude 会话插件里的 `hooks/hooks.json`、`agents/` 在无界面模式下是否生效。** NOT RUN：Claude Code 不开源，要跑真实会话才能确认。
+   - Hook 实际生效：2026-12-23 用真实 Codex 0.179.0 对着本机假模型验证过，见笔记 `2026-12-23-own-hooks`；角色能否生成子代理：NOT RUN。
+3. **Claude 会话插件里的 `hooks/hooks.json`、`agents/` 在无界面模式下是否生效。** Hook 生效，隔离的配置目录里也一样（2026-12-23，2.1.328，同上）；`agents/` NOT RUN。
    - 本机 2.1.327 的 `--help` 里有三个按次生效的参数：`--plugin-dir`（只对这次会话加载插件）、`--agents`（JSON，`--print` 模式下也可以给文件路径）、`--settings`（再加载一份设置文件或 JSON）；
-   - 所以除了插件目录，还有两条不碰用户 `~/.claude` 的路：经 `--settings` 按次给 Hook（设置里本来就能写 Hook，按次传入是否生效未实测），经 `--agents` 按次给角色。帮助里没有说插件里的 Hook 和代理在 stream-json 模式下是否生效；
+   - 所以除了插件目录，还有两条不碰用户 `~/.claude` 的路：经 `--settings` 按次给 Hook（实测也生效），经 `--agents` 按次给角色；
    - Aeroric 没有设 Claude Code 的最低版本。
 4. **原生子代理能不能调到 `aeroric_context`，用的是不是父任务的 token。**
    - Codex：能，用的是父任务的 token。子代理的配置是父回合配置的副本（`core/src/agent/child_config.rs`），`mcp_servers` 里的 Aeroric 服务器连同环境变量里的 token 一起带过去，开场内容（`developer_instructions`）也一样；
@@ -217,19 +217,16 @@ Aeroric 的 Context 工具（记忆、Wiki、黑板、委派、计划提议、�
 | 技能 | 会话插件 `skills/` | 受管目录 `skills/` | 项目 `.agents/skills` 的带标记副本 | 受管目录 `skills/` | 受管目录 `skills/` | 受管目录 `skills/` |
 | 命令 | 作为技能，同上（Claude 里用 `/aeroric:<名字>`） | 同左 | 同左 | 同左 | 同左 | 同左 |
 | 角色 | 插件 `agents/`（`aeroric:<id>`） | 受管目录 `agents/`（`aeroric-<id>`） | 不投影 | 不投影 | 受管目录 `agents/`（`aeroric-<id>`） | 不投影 |
-| 事件处理 | 插件 `hooks/hooks.json` | 不投影 | 不投影 | 不投影 | 不投影 | 不投影 |
+| 事件处理（Hook） | 插件 `hooks/hooks.json` | 只放 Hook 的插件文件夹（`--plugin-dir`） | 会话的 `config.hooks`，带信任哈希 | 同左 | 不投影 | 不投影 |
 
 - 技能先按内容复制进 Aeroric 的技能仓库（`builtin-skills/packs/<包>/<名字>-<内容摘要>/`），再像内置技能一样链接或复制过去。这样旧的链接能认出是 Aeroric 的并清掉，内容改了就换一个文件夹。命令写成一个 `SKILL.md`，同样处理。
 - 同名时的先后：你自己的技能优先；内置技能的名字包不能占；两个包重名，先到先得。
 - 角色并进原生子代理用的角色库，规则同 H5：id 和角色库重名的不进，要换 Harness、要隔离副本、带验收或预算的不投影。包里的角色只作为原生子代理，不进 `delegate` 的角色库。
-- 事件处理只投给直连的 Claude，写进会话插件，只放 Claude 有的事件（`sessionStart`、`preToolUse` 等），工具事件匹配所有工具。
-  - Claude 走配置：没有会话插件。
-  - Codex：按会话下发 Hook 没在真实会话里验证过（见下面待实测第 2 条）。
-  - OMP：事件处理是 JS/TS 模块，不接受命令。
-  - DSH：没有入口。
-
-  以上几种都在清单里写明原因。
-- 远端会话什么都不投。只给选中项目的包，这四类只投给直连的 Claude 和 Codex：其余的目录由几个项目的会话共用。
+- 事件处理（`extensions/pack_hooks.rs`）随进程或会话给，不进共用的目录，所以只给选中项目的包也能给走配置的会话。
+  - Codex 不认可的不会跑，也不说：启动后用 `hooks/list` 核对，没被认可的在会话里写明。从不发 `bypass_hook_trust`。
+  - 没跑成或拦下了什么，会话里提示一次（`hook_notices.rs`），用户自己的 Hook 也算。
+  - OMP 的事件处理是 JS/TS 模块，不接受命令；DSH 没有入口。
+- 远端会话什么都不投。只给选中项目的包，技能、命令、角色只投给直连的 Claude 和 Codex：其余的目录由几个项目的会话共用。
 
 **OMP 里同名的服务器谁生效。** OMP 会自己读用户其他 Harness 的 MCP 配置（Claude、Cursor、Windsurf、Gemini 等），按来源优先级去重：名字相同，或命令和参数相同，都只留优先级高的那个（上游 `capability/index.ts`；`discovery/*.ts` 的 `PRIORITY`，v18.12.0 起未变）。包的服务器由 `-e` 给，优先级 90：盖过从其他 Harness 导入的（80 及以下），让位给受管目录和项目 `.omp/mcp.json` 的同名服务器（100）。
 
@@ -238,6 +235,8 @@ Aeroric 的 Context 工具（记忆、Wiki、黑板、委派、计划提议、�
 - 列出每个包和它在六种去处（Claude、Claude 走预设、Codex、Codex 走预设、OMP、DSH）各给了什么，没给的写明原因；
 - 添加或编辑一个 MCP 服务器，本机命令或网址（Streamable HTTP）；它自成一个包，你写的，算已确认；请求头的值存进凭据库，参数和环境变量里的密钥回显为掩码，原样保存就保留原值；选所有项目或只在选中的项目用；新增时名字不能和已有的相同（不分大小写）；
 - 测试一个服务器：只给它 PATH、HOME 这类常用变量和这里填的变量，和 Codex 会话一样；shell 里的其他变量要填进来；
+- 添加或编辑一条 Hook（`packs.saveHook`）：也自成一个包，你写的，算已确认；
+- 安装 Claude Code 格式的插件（`plugins.*`），见 [安装插件](plugins.md)；
 - 导入能力包文件夹：来源一律记成那个文件夹，不管清单里写的是什么；先是“待确认来源”，确认后 MCP 服务器和事件处理才会随会话启动；
 - 停用、撤销确认、删除（文件夹移到废纸篓）；
 - 读不了的文件夹单独列出原因。

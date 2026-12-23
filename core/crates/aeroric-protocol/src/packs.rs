@@ -19,8 +19,15 @@ pub struct PackSource {
     pub kind: String,
     #[serde(default)]
     pub origin: String,
+    /// For `git`, the full commit it was installed at.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<String>,
+    /// For `git`: the branch or tag that is asked for updates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    /// The folder of the plugin in its repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subdir: Option<String>,
 }
 
 /// One MCP server a pack brings: a local command (stdio), or with a `url` one
@@ -86,6 +93,23 @@ pub struct PackHook {
     /// `sessionStart`, `preToolUse`, `postToolUse`, `stop`…
     pub event: String,
     pub command: String,
+    /// The tools an event about a tool is limited to, as the harness writes
+    /// it (`Bash|Edit`); none for every tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matcher: Option<String>,
+    /// How long it may take; none for the harness's own limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_secs: Option<u64>,
+}
+
+/// Something a plugin has that a pack cannot carry, and why.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeftOut {
+    /// `skill`, `command`, `role`, `mcpServer`, `hook`, or what else it is.
+    pub kind: String,
+    pub name: String,
+    pub reason: String,
 }
 
 /// `pack.json`.
@@ -108,6 +132,16 @@ pub struct Pack {
     /// empty list is for no project, never for all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub projects: Option<Vec<String>>,
+    /// An installed plugin: which folder of the pack's `versions/` is in use.
+    /// Its skills are there, and nothing in it changes once it is written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// An installed plugin: what the user confirmed, as a digest of all it
+    /// runs and connects to. `confirmed` counts only while the two agree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed_runs: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<LeftOut>,
     /// Folder names under the pack's `skills/`, each with a `SKILL.md`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<String>,
@@ -307,6 +341,9 @@ pub struct HookGroup {
     /// `claude` or `codex`.
     pub harness: String,
     pub title: String,
+    /// The pack they come from, for the page to manage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack: Option<String>,
     /// The file they are written in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,

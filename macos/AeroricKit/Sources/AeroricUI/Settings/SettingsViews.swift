@@ -884,10 +884,10 @@ struct SkillsSettingsPane: View {
 
     var body: some View {
         SettingsCard("在主窗口的“扩展”页") {
-            row(.skills, "技能目录", "打开技能目录", "内置、记忆沉淀、你自己的目录、能力包和 Claude Code 插件里的技能。")
+            row(.skills, "技能目录", "打开技能目录", "内置、记忆沉淀、你自己的目录和各种插件里的技能。")
             row(.servers, "MCP 服务器", "打开 MCP 服务器", "添加、测试和停用；看 Claude、Codex、OMP、DSH 各拿到没有。")
             row(.hooks, "Hook", "打开 Hook", "哪些命令会在会话里自己运行。只能看。")
-            row(.plugins, "插件", "打开插件", "导入能力包；看 Claude Code 里装了哪些插件。")
+            row(.plugins, "插件", "打开插件", "从 Git 地址或文件夹安装；看 Claude Code 里装了哪些。")
         }
     }
 

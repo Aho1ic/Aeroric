@@ -119,6 +119,42 @@ fn every_source_is_listed_with_its_version() {
 
 /// A name in two sources is listed twice; each says which wins, and what a
 /// launch is given follows the same rule as mounting.
+/// The page opens the whole of it, so a header over several lines is read as
+/// such, and one that is cut says so.
+#[test]
+fn a_description_is_read_to_its_end() {
+    let said = |front: &str| described(format!("---\n{front}\n---\nbody").as_bytes()).0;
+    for (front, expected) in [
+        ("description: >\n  One\n  two.\nname: x", "One two."),
+        ("description: |-\n  One\n\n  two.", "One two."),
+        ("description: plain", "plain"),
+        ("description: \"quoted: yes\"", "quoted: yes"),
+        // No good YAML, and common.
+        ("name: x\ndescription: Use when: always", "Use when: always"),
+        ("name: x", ""),
+    ] {
+        assert_eq!(said(front), expected, "{front}");
+    }
+    let long = said(&format!("description: {}", "字".repeat(SUMMARY_CHARS + 1)));
+    assert_eq!(long.chars().count(), SUMMARY_CHARS + 1);
+    assert!(long.ends_with('…'));
+}
+
+#[test]
+fn very_many_skills_are_listed_with_less_of_each() {
+    let root = temp();
+    let data = root.join("data");
+    let mut skills = catalog(&data, None, &[], None);
+    let whole = skills.clone();
+    fit(&mut skills, json_size(&whole));
+    assert_eq!(skills, whole);
+    skills[0].summary = "字".repeat(SUMMARY_CHARS);
+    fit(&mut skills, json_size(&whole));
+    assert_eq!(skills.len(), whole.len());
+    assert_eq!(skills[0].summary.chars().count(), SHORT_SUMMARY_CHARS + 1);
+    std::fs::remove_dir_all(root).ok();
+}
+
 #[test]
 fn a_name_in_two_sources_says_which_wins() {
     let (data, home, project) = (temp(), temp(), temp());
@@ -324,7 +360,7 @@ fn a_packs_skills_and_commands_are_listed_and_recorded() {
     assert!(row("triage").active && row("standup").active);
     assert_eq!(row("triage").summary, "分拣议题");
     assert_eq!(row("standup").summary, "写日报");
-    assert_eq!(row("triage").version, "能力包“团队包”");
+    assert_eq!(row("triage").version, "插件“团队包”");
     assert!(!row("gone").active && row("gone").note.unwrap().contains("SKILL.md"));
 
     let mounted = |harness: &str| {
@@ -416,23 +452,19 @@ fn a_limited_packs_skill_is_listed_where_it_is_mounted() {
             .map(|s| s.version)
             .collect::<Vec<_>>()
     };
-    assert_eq!(given(Scope::Session(Some("p1"))), ["能力包“a-team”"]);
+    assert_eq!(given(Scope::Session(Some("p1"))), ["插件“a-team”"]);
     assert!(given(Scope::Session(Some("p2"))).is_empty());
     assert!(given(Scope::Shared).is_empty());
 
     // One for every project with a skill of the same name: the limited one has
     // it in its project's direct sessions, this one everywhere else.
     write("b-all", None);
-    assert_eq!(given(Scope::Session(Some("p1"))), ["能力包“a-team”"]);
-    assert_eq!(given(Scope::Shared), ["能力包“b-all”"]);
+    assert_eq!(given(Scope::Session(Some("p1"))), ["插件“a-team”"]);
+    assert_eq!(given(Scope::Shared), ["插件“b-all”"]);
     let rows = listed(Some(("p1", &project)));
     let all = rows.iter().find(|r| r.0.contains("b-all")).unwrap();
     assert_eq!(all.1, ["omp", "dsh"]);
-    assert!(
-        all.3.contains("同名技能已由能力包“a-team”提供"),
-        "{}",
-        all.3
-    );
+    assert!(all.3.contains("同名技能已由“a-team”提供"), "{}", all.3);
     for dir in [&data, &home, &project] {
         std::fs::remove_dir_all(dir).ok();
     }

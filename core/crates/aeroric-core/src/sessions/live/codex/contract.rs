@@ -249,6 +249,13 @@ fn check_as(
     }
 }
 
+/// Requests the driver sends only to a Codex of that version or a later one.
+const SINCE: [(&str, (u64, u64)); 1] = [("hooks/list", super::map::LISTS_THREAD_HOOKS)];
+
+fn is_older(snapshot: &Snapshot, (major, minor): (u64, u64)) -> bool {
+    version_of(&snapshot.name).is_some_and(|version| version < vec![major, minor])
+}
+
 /// What one snapshot finds wrong with a message the driver sent. `asked`
 /// maps the ids of the requests the peer sent to their methods, so an answer
 /// is checked against the request it answers.
@@ -259,6 +266,12 @@ pub fn problems(
 ) -> Vec<String> {
     let mut errors = Vec::new();
     let method = message.get("method").and_then(Value::as_str);
+    if SINCE
+        .iter()
+        .any(|(later, since)| method == Some(*later) && is_older(snapshot, *since))
+    {
+        return errors;
+    }
     match (method, message.get("id")) {
         (Some(method), Some(_)) => {
             let root = &snapshot.client_requests;

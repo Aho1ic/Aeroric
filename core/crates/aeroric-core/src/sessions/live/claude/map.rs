@@ -74,6 +74,7 @@ pub struct ClaudeMapper {
     tasks: HashMap<String, Task>,
     /// E15: MCP servers `system/init` reported as failed, said once.
     pub(super) mcp: crate::sessions::live::mcp_startup::ClaudeStartups,
+    hooks: crate::sessions::live::hook_notices::HookNotices,
 }
 
 fn s<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
@@ -339,10 +340,8 @@ impl ClaudeMapper {
                 vec![],
                 (s(message, "state") == Some("idle")).then_some(ClaudeSignal::SessionIdle),
             ),
-            Some("hook_started")
-            | Some("hook_response")
-            | Some("status")
-            | Some("thinking_tokens") => (vec![], None),
+            Some("hook_response") => (self.hooks.claude(message).into_iter().collect(), None),
+            Some("hook_started") | Some("status") | Some("thinking_tokens") => (vec![], None),
             // 2026-12-09: Claude Code keeps adding `system` subtypes
             // (`background_tasks_changed` arrives after every command and
             // flooded the page). A `system` message is the CLI's own
@@ -693,7 +692,18 @@ pub fn claude_permission_mode(permission: &str) -> &'static str {
 
 /// `claude --version` (`2.1.299 (Claude Code)`) → new enough for the structured driver?
 pub fn version_supported(output: &str) -> Result<(), String> {
-    const MINIMUM: (u64, u64) = (2, 1);
+    at_least(output, (2, 1, 0), "原生会话需要", "")
+}
+
+/// The same for a session that is given hooks: `--include-hook-events` is there
+/// from 2.1.89, and an older one stops at a flag it does not know.
+pub fn hooks_supported(output: &str) -> Result<(), String> {
+    version_supported(output)?;
+    let or = "，或在“扩展”里停用这些 Hook";
+    at_least(output, (2, 1, 89), "带 Hook 的会话需要", or)
+}
+
+fn at_least(output: &str, minimum: (u64, u64, u64), what: &str, or: &str) -> Result<(), String> {
     let version = output
         .split_whitespace()
         .find(|word| word.chars().next().is_some_and(|c| c.is_ascii_digit()))
@@ -703,13 +713,14 @@ pub fn version_supported(output: &str) -> Result<(), String> {
             .parse::<u64>()
             .unwrap_or(0)
     });
-    let found = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
-    if found >= MINIMUM {
+    let mut part = || parts.next().unwrap_or(0);
+    let found = (part(), part(), part());
+    if found >= minimum {
         Ok(())
     } else {
+        let (major, minor, patch) = minimum;
         Err(format!(
-            "Claude Code {version} 太旧，原生会话需要 {}.{} 或更新版本，请升级 Claude Code",
-            MINIMUM.0, MINIMUM.1
+            "Claude Code {version} 太旧，{what} {major}.{minor}.{patch} 或更新版本，请升级 Claude Code{or}"
         ))
     }
 }

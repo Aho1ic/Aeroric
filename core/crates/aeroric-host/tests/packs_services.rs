@@ -349,7 +349,7 @@ async fn a_pack_is_limited_to_registered_projects() {
     for (id, scope, why) in [
         ("db", only(&["?"]), "找不到"),
         ("db", only(&[]), "至少"),
-        ("none", only(&["p"]), "没有能力包"),
+        ("none", only(&["p"]), "找不到"),
         ("db", json!({"kind": "some"}), "shape"),
     ] {
         let said = set(id, scope).await.unwrap_err().1;
@@ -400,4 +400,62 @@ async fn hooks_and_plugins_are_read_from_the_hosts_home() {
     assert_eq!(plugins["plugins"][0]["name"], "x");
     assert_eq!(plugins["plugins"][0]["skills"], 1);
     assert_eq!(plugins["plugins"][0]["enabled"], false);
+}
+
+/// A hook of the user's own is saved, listed for each CLI that has the event,
+/// and replaced under its id.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hook_of_the_users_own_is_saved_and_listed() {
+    let rig = Rig::start("own-hook").await;
+    let hook = json!({"name": "检查格式", "events": ["postToolUse", "notification"],
+        "matcher": "Edit|Write", "command": "sh check.sh", "timeoutSecs": 30,
+        "scope": {"kind": "projects", "ids": ["p"]}});
+    let saved = rig.call("packs.saveHook", hook.clone()).await.unwrap();
+    let pack = &saved["pack"];
+    let id = pack["id"].as_str().unwrap().to_string();
+    assert!(id.starts_with("hook-"));
+    assert_eq!(pack["projects"], json!(["p"]));
+    assert_eq!(
+        pack["hooks"],
+        json!([
+            {"event": "postToolUse", "command": "sh check.sh", "matcher": "Edit|Write",
+             "timeoutSecs": 30},
+            {"event": "notification", "command": "sh check.sh", "timeoutSecs": 30},
+        ])
+    );
+
+    let listed = rig.call("extensions.hooks", json!({})).await.unwrap();
+    let groups: Vec<(&str, &str, usize)> = listed["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| {
+            let text = |key: &str| g[key].as_str().unwrap();
+            (
+                text("harness"),
+                text("pack"),
+                g["hooks"].as_array().unwrap().len(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        groups,
+        [("claude", id.as_str(), 2), ("codex", id.as_str(), 1)]
+    );
+
+    let mut again = hook.clone();
+    again["id"] = json!(id);
+    again["events"] = json!(["stop"]);
+    again.as_object_mut().unwrap().remove("scope");
+    let saved = rig.call("packs.saveHook", again).await.unwrap();
+    assert_eq!(saved["pack"]["projects"], json!(["p"]));
+    assert_eq!(saved["pack"]["hooks"][0]["event"], "stop");
+    let packs = rig.call("packs.list", json!({})).await.unwrap();
+    assert_eq!(packs["packs"].as_array().unwrap().len(), 1);
+
+    let mut bad = hook;
+    bad["events"] = json!([]);
+    let refused = rig.call("packs.saveHook", bad).await.unwrap_err();
+    assert_eq!(refused.0, ErrorCode::InvalidArgument);
+    assert!(refused.1.contains("至少选一个时机"), "{}", refused.1);
 }

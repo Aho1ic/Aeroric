@@ -4,7 +4,8 @@
 //! and whether each of the six kinds of session runs them, and why.
 //!
 //! The rules, and where they come from:
-//! - A pack's: [`packs::plan`], the same as a launch.
+//! - A pack's: [`packs::plan`], the same as a launch. Claude's own switch,
+//!   `disableAllHooks`, stops them too, and in a direct session Codex's.
 //! - Claude's: a direct session is started with none of the flags that leave
 //!   settings out (`live.rs`, `claude_args`), so Claude reads the user's and the
 //!   project's files and its plugins. An Agent preset runs with its own
@@ -21,15 +22,16 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use aeroric_protocol::packs::{
-    HookGroup, HookList, HookRun, HookSource, ListedHook, Pack, PackKind,
+    HookGroup, HookList, HookRun, HookSource, ListedHook, Pack, PackHook, PackItem, PackKind,
 };
 use aeroric_protocol::ProtocolFamily;
 use serde_json::Value;
 
 use super::pack_store::targets;
+use super::packs::Target;
 use super::secret_text::{self, cut};
 use super::user_config::{self, UserHomes};
-use super::{catalog, json_size, packs, plugin_list, REPLY_LIMIT};
+use super::{catalog, json_size, pack_hooks, packs, plugin_list, REPLY_LIMIT};
 
 /// More than this in one file is not shown.
 const GROUP_LIMIT: usize = 200;
@@ -49,7 +51,7 @@ pub fn list(
     let (id, folder) = project.unzip();
     let claude = Claude::read(homes, folder);
     let codex = Codex::read(homes, folder);
-    let mut groups = pack_groups(data_dir, id, registered, &claude);
+    let mut groups = pack_groups(data_dir, id, registered, &claude, &codex);
     groups.extend(claude.user_group());
     groups.extend(codex.user_groups());
     groups.extend(claude.plugin_groups());
@@ -270,6 +272,7 @@ impl File {
             source,
             harness: harness.into(),
             title: title.into(),
+            pack: None,
             path: Some(self.path.display().to_string()),
             problem,
             hooks: found.into_iter().map(listed).collect(),
@@ -298,86 +301,105 @@ fn limit(pack: &Pack, registered: &[String]) -> Option<String> {
 }
 
 /// The packs' hooks as a session of `project` gets them; without one, as a
-/// session of the pack's own.
+/// session of the pack's own. A pack is a group of each harness that has the
+/// event of one of its hooks, with those; one that neither has is Claude's.
 fn pack_groups(
     data_dir: &Path,
     project: Option<&str>,
     registered: &[String],
     claude: &Claude,
+    codex: &Codex,
 ) -> Vec<HookGroup> {
+    use ProtocolFamily as Family;
     let (found, _) = packs::load(data_dir);
-    let plans = |pack| -> Vec<_> {
-        targets(project.or_else(|| packs::own_project(pack, registered)))
+    let mut groups = Vec::new();
+    for pack in found.iter().filter(|pack| !pack.hooks.is_empty()) {
+        let project = project.or_else(|| packs::own_project(pack, registered));
+        let plans: Vec<_> = targets(project)
             .into_iter()
             .map(|(place, target)| {
                 let plan = packs::plan(data_dir, &found, target, &BTreeSet::new());
-                (place, target, plan)
+                let ours = |i: &PackItem| i.kind == PackKind::Hook && i.pack == pack.id;
+                // The plan lists a pack's hooks in its own order.
+                let items: Vec<_> = plan.items.into_iter().filter(ours).collect();
+                (place, target, items)
             })
-            .collect()
-    };
-    let off = claude.off(false);
-    found
-        .iter()
-        .filter(|pack| !pack.hooks.is_empty())
-        .map(|pack| {
-            let plans = plans(pack);
-            let hooks = pack
-                .hooks
-                .iter()
-                .enumerate()
-                .map(|(at, hook)| {
-                    let event = packs::claude_event(&hook.event);
-                    let note = if !pack.enabled {
-                        Some(packs::OFF.to_string())
-                    } else if !packs::trusted(pack) {
-                        Some("来源还没有确认".to_string())
+            .collect();
+        let waits = if !pack.enabled {
+            Some(packs::OFF.to_string())
+        } else if !packs::trusted(pack) {
+            Some("来源还没有确认".to_string())
+        } else {
+            None
+        };
+        for (family, harness, other) in [
+            (
+                Family::Claude,
+                "claude",
+                "这一行是给 Claude 的，给 Codex 的另有一行",
+            ),
+            (
+                Family::Codex,
+                "codex",
+                "这一行是给 Codex 的，给 Claude 的另有一行",
+            ),
+        ] {
+            // What the user's settings stop here, in a session that is direct
+            // and in one with an Agent configuration.
+            let off = |managed| match (family, managed) {
+                (Family::Claude, _) => claude.off(managed),
+                (_, false) if codex.feature_off() => Some(FEATURE_OFF.to_string()),
+                _ => None,
+            };
+            let listed = |(at, hook): (usize, &PackHook)| {
+                let event = pack_hooks::event_in(family, &hook.event);
+                if event.is_none() && family != Family::Claude {
+                    return None;
+                }
+                let run = |(place, target, items): &(&str, Target, Vec<PackItem>)| {
+                    let item = items.get(at)?;
+                    let listed_there = target.family != family
+                        && pack_hooks::event_in(target.family, &hook.event).is_some();
+                    let verdict = if listed_there {
+                        Err(other.to_string())
+                    } else if !item.ready {
+                        Err(item.basis.clone())
                     } else {
-                        off.clone()
+                        off(target.managed).map_or(Ok(item.basis.clone()), Err)
                     };
-                    ListedHook {
-                        event: cut(event.unwrap_or(&hook.event), TEXT_CHARS),
-                        matcher: event.and_then(packs::claude_matcher).map(str::to_string),
-                        command: cut(&shown(&hook.command), COMMAND_CHARS),
-                        enabled: pack.enabled && off.is_none(),
-                        note: join_notes(note, limit(pack, registered)),
-                        runs: plans
-                            .iter()
-                            .filter_map(|(place, target, plan)| {
-                                // The plan lists a pack's hooks in its own order.
-                                let item = plan
-                                    .items
-                                    .iter()
-                                    .filter(|i| i.kind == PackKind::Hook && i.pack == pack.id)
-                                    .nth(at)?;
-                                let direct =
-                                    target.family == ProtocolFamily::Claude && !target.managed;
-                                let stopped = off.as_ref().filter(|_| direct && item.ready);
-                                Some(HookRun {
-                                    place: place.to_string(),
-                                    runs: item.ready && stopped.is_none(),
-                                    why: cut(stopped.unwrap_or(&item.basis), TEXT_CHARS),
-                                })
-                            })
-                            .collect(),
-                    }
+                    Some(HookRun {
+                        place: place.to_string(),
+                        runs: verdict.is_ok(),
+                        why: cut(&verdict.unwrap_or_else(|why| why), TEXT_CHARS),
+                    })
+                };
+                let note = waits.clone().or_else(|| off(false));
+                Some(ListedHook {
+                    event: cut(event.unwrap_or(&hook.event), TEXT_CHARS),
+                    matcher: pack_hooks::matcher(hook).map(|m| cut(&m, TEXT_CHARS)),
+                    command: cut(&shown(&hook.command), COMMAND_CHARS),
+                    enabled: pack.enabled && (off(false).is_none() || off(true).is_none()),
+                    note: join_notes(note, limit(pack, registered)),
+                    runs: plans.iter().filter_map(run).collect(),
                 })
-                .collect();
-            HookGroup {
+            };
+            let hooks: Vec<_> = pack.hooks.iter().enumerate().filter_map(listed).collect();
+            if hooks.is_empty() {
+                continue;
+            }
+            let file = packs::dir(data_dir).join(&pack.id).join(packs::MANIFEST);
+            groups.push(HookGroup {
                 source: HookSource::Pack,
-                harness: "claude".into(),
+                harness: harness.into(),
                 title: pack.name.clone(),
-                path: Some(
-                    packs::dir(data_dir)
-                        .join(&pack.id)
-                        .join(packs::MANIFEST)
-                        .display()
-                        .to_string(),
-                ),
+                pack: Some(pack.id.clone()),
+                path: Some(file.display().to_string()),
                 problem: None,
                 hooks,
-            }
-        })
-        .collect()
+            });
+        }
+    }
+    groups
 }
 
 // ── Claude Code ─────────────────────────────────────────────────────────
@@ -461,6 +483,7 @@ impl<'a> Claude<'a> {
             source: HookSource::Plugin,
             harness: "claude".into(),
             title: title.into(),
+            pack: None,
             path,
             problem,
             hooks,
@@ -560,6 +583,8 @@ impl<'a> Claude<'a> {
 
 // ── Codex ───────────────────────────────────────────────────────────────
 
+const FEATURE_OFF: &str = "Codex 的 hooks 功能关着";
+
 const CODEX_EVENTS: [&str; 14] = [
     "PreModelRequest",
     "PostModelRequest",
@@ -649,7 +674,7 @@ impl<'a> Codex<'a> {
     fn listed(&self, file: &File, hook: Handler, refused: bool, source: HookSource) -> ListedHook {
         let state = self.state(&file.path, &hook);
         let turned_off = if self.feature_off() {
-            Some("Codex 的 hooks 功能关着")
+            Some(FEATURE_OFF)
         } else if state.and_then(|s| s.get("enabled")?.as_bool()) == Some(false) {
             Some("在 Codex 里关掉了")
         } else {
@@ -691,7 +716,7 @@ impl<'a> Codex<'a> {
     /// What the user decided about a hook: `hooks.state."<file>:<event>:<group>:<hook>"`.
     fn state(&self, file: &Path, hook: &Handler) -> Option<&Value> {
         let states = self.config.value.pointer("/hooks/state")?;
-        let event = snake_case(&hook.event);
+        let event = pack_hooks::snake_case(&hook.event);
         let (group, at) = hook.at;
         [Some(file.to_path_buf()), file.canonicalize().ok()]
             .into_iter()
@@ -753,6 +778,7 @@ impl<'a> Codex<'a> {
                     source: HookSource::User,
                     harness: "codex".into(),
                     title: title.into(),
+                    pack: None,
                     path: Some(path),
                     problem: None,
                     hooks: vec![hook],
@@ -796,6 +822,7 @@ impl<'a> Codex<'a> {
             source: HookSource::Plugin,
             harness: "codex".into(),
             title: "Codex 插件".into(),
+            pack: None,
             path: Some(cache.display().to_string()),
             problem: Some(format!(
                 "{} 带了 Hook，这里列不出 Codex 插件的；在 Codex 里用 /hooks 看",
@@ -814,18 +841,6 @@ fn has_unknown_kind(events: &Value) -> bool {
             "command" | "mcp_tool" | "prompt" | "agent"
         )
     })
-}
-
-/// `PreToolUse` as Codex's state keys write it: `pre_tool_use`.
-fn snake_case(event: &str) -> String {
-    let mut out = String::new();
-    for c in event.chars() {
-        if c.is_ascii_uppercase() && !out.is_empty() {
-            out.push('_');
-        }
-        out.push(c.to_ascii_lowercase());
-    }
-    out
 }
 
 #[cfg(test)]

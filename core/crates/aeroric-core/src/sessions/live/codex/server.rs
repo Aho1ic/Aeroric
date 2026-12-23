@@ -12,7 +12,7 @@ use parking_lot::Mutex;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
-use super::map::version_supported;
+use super::map::{server_version, version_supported};
 use super::rpc::{ChildGuard, Inbound, RpcClient, Transport};
 use crate::sessions::live::now_ms;
 
@@ -31,6 +31,8 @@ pub const SERVER_IDLE_MS: u64 = 5 * 60_000;
 pub struct Connection {
     pub client: Arc<RpcClient>,
     pub epoch: u64,
+    /// The version Codex gave in the handshake, when it could be read.
+    pub version: Option<(u64, u64)>,
 }
 
 struct Running {
@@ -86,12 +88,19 @@ impl CodexServer {
         let epoch = self.epoch.fetch_add(1, Ordering::Relaxed) + 1;
         tokio::spawn(route(Arc::downgrade(self), epoch, inbound));
         let info = json!({"clientInfo": {"name": "aeroric", "title": "Aeroric", "version": env!("CARGO_PKG_VERSION")}});
-        if let Err(error) = client.request("initialize", info).await {
-            self.record_crash(now_ms());
-            return Err(format!("Codex 握手失败：{error}"));
-        }
+        let version = match client.request("initialize", info).await {
+            Ok(answer) => server_version(&answer),
+            Err(error) => {
+                self.record_crash(now_ms());
+                return Err(format!("Codex 握手失败：{error}"));
+            }
+        };
         let _ = client.notify("initialized", json!({}));
-        let connection = Connection { client, epoch };
+        let connection = Connection {
+            client,
+            epoch,
+            version,
+        };
         *running = Some(Running {
             connection: connection.clone(),
             _guard: guard,

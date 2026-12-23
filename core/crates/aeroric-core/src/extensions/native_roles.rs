@@ -79,10 +79,9 @@ pub fn name(target: Target, role: &Role) -> String {
 }
 
 fn yaml_quoted(text: &str) -> String {
-    let escaped = text
+    let escaped = super::packs::header_line(text)
         .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\n', " ");
+        .replace('"', "\\\"");
     format!("\"{escaped}\"")
 }
 

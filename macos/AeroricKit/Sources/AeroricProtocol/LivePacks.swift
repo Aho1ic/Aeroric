@@ -75,8 +75,63 @@ public enum LivePackScope: Equatable, Sendable {
 public struct LivePackHook: Equatable, Sendable {
     public var event: String
     public var command: String
+    /// The tools an event about a tool is limited to, "Bash|Edit".
+    public var matcher: String?
+    /// Nil: the harness's own limit.
+    public var timeoutSecs: Int?
 
-    public init(event: String, command: String = "") { self.event = event; self.command = command }
+    public init(event: String, command: String = "", matcher: String? = nil, timeoutSecs: Int? = nil) {
+        self.event = event; self.command = command; self.matcher = matcher; self.timeoutSecs = timeoutSecs
+    }
+
+    static func decode(_ value: JSONValue) -> LivePackHook? {
+        value["event"]?.stringValue.map {
+            LivePackHook(event: $0, command: value["command"]?.stringValue ?? "", matcher: value["matcher"]?.stringValue,
+                         timeoutSecs: value["timeoutSecs"]?.numberText.flatMap { Int($0) })
+        }
+    }
+}
+
+/// A hook of the user's own, as `packs.saveHook` takes it.
+public struct LiveOwnHook: Equatable, Sendable {
+    /// Nil for a new one.
+    public var id: String?
+    public var name: String
+    public var events: [String]
+    public var matcher: String?
+    public var command: String
+    public var timeoutSecs: Int?
+
+    public init(id: String? = nil, name: String, events: [String], matcher: String? = nil, command: String,
+                timeoutSecs: Int? = nil) {
+        self.id = id; self.name = name; self.events = events; self.matcher = matcher
+        self.command = command; self.timeoutSecs = timeoutSecs
+    }
+
+    public var fields: [String: JSONValue] {
+        var fields: [String: JSONValue] = ["name": .string(name), "events": .array(events.map { .string($0) }),
+                                           "command": .string(command)]
+        if let id { fields["id"] = .string(id) }
+        if let matcher { fields["matcher"] = .string(matcher) }
+        if let timeoutSecs { fields["timeoutSecs"] = .number(String(timeoutSecs)) }
+        return fields
+    }
+}
+
+/// Something of a plugin that was not brought in, and why.
+public struct LiveLeftOut: Equatable, Sendable {
+    /// As `LivePackItem.kind`, or what else it is.
+    public var kind: String
+    public var name: String
+    public var reason: String
+
+    public init(kind: String, name: String, reason: String) { self.kind = kind; self.name = name; self.reason = reason }
+
+    static func decodeAll(_ value: JSONValue?) -> [LiveLeftOut] {
+        (value?.arrayValue ?? []).map {
+            LiveLeftOut(kind: $0["kind"]?.stringValue ?? "", name: $0["name"]?.stringValue ?? "", reason: $0["reason"]?.stringValue ?? "")
+        }
+    }
 }
 
 public struct LivePack: Equatable, Sendable, Identifiable {
@@ -97,12 +152,19 @@ public struct LivePack: Equatable, Sendable, Identifiable {
     public var roles: [String]
     public var commands: [String]
     public var hooks: [LivePackHook]
+    /// Set for a plugin that was installed, not a folder with a `pack.json`.
+    public var version: String?
+    /// For one from Git: the branch or tag asked for updates.
+    public var reference: String?
+    public var leftOut: [LiveLeftOut]
 
     public init(id: String, name: String, description: String = "", sourceKind: String = "local",
                 sourceOrigin: String = "aeroric", revision: String? = nil, confirmed: Bool = true,
                 enabled: Bool = true, projects: [String]? = nil, skills: [String] = [],
                 servers: [LivePackServer] = [], roles: [String] = [], commands: [String] = [],
-                hooks: [LivePackHook] = []) {
+                hooks: [LivePackHook] = [], version: String? = nil, reference: String? = nil,
+                leftOut: [LiveLeftOut] = []) {
+        self.version = version; self.reference = reference; self.leftOut = leftOut
         self.id = id; self.name = name; self.description = description
         self.sourceKind = sourceKind; self.sourceOrigin = sourceOrigin; self.revision = revision
         self.confirmed = confirmed; self.enabled = enabled; self.projects = projects
@@ -124,15 +186,18 @@ public struct LivePack: Equatable, Sendable, Identifiable {
                         skills: (f["skills"]?.arrayValue ?? []).compactMap(\.stringValue),
                         servers: (f["mcpServers"]?.arrayValue ?? []).compactMap(LivePackServer.decode),
                         roles: names("roles", "id"), commands: names("commands", "name"),
-                        hooks: (f["hooks"]?.arrayValue ?? []).compactMap { hook in
-                            hook["event"]?.stringValue.map {
-                                LivePackHook(event: $0, command: hook["command"]?.stringValue ?? "")
-                            }
-                        })
+                        hooks: (f["hooks"]?.arrayValue ?? []).compactMap(LivePackHook.decode),
+                        version: f["version"]?.stringValue, reference: source["reference"]?.stringValue,
+                        leftOut: LiveLeftOut.decodeAll(f["leftOut"]))
     }
 
     /// A server the user added in Aeroric (editable on the page).
     public var isOwnServer: Bool { sourceKind == "local" && sourceOrigin == "aeroric" && servers.count == 1 }
+
+    /// A hook the user added in Aeroric: shown as a hook, never as a pack.
+    public var isOwnHook: Bool {
+        sourceKind == "local" && sourceOrigin == "aeroric" && servers.isEmpty && !hooks.isEmpty
+    }
 
     /// A server added on its own, by the user or from a project's `.mcp.json`:
     /// shown as a server, never as a pack. A folder brought in stays a pack
@@ -168,10 +233,13 @@ public struct LivePackView: Equatable, Sendable, Identifiable {
     public var pack: LivePack
     public var trusted: Bool
     public var places: [LivePackPlace]
+    /// The version of a plugin that is kept to go back to: its commit, or its
+    /// own number. Nil when there is none.
+    public var previous: String?
     public var id: String { pack.id }
 
-    public init(pack: LivePack, trusted: Bool, places: [LivePackPlace] = []) {
-        self.pack = pack; self.trusted = trusted; self.places = places
+    public init(pack: LivePack, trusted: Bool, places: [LivePackPlace] = [], previous: String? = nil) {
+        self.pack = pack; self.trusted = trusted; self.places = places; self.previous = previous
     }
 }
 
@@ -199,7 +267,8 @@ public struct LivePackOverview: Equatable, Sendable {
                                                ready: item["ready"]?.boolValue ?? false, basis: item["basis"]?.stringValue ?? "")
                               })
             }
-            return LivePackView(pack: pack, trusted: entry["trusted"]?.boolValue ?? false, places: places)
+            return LivePackView(pack: pack, trusted: entry["trusted"]?.boolValue ?? false, places: places,
+                                previous: entry["previous"]?.stringValue)
         }
         let broken = (value["broken"]?.arrayValue ?? []).map {
             (folder: $0["folder"]?.stringValue ?? "", reason: $0["reason"]?.stringValue ?? "")

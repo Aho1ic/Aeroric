@@ -38,6 +38,15 @@ pub fn prepare(
     }
 }
 
+/// The plugin of a Claude session with an Agent configuration: the packs' hooks
+/// open to `project`. A failure is logged and the session starts without them.
+pub fn prepare_hooks(context: &CoreContext, project: Option<&str>) -> Option<PathBuf> {
+    skills::claude_hooks_plugin(context.paths.data_dir(), project).unwrap_or_else(|reason| {
+        eprintln!("[aeroric] hooks not given to claude: {reason}");
+        None
+    })
+}
+
 pub fn register_builtin_skill_services(set: &mut ServiceSet, context: Arc<CoreContext>) {
     set.register("builtinSkills.list", blocking(&context, list));
     set.register("builtinSkills.setEnabled", blocking(&context, set_enabled));

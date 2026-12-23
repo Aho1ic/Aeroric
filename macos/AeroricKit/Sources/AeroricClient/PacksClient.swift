@@ -10,6 +10,9 @@ public struct PacksClient: Sendable {
         self.connection = connection
     }
 
+    /// The same host's `plugins.*`.
+    public var plugins: PluginsClient { PluginsClient(connection: connection) }
+
     public func list() async throws -> LivePackOverview {
         let frame = try await connection.request("packs.list", params: .object([:]))
         return LivePackOverview.decode(frame.result)
@@ -22,6 +25,13 @@ public struct PacksClient: Sendable {
         var params: [String: JSONValue] = ["server": server.json, "replace": .bool(replacing)]
         if let scope { params["scope"] = scope.json }
         _ = try await connection.request("packs.saveServer", params: .object(params))
+    }
+
+    /// Add a hook of the user's own (a pack of its own), or with an `id` change it.
+    public func saveHook(_ hook: LiveOwnHook, scope: LivePackScope?) async throws {
+        var params = hook.fields
+        if let scope { params["scope"] = scope.json }
+        _ = try await connection.request("packs.saveHook", params: .object(params))
     }
 
     /// Which projects' sessions get the pack.
@@ -77,6 +87,40 @@ public struct PacksClient: Sendable {
             "packs.addServers",
             params: .object(["source": source.json, "names": .array(names.map { .string($0) })]))
         return LiveServersAdded.decode(frame.result)
+    }
+}
+
+/// `plugins.*` (2026-12-23): installing plugins written for Claude Code.
+public struct PluginsClient: Sendable {
+    let connection: HostConnection
+
+    public init(connection: HostConnection) {
+        self.connection = connection
+    }
+
+    /// Reads the source without installing any of it. From Git the host takes
+    /// up to two minutes; the wait here is longer, so its answer is the one shown.
+    public func preview(_ source: LivePluginSource, runID: String) async throws -> LivePluginPreview {
+        let frame = try await connection.request("plugins.preview",
+                                                 params: .object(["source": source.json, "runId": .string(runID)]),
+                                                 timeout: .seconds(150))
+        return LivePluginPreview.decode(frame.result)
+    }
+
+    /// Installs, or updates to, exactly what was previewed.
+    public func install(_ preview: LivePluginPreview, scope: LivePackScope?) async throws {
+        var params: [String: JSONValue] = ["previewId": .string(preview.previewID), "contentHash": .string(preview.contentHash)]
+        if let scope { params["scope"] = scope.json }
+        _ = try await connection.request("plugins.install", params: .object(params))
+    }
+
+    /// Back to the version before.
+    public func rollBack(id: String) async throws {
+        _ = try await connection.request("plugins.rollBack", params: .object(["id": .string(id)]))
+    }
+
+    public func cancel(runID: String) async throws {
+        _ = try await connection.request("plugins.cancel", params: .object(["runId": .string(runID)]))
     }
 }
 

@@ -162,14 +162,15 @@ fn tools_and_skills_follow_the_launch() {
 /// The rows a launch does not exercise. Each `Yes` here rests on a driver
 /// test: Claude's `Task`/`Agent` mapping (`claude/map_tests.rs`), Codex's
 /// `collabAgentToolCall` (`codex/driver_tests.rs`), OMP's subscription
-/// at start and lifecycle mapping (`omp/driver_tests.rs`, `omp/map_tests.rs`).
+/// at start and lifecycle mapping (`omp/driver_tests.rs`, `omp/map_tests.rs`),
+/// the hooks both CLIs are given (`extensions/pack_hooks_tests.rs`).
 #[test]
 fn the_untried_surfaces_are_the_drivers_facts() {
     use SupportState::{No, Yes};
     let row = |family, feature| support(family, Place::Local, feature).state;
     let expect = [
-        (ProtocolFamily::Claude, [Yes, No, Yes, No]),
-        (ProtocolFamily::Codex, [Yes, No, Yes, No]),
+        (ProtocolFamily::Claude, [Yes, Yes, Yes, No]),
+        (ProtocolFamily::Codex, [Yes, Yes, Yes, No]),
         (ProtocolFamily::Omp, [Yes, No, Yes, No]),
         (ProtocolFamily::Dsh, [No, No, No, No]),
     ];

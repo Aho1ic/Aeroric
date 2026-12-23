@@ -33,6 +33,7 @@ use crate::services::ok;
 
 pub const LIST_METHOD: &str = "packs.list";
 pub const SAVE_SERVER_METHOD: &str = "packs.saveServer";
+pub const SAVE_HOOK_METHOD: &str = "packs.saveHook";
 pub const IMPORT_METHOD: &str = "packs.import";
 pub const SET_ENABLED_METHOD: &str = "packs.setEnabled";
 pub const SET_CONFIRMED_METHOD: &str = "packs.setConfirmed";
@@ -77,6 +78,7 @@ pub fn register_pack_services(
     set.register(PLUGINS_METHOD, at_home(plugins));
     set.register(LIST_METHOD, at_home(list));
     set.register(SAVE_SERVER_METHOD, blocking(&context, save_server));
+    set.register(SAVE_HOOK_METHOD, blocking(&context, save_hook));
     set.register(IMPORT_METHOD, blocking(&context, import));
     set.register(SET_ENABLED_METHOD, blocking(&context, set_enabled));
     set.register(SET_CONFIRMED_METHOD, blocking(&context, set_confirmed));
@@ -84,7 +86,7 @@ pub fn register_pack_services(
     set.register(REMOVE_METHOD, blocking(&context, remove));
 }
 
-fn blocking(
+pub(crate) fn blocking(
     context: &Arc<CoreContext>,
     run: impl Fn(Request, Arc<CoreContext>) -> Frame + Send + Sync + 'static,
 ) -> Handler {
@@ -107,7 +109,7 @@ fn invalid(request: &Request, message: &str) -> Frame {
     failure(request.id.clone(), ErrorCode::InvalidArgument, message)
 }
 
-fn done(request: &Request, result: Result<Value, String>) -> Frame {
+pub(crate) fn done(request: &Request, result: Result<Value, String>) -> Frame {
     match result {
         Ok(value) => ok(request, value),
         Err(message) => failure(request.id.clone(), ErrorCode::InvalidArgument, &message),
@@ -160,6 +162,19 @@ fn save_server(request: Request, context: Arc<CoreContext>) -> Frame {
             &registered,
         )
     });
+    done(&request, result.map(|pack| json!({ "pack": pack })))
+}
+
+/// `packs.saveHook {id?, name, events, matcher?, command, timeoutSecs?, scope?}`
+/// → `{pack}`: add a hook of the user's own, or with `id` replace that one. It
+/// stays on or off, and without `scope` for the projects it had.
+fn save_hook(request: Request, context: Arc<CoreContext>) -> Frame {
+    let hook: pack_store::OwnHook = match read(&request) {
+        Ok(hook) => hook,
+        Err(frame) => return *frame,
+    };
+    let result = project_ids(&context)
+        .and_then(|registered| pack_store::save_hook(context.paths.data_dir(), hook, &registered));
     done(&request, result.map(|pack| json!({ "pack": pack })))
 }
 
@@ -240,7 +255,7 @@ fn remove(request: Request, context: Arc<CoreContext>) -> Frame {
     done(&request, result)
 }
 
-fn read<T: DeserializeOwned>(request: &Request) -> Result<T, Box<Frame>> {
+pub(crate) fn read<T: DeserializeOwned>(request: &Request) -> Result<T, Box<Frame>> {
     serde_json::from_value(request.params.clone()).map_err(|_| {
         Box::new(invalid(
             request,
@@ -249,7 +264,7 @@ fn read<T: DeserializeOwned>(request: &Request) -> Result<T, Box<Frame>> {
     })
 }
 
-fn reply<T: Serialize>(request: &Request, result: Result<T, String>) -> Frame {
+pub(crate) fn reply<T: Serialize>(request: &Request, result: Result<T, String>) -> Frame {
     done(
         request,
         result.and_then(|value| serde_json::to_value(value).map_err(|e| e.to_string())),
@@ -258,7 +273,7 @@ fn reply<T: Serialize>(request: &Request, result: Result<T, String>) -> Frame {
 
 /// The login shell is the user's: it is asked only about their own home, and
 /// never about one a test made up.
-fn is_users(home: &Path) -> bool {
+pub(crate) fn is_users(home: &Path) -> bool {
     aeroric_core::settings::home_dir().as_deref() == Some(home)
 }
 
@@ -273,7 +288,7 @@ fn user_homes(home: &Path) -> UserHomes {
 }
 
 /// The ids of the registered projects.
-fn project_ids(context: &CoreContext) -> Result<Vec<String>, String> {
+pub(crate) fn project_ids(context: &CoreContext) -> Result<Vec<String>, String> {
     let projects = aeroric_core::storage::load_projects(context).map_err(|e| e.to_string())?;
     let ids = projects
         .iter()

@@ -57,7 +57,7 @@ Aeroric 是面向 AI coding agent 的原生任务管理器：在 Mac 上管理�
 
 ## 文档地图
 
-- `docs/subsystems/`：各子系统现状（[core](subsystems/core.md)、[宿主与 CLI](subsystems/host-and-cli.md)、[Agent 驱动](subsystems/agents.md)、[Agent 能力契约](subsystems/agent-capabilities.md)、[macOS App](subsystems/macos-app.md)、[iOS 伴随端](subsystems/ios-companion.md)、[远程与推送](subsystems/remote.md)）
+- `docs/subsystems/`：各子系统现状（[core](subsystems/core.md)、[宿主与 CLI](subsystems/host-and-cli.md)、[Agent 驱动](subsystems/agents.md)、[Agent 能力契约](subsystems/agent-capabilities.md)、[安装插件](subsystems/plugins.md)、[macOS App](subsystems/macos-app.md)、[iOS 伴随端](subsystems/ios-companion.md)、[远程与推送](subsystems/remote.md)）
 - `docs/cookbook/`：[构建与验证](cookbook/build-and-verify.md)、[签名与分发](cookbook/release-and-signing.md)、[参照项目许可登记](cookbook/reference-provenance.md)
 - [`docs/remote-public-access.md`](remote-public-access.md)：远程访问安全指南（relay 部署者必读）
 - [`docs/backlog.md`](backlog.md)：产品能力候选库

@@ -72,7 +72,7 @@
       "event-replay-rust@host": 3,
       "executor-pty-rust@host": 3,
       "extensions-contract-rust@extensions": 7,
-      "extensions-ui-unit@extensions": 31,
+      "extensions-ui-unit@extensions": 40,
       "external-protocols-core-rust@external-protocols": 13,
       "external-protocols-macos-swift@external-protocols": 13,
       "file-history-rust@editor": 7,
@@ -3137,8 +3137,8 @@
             "ExtensionsPageTests"
           ],
           "parse": "swift",
-          "minCases": 31,
-          "$note": "2026-12-22 扩展页四个标签：记住标签、测试与取消、迟到的答复不算数、带进来的预览与添加、不占用别的服务器的名字、只给选中的项目、网址类服务器的文字、请求头的值没有了怎么办、表单各栏的朗读名字、Hook 与插件的读取、各处文字。接替 P8-01 的 ExtensionStoreTests（5 例），它测的视图从未接入，已随视图删除。",
+          "minCases": 40,
+          "$note": "2026-12-22 扩展页四个标签：记住标签、测试与取消、迟到的答复不算数、带进来的预览与添加、不占用别的服务器的名字、只给选中的项目、网址类服务器的文字、请求头的值没有了怎么办、表单各栏的朗读名字、Hook 与插件的读取、各处文字。接替 P8-01 的 ExtensionStoreTests（5 例），它测的视图从未接入，已随视图删除。 2026-12-23 版面重做：一条命令一行、按时机排，图标跟着名字走，常用服务器填得进表单。 自己添加 Hook 与安装插件：表单填出什么、先看再装、停掉的读取不算数、一条命令在两家合成一行。",
           "timeoutMs": 900000
         }
       ]

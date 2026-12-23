@@ -68,10 +68,10 @@ Status: proposed
 **第 8 步 · 看见自己的 Hook**（中，只读）——2026-12-22 已实现，见同一篇。
 - 按来源分组：你自己的、插件的、项目的、能力包的；写事件、开没开、Codex 信不信任、有没有问题，以及哪类会话会跑它。不在 Aeroric 里改。
 
-**第 9 步 · 自己加 Hook**（中，先验证）
+**第 9 步 · 自己加 Hook**（中，先验证）——2026-12-23 已实现，见 [自己添加 Hook](../../implemented/feature/2026-12-23-own-hooks.md)。
 - 先在隔离目录里各跑一次真实的 Claude 和 Codex 会话，看 Hook 到底跑不跑（[H1 第二步](../../implemented/feature/2026-11-20-h1-pending-checks-settled.md)里仍是 NOT RUN）。跑得通的那家才给表单；OMP 和 DSH 照旧写明原因。
 
-**第 10 步 · 插件**（大，分两次）
+**第 10 步 · 插件**（大，分两次）——2026-12-23 已实现，见 [安装 Claude Code 格式的插件](../../implemented/feature/2026-12-23-install-claude-plugins.md)。
 - 先支持导入标准的 Claude Code 插件文件夹：导入前列出会加什么、什么不支持、会运行哪些命令；预览之后文件夹变过就要重看。
 - 再支持从 Git 地址装，钉在一个提交上；更新时命令、服务器、Hook 有变化就要重新确认，旧版本留着可以退回。
 
@@ -82,7 +82,7 @@ Status: proposed
 
 ## 要用户定的
 
-用户 2026-12-22 定了第 1 个：扩展页分四个标签，由我规划并按规划实现。第 2、4 个按下面的推荐写进了规划（[扩展页](../../implemented/feature/2026-12-22-extensions-page-four-tabs.md)、[按事件触发](../../implemented/feature/2026-12-22-automation-fires-on-events.md)），用户没有逐条确认。第 3、5 个还没定。
+用户 2026-12-22 定了第 1 个：扩展页分四个标签，由我规划并按规划实现。第 2、4 个按下面的推荐写进了规划（[扩展页](../../implemented/feature/2026-12-22-extensions-page-four-tabs.md)、[按事件触发](../../implemented/feature/2026-12-22-automation-fires-on-events.md)），用户没有逐条确认。第 3、5 个用户 2026-12-23 同意了。
 
 1. **放在哪？** ➡️ 扩展页分四个标签：技能、MCP 服务器、Hook、插件；能力包搬过去，Agent 配置里留一个链接。
 2. **能不能读（从不写）Claude、Codex 和项目里的 MCP、Hook 配置？** ➡️ 能，只在点“导入”或打开 Hook 标签时读。（第 6、8 步）

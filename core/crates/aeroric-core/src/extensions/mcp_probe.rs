@@ -392,7 +392,7 @@ fn start(server: &PackServer, env: &BTreeMap<String, String>, home: &Path) -> Re
 }
 
 /// The server's process group; what is left of it is killed when this drops.
-struct Group(Option<u32>);
+pub(super) struct Group(pub(super) Option<u32>);
 
 impl Group {
     #[cfg(unix)]
