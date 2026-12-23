@@ -615,6 +615,10 @@ pub fn settle_orphaned_sessions(
                 INTERRUPTED_BY_FIELD.to_string(),
                 Value::String(HOST_RESTART.to_string()),
             );
+        }
+        // 2026-12-22: a session settled `failed` for an earlier turn's reason
+        // was cut all the same; its last turn did not fail on its own.
+        if let Some(updated) = next.iter_mut().find(|r| r.id() == Some(task_id)) {
             let mut cuts: Vec<Value> = updated
                 .get(HOST_RESTARTS_FIELD)
                 .and_then(Value::as_array)
@@ -1429,6 +1433,14 @@ mod tests {
         let cuts = next[0].0[HOST_RESTARTS_FIELD].as_array().unwrap();
         assert_eq!(cuts.len(), HOST_RESTARTS_KEPT);
         assert_eq!(cuts.last(), Some(&json!(999)));
+
+        // One settled `failed` for an earlier turn's reason keeps when too.
+        let records = vec![task(json!({ "failureReason": "API Error: 401" }))];
+        let (next, _) = settle_orphaned_sessions(&records, &|_| true, 700);
+        let row = &next[0].0;
+        assert_eq!(row["status"], json!("failed"));
+        assert_eq!(row["completedAt"], json!(700));
+        assert_eq!(row[HOST_RESTARTS_FIELD], json!([700]));
 
         // A session with a driver is not an orphan and keeps its status.
         let (_, none) = settle_orphaned_sessions(&[task(json!({}))], &|_| false, 1);

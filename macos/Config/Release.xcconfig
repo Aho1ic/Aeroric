@@ -1,0 +1,14 @@
+// The build people download (scripts/native/release.mjs). Optimised like
+// ReleaseLocal; signing, hardened runtime and entitlements are not here, they
+// belong to that script.
+#include "ReleaseLocal.xcconfig"
+
+// The public id is not decided yet. While it ends in .dev the release script
+// makes rehearsals only. It names the data directory and carries the system's
+// permissions, so it cannot change after the first public release.
+AERORIC_APP_BUNDLE_ID = com.aeroric.native.dev
+
+// The host and cua-driver are built for Apple silicon only.
+ARCHS = arm64
+DEBUG_INFORMATION_FORMAT = dwarf-with-dsym
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = AERORIC_RELEASE

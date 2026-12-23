@@ -32,6 +32,8 @@ Status: implemented
 
 ### 检查（`AeroricClientTests/ClientMethodNamesTests.swift`，进 `swift test`）
 
+> 2026-12-22 起，Mac 端的名字对照生成的 `methods.schema.json`，它由宿主用例保证等于真注册的方法，见 [方法表](../architecture/2026-11-18-contract-surface-backfill.md)；下面“Rust 源码里出现过”的做法只用于手机端。
+
 - 读 `macos/AeroricKit/Sources` 和 `ios/AeroricCompanionKit/Sources` 下所有 `.swift`，取 `request(`、`call(`、`requestRaw(`、`stream(`、`subscribe(` 后面第一个字符串字面量里带点的方法名。插值的名字（如 `"discussion.\(action)"`）跳过。
 - 读 `core/crates/*/src` 下所有 `.rs` 里带点的字符串字面量（`register("…")`、`service_ctx!("…")`、`*_METHOD` 常量都在其中）。
 - 每个 Swift 方法名都必须出现在 Rust 那一侧；对不上的列出"方法名（文件名）"。

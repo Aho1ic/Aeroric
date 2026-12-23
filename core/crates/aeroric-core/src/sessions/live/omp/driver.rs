@@ -24,8 +24,8 @@ use crate::sessions::live::update::{
     PendingQuestion, PermissionSendState, PlanEntry, SessionUpdateKind, TurnEndReason,
 };
 use crate::sessions::live::{
-    answer_not_written, now_ms, Answer, ConfigChange, Decision, DriverError, LiveStatusSink,
-    PendingPermission, SessionDriver, SessionState, SharedLog, SlashCommand,
+    answer_not_written, now_ms, Activity, Answer, ConfigChange, Decision, DriverError,
+    LiveStatusSink, PendingPermission, SessionDriver, SessionState, SharedLog, SlashCommand,
     ANSWER_ENDED_WITH_CONNECTION, ANSWER_ENDED_WITH_TURN,
 };
 use crate::tasks::{ProtocolFamily, TaskStatus};
@@ -118,6 +118,7 @@ enum Command {
 struct Approval {
     approval: ToolApproval,
     view: PendingPermission,
+    asked_ms: u64,
     /// A2: an answer is on its way to the actor; a second one is refused.
     claimed: bool,
     /// A2: the user answered at least once.
@@ -420,14 +421,21 @@ impl SessionDriver for OmpSession {
         }
     }
 
-    fn idle_since_ms(&self) -> Option<u64> {
+    fn activity(&self) -> Activity {
         let state = self.state.lock();
-        (state.alive
-            && state.active_turn.is_none()
-            && state.pending.is_empty()
-            && state.questions.is_empty()
-            && state.settled)
-            .then_some(state.idle_since)
+        let turn = state.active_turn.is_some();
+        if !state.alive && !turn {
+            return Activity::NotOpen;
+        }
+        let pending = state.pending.iter().map(|p| p.asked_ms);
+        let asked = pending
+            .chain(state.questions.iter().map(|q| q.asked_at_ms))
+            .max();
+        match asked {
+            Some(at) if state.settled => Activity::Asking(at),
+            None if !turn && state.settled => Activity::IdleSince(state.idle_since),
+            _ => Activity::Working,
+        }
     }
 
     fn suspend(&self) {
@@ -1097,6 +1105,7 @@ impl Actor {
             self.state.lock().pending.push(Approval {
                 approval,
                 view,
+                asked_ms: now_ms(),
                 claimed: false,
                 tried: false,
             });

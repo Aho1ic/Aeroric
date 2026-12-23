@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// Overhaul M1 navigation column: glass sidebar with codeg-style navigation
-/// (新会话 / 搜索 / 自动化 / 任务), the project → session tree with capsule
+/// (新会话 / 搜索 / 任务 / 自动化), the project → session tree with capsule
 /// hover, and a footer with settings and the connection state. Tool surfaces
 /// (Git, 数据库, IDE …) live in the toolbar's “更多” menu and ⌘K.
 ///
@@ -37,6 +37,7 @@ public struct ProjectSidebar: View {
     @State private var managingProject: SidebarItem?
     @State private var renameText = ""
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
     /// Window-local status filter. Presentation only; never a host query.
     @State private var filter: SidebarStatusFilter = .all
     /// Tags (2026-10-29): the library, the window-local tag filter (one tag,
@@ -249,13 +250,6 @@ public struct ProjectSidebar: View {
             }
             .help("新会话（⌘N）")
             .accessibilityIdentifier("sidebar.new-session")
-            HoverCapsuleRow(selected: false, height: shell.navigationRowHeight, action: {}) {
-                NavigationLabel(systemImage: "bolt", title: "自动化") { ComingSoonBadge() }
-                    .opacity(0.55)
-            }
-            .disabled(true)
-            .help("自动化：即将支持")
-            .accessibilityIdentifier("sidebar.automations")
             ForEach(workItems) { item in
                 HoverCapsuleRow(selected: selection == item.id, height: shell.navigationRowHeight,
                                 action: { selection = item.id }) {
@@ -337,7 +331,7 @@ public struct ProjectSidebar: View {
                             Image(systemName: "xmark").font(.system(size: 8, weight: .bold))
                         }
                         .font(.system(size: AeroricType.caption - 1, weight: .medium))
-                        .foregroundStyle(ProjectColor.color(tag.color) ?? AeroricColor.accent)
+                        .foregroundStyle(contrast.isHigh ? AeroricColor.text : ProjectColor.color(tag.color) ?? AeroricColor.accent)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1)
                         .background((ProjectColor.color(tag.color) ?? AeroricColor.accent).opacity(0.16),

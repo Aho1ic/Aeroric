@@ -128,15 +128,20 @@ final class ScheduleTests: XCTestCase {
         XCTAssertEqual(decoded?.hoursRetryMs, 7)
     }
 
-    /// 常用模板: eight, each named with a prompt; a pre-check where it helps.
+    /// 常用模板: each named with a prompt; a pre-check where it helps, and
+    /// two that wait for something to happen.
     func testTheTemplatesAreComplete() {
-        XCTAssertEqual(ScheduleTemplate.all.count, 8)
-        XCTAssertEqual(Set(ScheduleTemplate.all.map(\.id)).count, 8)
+        XCTAssertEqual(ScheduleTemplate.all.count, 10)
+        XCTAssertEqual(Set(ScheduleTemplate.all.map(\.id)).count, 10)
+        XCTAssertEqual(ScheduleTemplate.all.compactMap(\.trigger), [.sessionDone, .newCommit])
         for template in ScheduleTemplate.all {
             XCTAssertFalse(template.name.isEmpty)
             XCTAssertGreaterThan(template.prompt.count, 20, template.id)
         }
         XCTAssertNotNil(ScheduleTemplate.all.first { $0.id == "review" }?.check)
+        // Its work is to edit files, with nobody there to say yes to each.
+        XCTAssertEqual(ScheduleTemplate.all.first { $0.id == "docs" }?.permissionMode, "auto_edit")
+        XCTAssertEqual(ScheduleTemplate.all.filter { $0.permissionMode != nil }.map(\.id), ["docs"])
     }
 
     /// 配额感知调度 (2026-11-14): a rule put off by the quota says so instead
@@ -172,10 +177,107 @@ final class ScheduleTests: XCTestCase {
         XCTAssertTrue(store.rules.isEmpty)
         XCTAssertEqual(service.calls, ["save 早报 true", "save 早报 false", "runNow sched-1", "delete sched-1"])
 
-        service.refuse = "给定时任务起个名字"
+        service.refuse = "给这条规则起个名字"
         let refused = await store.save(LiveScheduleRule())
         XCTAssertFalse(refused)
-        XCTAssertTrue(store.errorText?.contains("给定时任务起个名字") == true, store.errorText ?? "")
+        XCTAssertTrue(store.errorText?.contains("给这条规则起个名字") == true, store.errorText ?? "")
+    }
+
+    /// 2026-12-22: the mode a rule's sessions run in goes both ways; a rule
+    /// that never chose one sends none, and the host asks.
+    func testTheModeARulesSessionsRunInRoundTrips() {
+        var rule = LiveScheduleRule(id: "r1", name: "早报", projectId: "p1", agent: "codex", prompt: "看看")
+        XCTAssertNil(rule.json.fields["permissionMode"])
+        rule.permissionMode = "auto_edit"
+        XCTAssertEqual(LiveScheduleRule.decode(rule.json)?.permissionMode, "auto_edit")
+    }
+
+    /// 2026-12-22 按事件触发: a trigger round-trips with the repeat an older
+    /// host never fires; a kind this build does not know hides the rule.
+    func testATriggerRoundTripsAndNeverSendsATime() throws {
+        for trigger in LiveScheduleTrigger.allCases {
+            var rule = LiveScheduleRule(id: "s", name: "检查", projectId: "p", agent: "codex", prompt: "查",
+                                        repeatRule: .every(hours: 2, fromMs: 7))
+            XCTAssertNil(rule.json.fields["trigger"])
+            rule.trigger = trigger
+            XCTAssertEqual(rule.json.fields["trigger"], .object(["kind": .string(trigger.rawValue)]))
+            XCTAssertEqual(rule.json.fields["repeat"], LiveScheduleRepeat.once(atMs: 0).json)
+            let back = try XCTUnwrap(LiveScheduleRule.decode(rule.json))
+            XCTAssertEqual(back.trigger, trigger)
+            XCTAssertEqual(back.json, rule.json)
+        }
+        var newer = LiveScheduleRule(id: "s").json.fields
+        newer["trigger"] = .object(["kind": .string("prMerged")])
+        XCTAssertNil(LiveScheduleRule.decode(.object(newer)))
+    }
+
+    /// The row says what a rule waits for and no next time, unless a run was
+    /// put off; saving never sends that back.
+    func testARuleThatWaitsForEventsSaysSo() throws {
+        var fields = LiveScheduleRule(id: "s", name: "检查", enabled: true).json.fields
+        fields["trigger"] = .object(["kind": .string("sessionDone")])
+        let idle = try XCTUnwrap(LiveScheduleRule.decode(.object(fields)))
+        XCTAssertEqual(ScheduleText.when(idle), "会话做完时")
+        XCTAssertNil(ScheduleText.next(idle))
+        XCTAssertEqual(ScheduleText.when(LiveScheduleRule(repeatRule: .daily(minute: 540))), "每天 09:00")
+
+        fields["nextMs"] = .number("1800000060000")
+        for (reason, words) in [
+            ("quotaOut", "额度用完 · \(ScheduleText.date(1_800_000_060_000)) 后补跑"),
+            ("outsideHours", "不在活跃时段 · \(ScheduleText.date(1_800_000_060_000)) 补跑"),
+            ("limited", "今天到上限了 · \(ScheduleText.date(1_800_000_060_000)) 补跑"),
+            ("queued", "上一次还在跑 · 结束后补跑"),
+        ] {
+            fields["events"] = .object(["seenMs": .number("1"), "putOff": .object([
+                "reason": .string(reason), "sinceMs": .number("1"),
+            ])])
+            let held = try XCTUnwrap(LiveScheduleRule.decode(.object(fields)))
+            XCTAssertEqual(ScheduleText.next(held), words)
+            XCTAssertNil(held.json.fields["events"])
+        }
+        var off = idle
+        off.enabled = false
+        XCTAssertEqual(ScheduleText.next(off), "已停用")
+    }
+
+    /// The run says what fired it and names the sessions to open.
+    func testARunSaysWhatFiredIt() throws {
+        func run(_ event: JSONValue) throws -> LiveScheduleRun {
+            try XCTUnwrap(LiveScheduleRun.decode(.object([
+                "id": .string("r"), "outcome": .string("limited"), "retryMs": .number("9"), "event": event,
+            ])))
+        }
+        let done = try run(.object(["kind": .string("sessionDone"), "sessions": .array([
+            .object(["taskId": .string("t1"), "title": .string("修登录")]),
+        ])]))
+        XCTAssertEqual(done.event?.sessions, [.init(taskId: "t1", title: "修登录")])
+        XCTAssertEqual(done.event.map(ScheduleText.cause), "“修登录”做完了")
+        XCTAssertEqual(ScheduleText.outcome(done), "到了每天上限，第二天补跑")
+
+        let failed = try run(.object(["kind": .string("sessionFailed"), "moreSessions": .number("2"), "sessions": .array([
+            .object(["taskId": .string("t1"), "title": .string("修登录"), "why": .string("登录失效")]),
+            .object(["taskId": .string("t2"), "title": .string("把整个登录流程从头到尾重新写一遍再测")]),
+        ])]))
+        XCTAssertEqual(failed.event.map(ScheduleText.cause), "“把整个登录流程从头到尾重新写一…”等 4 个会话没跑成")
+        XCTAssertEqual(failed.event.map(ScheduleText.causeHelp), "修登录：登录失效\n把整个登录流程从头到尾重新写一遍再测")
+
+        let commits = try run(.object(["kind": .string("newCommit"), "commits": .array([
+            .object(["branch": .string("main"), "from": .string("aaaaaaaabb"), "to": .string("bbbbbbbbcc"), "count": .number("2")]),
+            .object(["branch": .string("side"), "to": .string("cccccccccc"), "count": .number("1")]),
+        ])]))
+        XCTAssertEqual(commits.event.map(ScheduleText.cause), "main 有 2 个新提交，side 有 1 个新提交")
+        XCTAssertEqual(commits.event.map(ScheduleText.causeHelp), "main：aaaaaaaa → bbbbbbbb\nside：cccccccc")
+        XCTAssertNil(LiveScheduleRun.decode(.object(["id": .string("r")]))?.event)
+        XCTAssertEqual(ScheduleText.outcome(LiveScheduleRun(id: "r", outcome: "limited")), "到了每天上限，跳过")
+    }
+
+    /// Each choice has one line that says when it fires, and its own rules.
+    func testEveryTriggerIsExplained() {
+        XCTAssertEqual(ScheduleEditorSheet.triggers.map(\.title), ["按时间", "会话做完", "会话没跑成", "有新提交"])
+        for trigger in LiveScheduleTrigger.allCases {
+            XCTAssertFalse(ScheduleText.explains(trigger).isEmpty)
+            XCTAssertNotEqual(ScheduleEditorSheet.rules(trigger), ScheduleEditorSheet.rules(nil))
+        }
     }
 
     /// 2026-11-22: a rule may run an Agent configuration with one of its

@@ -1,7 +1,8 @@
 import AeroricProtocol
 import Foundation
 
-/// `packs.*` (H6, 2026-11-21): the capability packs on the 能力包 page.
+/// `packs.*` (H6, 2026-11-21): the MCP servers and capability packs on the
+/// 扩展 page.
 public struct PacksClient: Sendable {
     let connection: HostConnection
 
@@ -14,9 +15,11 @@ public struct PacksClient: Sendable {
         return LivePackOverview.decode(frame.result)
     }
 
-    /// Add or change a server of the user's own (a pack of its own).
-    public func saveServer(_ server: LivePackServer) async throws {
-        _ = try await connection.request("packs.saveServer", params: .object(["server": server.json]))
+    /// Add a server of the user's own (a pack of its own), or with `replacing`
+    /// change the one of that name.
+    public func saveServer(_ server: LivePackServer, replacing: Bool) async throws {
+        _ = try await connection.request("packs.saveServer",
+                                         params: .object(["server": server.json, "replace": .bool(replacing)]))
     }
 
     /// Copy a pack folder in; it waits for the user to confirm its source.
@@ -37,5 +40,56 @@ public struct PacksClient: Sendable {
     /// Moves the pack's folder to the Trash.
     public func remove(id: String) async throws {
         _ = try await connection.request("packs.remove", params: .object(["id": .string(id)]))
+    }
+
+    /// Start the server, ask it for its tools, and stop it. The host gives it
+    /// 60 seconds; the wait here is longer, so its answer is the one shown.
+    public func testServer(pack: String, server: String, runID: String) async throws -> LiveServerTest {
+        let frame = try await connection.request(
+            "packs.testServer",
+            params: .object(["pack": .string(pack), "server": .string(server), "runId": .string(runID)]),
+            timeout: .seconds(80))
+        return LiveServerTest.decode(frame.result)
+    }
+
+    /// False: no such test is running.
+    public func cancelTest(runID: String) async throws -> Bool {
+        let frame = try await connection.request("packs.cancelTest", params: .object(["runId": .string(runID)]))
+        return frame.result["cancelled"]?.boolValue ?? false
+    }
+
+    /// The servers a source holds, with their keys masked.
+    public func previewServers(_ source: LiveServerSource) async throws -> LiveServerPreview {
+        let frame = try await connection.request("packs.previewServers", params: .object(["source": source.json]))
+        return LiveServerPreview.decode(frame.result)
+    }
+
+    /// Bring in the named servers; the host reads the source again for them.
+    public func addServers(_ source: LiveServerSource, names: [String]) async throws -> LiveServersAdded {
+        let frame = try await connection.request(
+            "packs.addServers",
+            params: .object(["source": source.json, "names": .array(names.map { .string($0) })]))
+        return LiveServersAdded.decode(frame.result)
+    }
+}
+
+/// `extensions.*` (2026-12-22): what only the 扩展 page reads.
+public struct ExtensionsClient: Sendable {
+    let connection: HostConnection
+
+    public init(connection: HostConnection) {
+        self.connection = connection
+    }
+
+    /// Every hook that may run by itself; a project adds its own.
+    public func hooks(projectID: String?) async throws -> [LiveHookGroup] {
+        var params: [String: JSONValue] = [:]
+        if let projectID { params["projectId"] = .string(projectID) }
+        return LiveHookGroup.decodeAll(try await connection.request("extensions.hooks", params: .object(params)).result)
+    }
+
+    /// The plugins installed in Claude Code.
+    public func plugins() async throws -> LivePluginList {
+        LivePluginList.decode(try await connection.request("extensions.plugins", params: .object([:])).result)
     }
 }

@@ -38,6 +38,11 @@ jobs:
           npm run verify-docs
           node --test scripts/native/verify-docs.test.mjs
 
+      - name: Test the native scripts
+        run: |
+          node --test scripts/native/resign-app.test.mjs
+          node --test scripts/native/{bundle,notices,release}.test.mjs
+
   checks:
     # Apple-only product (ADR-039): core, host and the Swift packages are
     # verified on macOS only.

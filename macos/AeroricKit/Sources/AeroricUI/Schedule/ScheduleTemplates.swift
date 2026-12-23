@@ -2,15 +2,20 @@ import AeroricProtocol
 import Foundation
 
 /// 2026-11-14 定时任务第二批: 常用模板. Picking one only fills the new rule's
-/// name, prompt, times and pre-check; everything stays editable. The list
+/// name, prompt, when it runs, permission and pre-check; everything stays editable. The list
 /// follows backlog A12's routine code work (codeg's automation templates).
 public struct ScheduleTemplate: Identifiable, Equatable, Sendable {
     public let id: String
     public let name: String
     public let systemImage: String
     public let repeatRule: LiveScheduleRepeat
+    /// 按事件触发: runs on this instead of at `repeatRule`'s times.
+    public var trigger: LiveScheduleTrigger?
     public let prompt: String
     public let check: String?
+    /// `auto_edit` for one that waits for events and edits files: nobody is
+    /// there to answer, and what happens meanwhile piles up. nil asks.
+    public var permissionMode: String?
 
     public static let all: [ScheduleTemplate] = [
         ScheduleTemplate(
@@ -52,5 +57,15 @@ public struct ScheduleTemplate: Identifiable, Equatable, Sendable {
             repeatRule: .weekly(weekdays: [1], minute: 9 * 60 + 30),
             prompt: "给项目做一次体检：构建和测试能不能通过、明显的技术债、过大的文件和函数、过时的文档，列出最值得处理的 5 件事和理由。只读，不要改代码。",
             check: nil),
+        ScheduleTemplate(
+            id: "after-session", name: "做完就检查", systemImage: "checkmark.bubble",
+            repeatRule: .daily(minute: 9 * 60), trigger: .sessionDone,
+            prompt: "下面列出的会话刚做完。对照它们的答复看代码里的改动：说做了的有没有真的做到，有没有漏掉的情况和明显的 bug，按严重程度列出，给出文件和行号。只读，不要改代码。",
+            check: nil),
+        ScheduleTemplate(
+            id: "docs", name: "更新文档", systemImage: "text.book.closed",
+            repeatRule: .daily(minute: 9 * 60), trigger: .newCommit,
+            prompt: "看下面列出的新提交改了什么，检查 README 和文档里有没有因此过时的地方，有就改对，并说明改了哪几处；没有就说没有，不要为了改而改。不要提交。",
+            check: nil, permissionMode: "auto_edit"),
     ]
 }

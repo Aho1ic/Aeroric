@@ -72,12 +72,18 @@ fn a_learned_skill_stays_between_candidate_and_default() {
 #[test]
 fn decisions_are_counted() {
     let (r, data) = rig();
-    r.note(RECALL, true);
-    r.note(RECALL, false);
-    r.note(RECALL, true);
+    r.note(RECALL, 1, true);
+    r.note(RECALL, 1, false);
+    r.note(RECALL, 1, true);
     let f = r.feature(RECALL);
     assert_eq!((f.checked, f.would), (3, 2));
     assert_eq!(r.features().len(), 1);
+    // What the old rule counted says nothing about the new one; the tier
+    // the user chose stays.
+    r.set(RECALL, Tier::Described, 1).unwrap();
+    r.note(RECALL, 2, false);
+    let f = r.feature(RECALL);
+    assert_eq!((f.checked, f.would, f.tier), (1, 0, Tier::Described));
     std::fs::remove_dir_all(&data).ok();
 }
 

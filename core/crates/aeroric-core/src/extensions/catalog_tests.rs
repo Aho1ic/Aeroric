@@ -259,3 +259,63 @@ fn each_launch_keeps_the_versions_it_had() {
     assert_eq!(harness_of("claude-code"), "claude");
     assert_eq!(harness_of("codex"), "codex");
 }
+
+/// 2026-12-22: what a capability pack brings is mounted, so it is listed and
+/// recorded too; its content counts in a rerun's fingerprint. A pack that is
+/// off says so and reaches no session; the user's own name wins.
+#[test]
+fn a_packs_skills_and_commands_are_listed_and_recorded() {
+    let (data, home, project) = (temp(), temp(), temp());
+    let pack = packs::dir(&data).join("team");
+    skill(&pack.join("skills/triage"), "分拣议题");
+    let write = |enabled: bool| {
+        std::fs::write(
+            pack.join(packs::MANIFEST),
+            serde_json::to_vec(&serde_json::json!({
+                "id": "team", "name": "团队包", "enabled": enabled,
+                "skills": ["triage", "gone"],
+                "commands": [{"name": "standup", "description": "写日报", "body": "写今天的日报"}],
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    };
+    write(true);
+    let of_pack = |list: Vec<SkillDefinition>| -> Vec<SkillDefinition> {
+        list.into_iter()
+            .filter(|s| s.source == SkillSource::Pack)
+            .collect()
+    };
+    let listed = of_pack(catalog(&data, Some(&project), Some(&home)));
+    let row = |id: &str| listed.iter().find(|s| s.id == id).unwrap().clone();
+    assert_eq!(listed.len(), 3);
+    assert!(row("triage").active && row("standup").active);
+    assert_eq!(row("triage").summary, "分拣议题");
+    assert_eq!(row("standup").summary, "写日报");
+    assert_eq!(row("triage").version, "能力包“团队包”");
+    assert!(!row("gone").active && row("gone").note.unwrap().contains("SKILL.md"));
+
+    let mounted = |harness: &str| {
+        plan(&data, harness, Some(&project), Some(&home))
+            .into_iter()
+            .filter(|s| s.reason == MountReason::Pack)
+            .map(|s| s.skill_id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(mounted("codex"), ["standup", "triage"]);
+    let before = fingerprint(&plan(&data, "codex", Some(&project), Some(&home)));
+    skill(&pack.join("skills/triage"), "分拣议题，换了写法");
+    let after = fingerprint(&plan(&data, "codex", Some(&project), Some(&home)));
+    assert_ne!(before, after);
+
+    skill(&home.join(".claude/skills/triage"), "我自己的");
+    assert_eq!(mounted("claude"), ["standup"]);
+    write(false);
+    assert!(mounted("codex").is_empty());
+    assert!(of_pack(catalog(&data, Some(&project), Some(&home)))
+        .iter()
+        .all(|s| !s.active && s.note.is_some()));
+    for dir in [&data, &home, &project] {
+        std::fs::remove_dir_all(dir).ok();
+    }
+}

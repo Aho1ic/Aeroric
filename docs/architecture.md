@@ -46,8 +46,8 @@ Aeroric 是面向 AI coding agent 的原生任务管理器：在 Mac 上管理�
 | 术语 | 含义 |
 |---|---|
 | 服务面 | RPC 方法名的前缀（`git`、`terminal`、`dsh`…），表示由哪个 core 服务实现 |
-| `twinAliases` | 旧 `remote_*`/`wsl_*` 命令名到"父方法 + target"的别名表，不属于方法面 |
-| 能力门控 | 方法声明 `requiresCapability`，由宿主声明能力，客户端不得自行推断 |
+| 方法表 | `aeroric-protocol/src/methods.rs`：宿主应答的每个方法一行，标明 App 的宿主提供（`product`），还是只有注入了对应端口的宿主才提供（`injected`）；契约由它生成，宿主和客户端的用例都和它比对 |
+| 能力 | 宿主在握手应答里通告的具名能力（如 `session.live`），客户端按它决定能不能用，不按系统或版本推断；宿主没有的方法答 `UNSUPPORTED_CAPABILITY` |
 | generation | 一个任务的某一次运行的序号，权威在 `task-operations.json` |
 | operation key | 调用方给的幂等键；同键重复投递是同一次尝试 |
 | 托管 home | `~/.aeroric/agent-homes/<family>`，Aeroric 读写的 Agent 配置目录；不是用户自己的 `~/.claude`、`~/.omp` |

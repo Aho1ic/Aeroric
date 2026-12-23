@@ -399,6 +399,6 @@
     }
   },
   "retryRule": "Never replay unknown/pending. Same identity plus same fingerprint returns the original receipt; a changed payload requires a new identity after explicit rejection.",
-  "source": "aeroric-protocol/src/submission.rs + docs/native/command-map.json nativeServices",
+  "source": "aeroric-protocol/src/submission.rs",
   "title": "aeroric-native-session-submission-v1"
 }

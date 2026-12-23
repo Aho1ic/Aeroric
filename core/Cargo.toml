@@ -45,6 +45,13 @@ pageant = { path = "../../dbx/vendor/pageant" }
 [profile.dev]
 debug = 0
 
+# Proc-macro libraries and build scripts stay on the build machine. A release
+# build strips them by default, and with Xcode 27 `strip` leaves a proc-macro
+# library that cannot be loaded: every crate with a derive then fails with
+# "can't find crate" (2026-12-22).
+[profile.release.build-override]
+strip = "none"
+
 [workspace.lints.clippy]
 too_many_arguments = "allow"
 large_enum_variant = "allow"

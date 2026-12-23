@@ -7,6 +7,7 @@ struct BubbleToneSettingsRow: View {
     @AppStorage(BubbleTone.customLightKey) private var customLight = ""
     @AppStorage(BubbleTone.customDarkKey) private var customDark = ""
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
 
     private var tone: BubbleTone { BubbleTone(rawValue: toneRaw) ?? .sky }
     private var dark: Bool { scheme == .dark }
@@ -18,7 +19,8 @@ struct BubbleToneSettingsRow: View {
                     ForEach(BubbleTone.allCases) { swatch($0) }
                 }
                 if tone == .custom { customPickers }
-                if !BubbleTone.readable(current, dark: dark) {
+                if !BubbleTone.readable(current, dark: dark, look: AeroricPalette.shared.look,
+                                        systemContrast: contrast == .increased) {
                     Label("这个颜色上的文字不够清楚", systemImage: "exclamationmark.circle")
                         .font(.system(size: AeroricType.caption))
                         .foregroundStyle(AeroricColor.warning)

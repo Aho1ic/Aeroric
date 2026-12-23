@@ -1,9 +1,9 @@
 {
-  "comment": "mutating request then authoritative snapshot response: revision 7 -> 8, generation created",
+  "comment": "mutating request then authoritative snapshot response: revision 7 -> 8, generation created. The envelope and the method name are normative; params and result only show where they go",
   "request": {
     "id": "req-1",
     "idempotencyKey": "op-1",
-    "method": "terminal.run_task",
+    "method": "task.run",
     "params": {
       "expectedRevision": "7",
       "projectId": "p",

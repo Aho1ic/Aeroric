@@ -305,6 +305,70 @@ fn approvals_map_both_ways() {
     );
 }
 
+/// 2026-12-22: a pack server's tool under 每次询问 — Codex asks through an
+/// elicitation, which used to be refused unseen. Only its own tool question
+/// becomes an approval; a server's question with fields does not.
+#[test]
+fn an_mcp_tool_is_approved_like_a_command() {
+    let asked = |meta: Value| {
+        json!({"threadId": "th", "turnId": "u1", "serverName": "linear", "mode": "form",
+            "message": "Allow the linear MCP server to run tool \"create_issue\"?",
+            "requestedSchema": {"type": "object", "properties": {}}, "_meta": meta})
+    };
+    let tool = asked(
+        json!({"codex_approval_kind": "mcp_tool_call", "persist": ["session", "always"],
+        "tool_name": "create_issue", "tool_params": {"title": "坏了"}}),
+    );
+    let Some(SessionUpdateKind::PermissionRequest {
+        kind,
+        summary,
+        options,
+        ..
+    }) = map_approval_request(ELICITATION, "9", &tool)
+    else {
+        panic!("an approval");
+    };
+    assert_eq!(kind, "mcpTool");
+    assert_eq!(summary, r#"linear · create_issue {"title":"坏了"}"#);
+    assert_eq!(options, ["allowOnce", "allowForSession", "deny"]);
+    let answer = |decision: &Decision| approval_response(ELICITATION, &tool, decision);
+    assert_eq!(
+        answer(&Decision::AllowOnce),
+        json!({"action": "accept", "content": {}})
+    );
+    assert_eq!(
+        answer(&Decision::AllowForSession),
+        json!({"action": "accept", "content": {}, "_meta": {"persist": "session"}})
+    );
+    assert_eq!(
+        answer(&Decision::Deny { reason: None }),
+        json!({"action": "decline"})
+    );
+
+    // Not offered to remember it, no such button; no tool named, Codex's words.
+    let once = asked(json!({"codex_approval_kind": "mcp_tool_call"}));
+    let Some(SessionUpdateKind::PermissionRequest {
+        summary, options, ..
+    }) = map_approval_request(ELICITATION, "9", &once)
+    else {
+        panic!("an approval");
+    };
+    assert_eq!(options, ["allowOnce", "deny"]);
+    assert!(
+        summary.starts_with("linear · Allow the linear"),
+        "{summary}"
+    );
+
+    let mut form = tool.clone();
+    form["requestedSchema"]["properties"] = json!({"team": {"type": "string"}});
+    let own = asked(json!(null));
+    let page = json!({"threadId": "th", "serverName": "linear", "mode": "url", "message": "登录",
+        "url": "https://example.com", "elicitationId": "e1"});
+    for question in [&form, &own, &page] {
+        assert!(map_approval_request(ELICITATION, "9", question).is_none());
+    }
+}
+
 #[test]
 fn policies_and_version_gate() {
     assert_eq!(codex_policy("ask").sandbox_mode, "workspace-write");

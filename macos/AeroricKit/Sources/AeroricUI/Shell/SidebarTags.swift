@@ -175,13 +175,16 @@ struct TagChips: View {
 
 struct TagChip: View {
     let tag: TagRecord
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         let tint = ProjectColor.color(tag.color) ?? AeroricColor.accent
         Text(tag.name)
             .font(.system(size: AeroricType.caption - 1, weight: .medium))
             .lineLimit(1)
-            .foregroundStyle(tint)
+            // The eight tag colours are fixed; in high contrast the words are
+            // plain text and the capsule keeps the colour.
+            .foregroundStyle(contrast.isHigh ? AeroricColor.text : tint)
             .padding(.horizontal, 6)
             .padding(.vertical, 1)
             .background(tint.opacity(0.16), in: Capsule(style: .continuous))

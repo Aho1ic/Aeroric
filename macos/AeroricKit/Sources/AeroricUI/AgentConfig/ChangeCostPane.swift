@@ -148,7 +148,7 @@ public enum GatewayText {
         case "delegation": "委派"
         case "discussion": "讨论"
         case "rerun": "重跑"
-        case "schedule": "定时任务"
+        case "schedule": "自动化"
         case "unattributed": "不属于任何会话"
         case "memory": "记忆整理"
         case "wiki": "Wiki 模块说明"

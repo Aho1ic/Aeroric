@@ -1,5 +1,5 @@
 use super::*;
-use crate::sessions::live::codex::fake::{until, Sink};
+use crate::sessions::live::codex::fake::{asking, until, Sink};
 use std::time::Duration;
 
 /// omp's end of one launched process.
@@ -196,6 +196,7 @@ async fn an_allow_for_session_grant_is_reanswered_after_a_restart() {
     peer.send(json!({"type": "tool_execution_start", "toolCallId": "call_9", "toolName": "bash", "args": {"command": "npm test"}}));
     peer.send(ask.clone());
     wait_status(&h.sink, TaskStatus::InputRequired).await;
+    assert!(asking(h.session.activity()));
     let pending = h.session.snapshot().pending;
     assert_eq!(
         (pending[0].kind.as_str(), pending[0].summary.as_str()),
@@ -380,6 +381,7 @@ async fn an_unsettled_session_stays_up_and_its_own_turn_has_a_boundary() {
     peer.state(json!([])).await;
     wait_status(&h.sink, TaskStatus::Done).await;
     assert_eq!(h.session.idle_since_ms(), None, "async work pending");
+    assert_eq!(h.session.activity(), Activity::Working);
     let started = h
         .sink
         .update_types()

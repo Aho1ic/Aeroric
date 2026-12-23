@@ -100,6 +100,9 @@ pub struct Feature {
     /// Of those, times it would have fired.
     #[serde(default)]
     pub would: u64,
+    /// The rule those were decided by; a new one starts the count over.
+    #[serde(default)]
+    pub rule: u32,
 }
 
 impl Feature {
@@ -110,6 +113,7 @@ impl Feature {
             history: Vec::new(),
             checked: 0,
             would: 0,
+            rule: 0,
         }
     }
 }
@@ -235,9 +239,13 @@ impl Rollout {
         })
     }
 
-    /// One decision of a behaviour: whether it would have fired.
-    pub fn note(&self, id: &str, would: bool) {
+    /// One decision of a behaviour under its `rule`: whether it would have
+    /// fired.
+    pub fn note(&self, id: &str, rule: u32, would: bool) {
         let _ = self.change(id, |f| {
+            if f.rule != rule {
+                (f.rule, f.checked, f.would) = (rule, 0, 0);
+            }
             f.checked += 1;
             f.would += u64::from(would);
             Ok(())

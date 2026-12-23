@@ -12,7 +12,7 @@ core 的终端流中回放与活流是同一机制：`TerminalService` 持有每
 - 协议 `reason` 在 core 四值（`compacted`/`unknownStream`/`cursorBeyondStream`/`unitsNotAnchorable`）之外拆出 `notStarted`（已登记未产出，客户端挂起等待，不得判死）与 `evicted`（无可重放）。
 - `evicted` 与 `read_task_terminal_history` 分工固定：前者是"这一代无可重放"，后者是跨代历史转录；收到 `evicted` 不得把历史转录塞进屏幕缓冲冒充重放。
 - 控制租约：`terminal.acquire_control`（顶替任何旧持有者，返回 `{ticket, supersededTicket?}`）与 `terminal.release_control`（过期票据静默成功）。
-- `plan_replay` 声明 `requiresCapability: "terminal.replay"`；宿主不声明时客户端得到 `UNSUPPORTED_CAPABILITY` 并显示降级提示。租约方法不设能力门控。
+- 装了终端回放的宿主在握手应答里通告能力 `terminal.replay`；没有通告时客户端显示降级提示，调用 `plan_replay` 得到 `UNSUPPORTED_CAPABILITY`。租约方法不设能力门控。
 - 轮询节奏是客户端私事，协议不定义；字节环容量决定落后多远会被重置。
 
 ## Alternatives considered

@@ -9,9 +9,10 @@ use aeroric_protocol::ProtocolFamily;
 use serde::Serialize;
 
 use super::packs::{self, Target};
+use super::{mcp, secret_text};
 
-/// What a masked environment value reads as; saving it back keeps the old one.
-pub const MASK: &str = "••••••••";
+/// What a masked key reads as; saving it back keeps the old one.
+pub use super::mcp::MASK;
 
 /// Where a pack the user wrote in Aeroric comes from.
 pub const OWN_KIND: &str = "local";
@@ -44,7 +45,7 @@ pub struct PlaceItems {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PackView {
-    /// The manifest, environment values masked.
+    /// The manifest, its keys masked.
     pub pack: Pack,
     pub trusted: bool,
     /// Every item at each of the six places.
@@ -65,11 +66,76 @@ pub struct Overview {
     pub broken: Vec<Broken>,
 }
 
+/// The pack as the page shows it, without its keys. One still waiting to be
+/// confirmed shows what it runs as it is written, and hides only variables
+/// named as keys: text made to look like a key could hide a command from the
+/// user who is about to allow it.
 fn masked(mut pack: Pack) -> Pack {
+    let confirmed = packs::trusted(&pack);
     for server in &mut pack.mcp_servers {
-        server.env = super::mcp::mask_env(&server.env);
+        if confirmed {
+            server.args = secret_text::mask_args(&server.args);
+            server.env = mcp::mask_env(&server.env);
+            continue;
+        }
+        for (key, value) in server.env.iter_mut() {
+            if !value.is_empty() && mcp::names_a_secret(key) {
+                *value = MASK.to_string();
+            }
+        }
+    }
+    if confirmed {
+        for hook in &mut pack.hooks {
+            hook.command = secret_text::mask_command(&hook.command);
+        }
     }
     pack
+}
+
+/// The arguments the page sent back, with the keys of `old` in place of their
+/// masks. A masked argument is known by how it reads, and by the one before it
+/// when nothing but the mask is left of it.
+fn args_with_keys(args: Vec<String>, old: &[String]) -> Result<Vec<String>, String> {
+    if !args.iter().any(|arg| mcp::looks_masked(arg)) {
+        return Ok(args);
+    }
+    fn places(args: &[String]) -> Vec<(Option<&str>, &str)> {
+        let before = std::iter::once(None).chain(args.iter().map(|arg| Some(arg.as_str())));
+        before
+            .zip(args)
+            .map(|(before, arg)| (before.filter(|_| arg == MASK), arg.as_str()))
+            .collect()
+    }
+    let shown = secret_text::mask_args(old);
+    let (shown, sent) = (places(&shown), places(&args));
+    sent.iter()
+        .enumerate()
+        .map(|(at, place)| {
+            if !mcp::looks_masked(place.1) {
+                return Ok(place.1.to_string());
+            }
+            let held: Vec<&String> = shown
+                .iter()
+                .zip(old)
+                .filter(|(there, _)| *there == place)
+                .map(|(_, arg)| arg)
+                .collect();
+            let like_it = |places: &[(Option<&str>, &str)]| {
+                places.iter().filter(|there| *there == place).count()
+            };
+            // Several that read alike are told apart by their order.
+            let nth = if held.windows(2).all(|two| two[0] == two[1]) {
+                0
+            } else if like_it(&sent) == held.len() {
+                like_it(&sent[..at])
+            } else {
+                held.len()
+            };
+            held.get(nth)
+                .map(|arg| arg.to_string())
+                .ok_or_else(|| "参数里的 •••••••• 对不上原来的密钥，要重新填".to_string())
+        })
+        .collect()
 }
 
 /// Every pack with what each place would be given, as the plan decides it.
@@ -127,37 +193,49 @@ fn write(data_dir: &Path, pack: &Pack) -> Result<(), String> {
 }
 
 /// An MCP server the user adds in Aeroric: a pack of its own, named after
-/// it, trusted because the user wrote it. Saving one that exists replaces
-/// it; an environment value left masked keeps what it was.
-pub fn save_server(data_dir: &Path, server: PackServer) -> Result<Pack, String> {
+/// it, trusted because the user wrote it. Only with `replace` is one that
+/// exists saved over; a key left masked keeps what it was.
+pub fn save_server(data_dir: &Path, server: PackServer, replace: bool) -> Result<Pack, String> {
     let name = server.name.trim().to_string();
     let dir = pack_dir(data_dir, &name)?;
     let existing = read(data_dir, &name).ok();
     if let Some(pack) = &existing {
+        // The disk does not tell `GitHub` from `github`.
+        if pack.id != name {
+            return Err(format!("已经有 {} 了，名字不分大小写", pack.id));
+        }
         if pack.source.kind != OWN_KIND || pack.source.origin != OWN_ORIGIN {
             return Err(format!(
                 "已有一个叫 {name} 的能力包，不是在这里添加的服务器"
             ));
         }
+        if !replace {
+            return Err(format!("已经有叫 {name} 的服务器了"));
+        }
     } else if dir.exists() {
         return Err(format!("{} 已存在", dir.display()));
     }
-    let old_env = existing
+    let old = existing
         .as_ref()
-        .and_then(|p| p.mcp_servers.first())
-        .map(|s| s.env.clone())
+        .and_then(|pack| pack.mcp_servers.first())
+        .cloned()
         .unwrap_or_default();
     let mut server = PackServer {
         name: name.clone(),
         command: server.command.trim().to_string(),
+        args: args_with_keys(server.args, &old.args)?,
         ..server
     };
     for (key, value) in server.env.iter_mut() {
-        if value == MASK {
-            *value = old_env.get(key).cloned().unwrap_or_default();
+        if !mcp::looks_masked(value) {
+            continue;
         }
+        *value = match old.env.get(key) {
+            Some(held) if *value == MASK || *value == *held => held.clone(),
+            _ => return Err(format!("{key} 的值要重新填：找不到它原来的值")),
+        };
     }
-    super::mcp::validate_server(&server.name, &server.command, &server.env)?;
+    mcp::validate_server(&server.name, &server.command, &server.env)?;
     let pack = Pack {
         id: name.clone(),
         name: name.clone(),
@@ -174,6 +252,54 @@ pub fn save_server(data_dir: &Path, server: PackServer) -> Result<Pack, String> 
     };
     write(data_dir, &pack)?;
     Ok(masked(pack))
+}
+
+/// A server brought in from a project's `.mcp.json`: a pack of its own, whose
+/// source is that file. Others can change the file in the repository, so its
+/// command runs only after the user confirms it.
+pub(super) fn add_project_server(
+    data_dir: &Path,
+    server: PackServer,
+    file: &Path,
+) -> Result<(), String> {
+    let dir = pack_dir(data_dir, &server.name)?;
+    if dir.exists() {
+        return Err(format!("{} 已存在", dir.display()));
+    }
+    mcp::validate_server(&server.name, &server.command, &server.env)?;
+    let pack = Pack {
+        id: server.name.clone(),
+        name: server.name.clone(),
+        source: PackSource {
+            kind: OWN_KIND.into(),
+            origin: file.to_string_lossy().into_owned(),
+            revision: None,
+        },
+        confirmed: false,
+        enabled: true,
+        mcp_servers: vec![server],
+        ..Pack::default()
+    };
+    write(data_dir, &pack)
+}
+
+/// The saved server the 测试 button starts, keys unmasked. Testing runs its
+/// command, so a pack whose source is not confirmed is refused.
+pub fn server_to_test(data_dir: &Path, id: &str, name: &str) -> Result<PackServer, String> {
+    let pack = read(data_dir, id)?;
+    if !packs::trusted(&pack) {
+        return Err(format!(
+            "“{}”的来源还没有确认：测试会运行它的命令，先确认来源",
+            pack.name
+        ));
+    }
+    let server = pack
+        .mcp_servers
+        .into_iter()
+        .find(|server| server.name == name)
+        .ok_or_else(|| format!("“{}”里没有服务器 {name}", pack.name))?;
+    mcp::validate_server(&server.name, &server.command, &server.env)?;
+    Ok(server)
 }
 
 /// Copy a pack folder (holding `pack.json`) in. Its source becomes the

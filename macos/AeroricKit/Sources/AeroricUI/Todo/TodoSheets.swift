@@ -63,7 +63,7 @@ struct TodoEditorSheet: View {
                 .overlay {
                     Image(systemName: isNew ? "checklist" : "square.and.pencil")
                         .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(AeroricColor.onAccent)
                 }
                 .shadow(color: AeroricHue.iris.opacity(0.3), radius: 6, y: 3)
                 .accessibilityHidden(true)
@@ -181,6 +181,7 @@ struct TodoEditorSheet: View {
                 .buttonStyle(AeroricCapsuleButtonStyle(.tinted))
                 .keyboardShortcut(.cancelAction)
             Button(store.writing.contains(draft.id) ? "保存中…" : isNew ? "记下" : "保存") {
+                SteadyTextEditor.finishComposing()
                 Task {
                     store.errorText = nil
                     if await store.save(draft, from: editor) { onClose() }

@@ -130,6 +130,9 @@ struct NoteNodeView: View {
     let editing: Bool
     let onCommit: (String) -> Void
     @State private var draft = ""
+    /// What is on the card, letters still being composed included.
+    @State private var shown = ""
+    @State private var saved = false
     @State private var focusRequest = 0
 
     var body: some View {
@@ -140,16 +143,20 @@ struct NoteNodeView: View {
                 SteadyTextEditor(
                     text: $draft, fontSize: AeroricType.body, focusRequest: focusRequest, label: "便签",
                     identifier: "canvas.note.editor",
-                    onFocus: { inside in if !inside { onCommit(draft) } },
+                    onDisplay: { shown = $0 },
+                    onFocus: { inside in if !inside { commit() } },
                     onEscape: {
                         SteadyTextEditor.finishComposing()
-                        onCommit(draft)
+                        commit()
                         return true
                     })
                     .onAppear {
                         draft = node.content ?? ""
+                        shown = draft
+                        saved = false
                         focusRequest += 1
                     }
+                    .onDisappear(perform: commit)
             } else {
                 Text((node.content ?? "").isEmpty ? "双击编辑便签" : node.content ?? "")
                     .font(.system(size: AeroricType.body))
@@ -157,6 +164,15 @@ struct NoteNodeView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
         }
+    }
+
+    /// Esc, losing focus and the box going away all end one edit, which is
+    /// saved once. 2026-12-22: a box taken away reports no loss of focus, so
+    /// opening another note dropped this one's text.
+    private func commit() {
+        guard !saved else { return }
+        saved = true
+        onCommit(shown)
     }
 }
 

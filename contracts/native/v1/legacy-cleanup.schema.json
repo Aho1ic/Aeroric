@@ -163,6 +163,6 @@
     }
   },
   "order": "removeProfile → quarantineSidecar → quarantineWrapper → deleteOldSecrets; a failed step stops that entry as partial without rollback; apply again resumes it.",
-  "source": "aeroric-protocol/src/legacy_cleanup.rs + docs/native/command-map.json nativeServices",
+  "source": "aeroric-protocol/src/legacy_cleanup.rs",
   "title": "aeroric-native-legacy-agent-cleanup-v1"
 }

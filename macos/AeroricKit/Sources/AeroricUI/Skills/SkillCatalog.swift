@@ -89,7 +89,7 @@ public final class SkillCatalogBook {
 
 /// C7: the words the catalog and 会话信息 use.
 public enum SkillText {
-    public static let sources = ["builtin", "learned", "user", "plugin"]
+    public static let sources = ["builtin", "learned", "pack", "user", "plugin"]
 
     public static func source(_ source: String) -> String {
         switch source {
@@ -97,6 +97,7 @@ public enum SkillText {
         case "learned": "记忆沉淀"
         case "user": "你自己的目录"
         case "plugin": "Claude Code 插件"
+        case "pack": "能力包"
         default: source
         }
     }
@@ -107,6 +108,7 @@ public enum SkillText {
         case "learned": "由记忆里可信的经验沉淀、经你采纳的技能；在记忆页的技能提案里管理"
         case "user": "放在 Agent 自己的技能目录里，Agent 启动时自己读取；Aeroric 只读不改"
         case "plugin": "Claude Code 插件里的技能，由 Claude Code 自己加载，只给 Claude"
+        case "pack": "能力包带来的技能和命令；在“插件”里管理"
         default: ""
         }
     }
@@ -117,6 +119,7 @@ public enum SkillText {
         case "accepted": "你采纳的"
         case "userFolder": "你自己的目录"
         case "plugin": "Claude Code 插件"
+        case "pack": "能力包带来的"
         default: reason
         }
     }
@@ -174,7 +177,7 @@ public enum SkillText {
     }
 }
 
-/// C7: the 扩展 page — every skill an agent can be given, by source.
+/// C7: 扩展 → 技能 — every skill an agent can be given, by source.
 public struct SkillCatalogPage: View {
     @Bindable var book: SkillCatalogBook
     let projects: [(id: String, name: String)]
@@ -186,23 +189,20 @@ public struct SkillCatalogPage: View {
     }
 
     public var body: some View {
+        let project = ProjectScopePicker.known(book.projectID, in: projects)
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: AeroricSpace.m) {
-                Picker("项目", selection: $book.projectID) {
-                    Text("不看项目").tag(String?.none)
-                    ForEach(projects, id: \.id) { project in
-                        Text(project.name).tag(Optional(project.id))
-                    }
-                }
-                .fixedSize()
-                .help("选一个项目，把它自己的技能目录和项目专属的记忆技能也算进来")
-                TextField("搜索技能", text: $book.query)
-                    .textFieldStyle(.roundedBorder)
+                CapsuleField(systemImage: "magnifyingglass", placeholder: "搜索技能", text: $book.query, height: 28)
                     .frame(maxWidth: 240)
+                    .accessibilityIdentifier("skills.search")
+                ProjectScopePicker(projectID: $book.projectID, projects: projects,
+                                   help: "选一个项目，把它自己的技能目录和项目专属的记忆技能也算进来",
+                                   identifier: "skills.project")
                 Spacer()
                 if book.loading { ProgressView().controlSize(.small) }
-                Button("刷新") { Task { await book.load() } }
-                    .buttonStyle(AeroricCapsuleButtonStyle(.ghost, compact: true))
+                NativeIconButton(systemImage: "arrow.clockwise", label: "刷新", identifier: "skills.refresh") {
+                    Task { await book.load() }
+                }
             }
             .padding(.horizontal, AeroricSpace.xl)
             .padding(.vertical, AeroricSpace.m)
@@ -213,16 +213,21 @@ public struct SkillCatalogPage: View {
                     .padding(.horizontal, AeroricSpace.xl)
             }
             List {
+                // A heading is a row: a section's floats, with a line of its own
+                // across the page and the rows showing through it.
                 ForEach(book.groups, id: \.source) { group in
-                    Section {
-                        ForEach(group.skills) { skill in row(skill) }
-                    } header: {
-                        Text("\(SkillText.source(group.source)) · \(group.skills.count)")
-                            .help(SkillText.sourceHelp(group.source))
-                    }
+                    Text("\(SkillText.source(group.source)) · \(group.skills.count)")
+                        .font(AeroricType.sectionLabel())
+                        .foregroundStyle(AeroricColor.textSecondary)
+                        .padding(.top, group.source == book.groups.first?.source ? 0 : AeroricSpace.l)
+                        .help(SkillText.sourceHelp(group.source))
+                        .accessibilityAddTraits(.isHeader)
+                        .listRowSeparator(.hidden, edges: .top)
+                    ForEach(group.skills) { skill in row(skill) }
                 }
             }
             .listStyle(.inset)
+            .scrollContentBackground(.hidden)
             .overlay {
                 if book.groups.isEmpty && !book.loading {
                     AeroricEmptyState(systemImage: "puzzlepiece.extension",
@@ -231,7 +236,10 @@ public struct SkillCatalogPage: View {
                 }
             }
         }
-        .task(id: book.projectID) { await book.load() }
+        .task(id: project) {
+            book.projectID = project
+            await book.load()
+        }
         .accessibilityIdentifier("skills.catalog")
     }
 

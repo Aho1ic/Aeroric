@@ -1,6 +1,6 @@
 use super::*;
 use crate::sessions::live::acp::dialect::DSH;
-use crate::sessions::live::codex::fake::{until, Sink};
+use crate::sessions::live::codex::fake::{asking, until, Sink};
 use crate::sessions::live::update::ToolStatus;
 
 /// The agent's end of one launched process.
@@ -215,6 +215,7 @@ async fn a_turn_streams_asks_and_ends() {
         receipts(&h.sink),
         vec![("d1".to_string(), ReceiptOutcome::Delivered)]
     );
+    assert!(asking(h.session.activity()));
     let pending = h.session.snapshot().pending;
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].kind, "fileChange");

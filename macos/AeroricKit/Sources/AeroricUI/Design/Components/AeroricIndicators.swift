@@ -184,8 +184,8 @@ public struct HairlineDivider: View {
     public init(_ axis: Axis = .horizontal) { self.axis = axis }
 
     public var body: some View {
-        let color = contrast == .increased ? AeroricColor.separator4 : AeroricColor.separator2
-        let thickness: CGFloat = contrast == .increased ? 1 : 0.5
+        let color = contrast.isHigh ? AeroricColor.separator4 : AeroricColor.separator2
+        let thickness: CGFloat = contrast.isHigh ? 1 : 0.5
         switch axis {
         case .horizontal: color.frame(height: thickness)
         case .vertical: color.frame(width: thickness)

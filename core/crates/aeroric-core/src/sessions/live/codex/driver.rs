@@ -16,7 +16,7 @@ use tokio::sync::mpsc;
 
 use super::map::{
     approval_response, codex_policy, map_approval_request, map_notification, subagent_name,
-    TurnSignal, WARNING_METHODS,
+    TurnSignal, ELICITATION, WARNING_METHODS,
 };
 use super::rpc::{Inbound, RpcClient, RpcError};
 use super::server::{CodexServer, Connection, SERVER_EXITED};
@@ -24,7 +24,7 @@ use crate::sessions::live::update::{
     PermissionSendState, PlanEntry, SessionUpdateKind, ToolStatus, TurnEndReason,
 };
 use crate::sessions::live::{
-    answer_not_written, now_ms, ConfigChange, Decision, DriverError, LiveStatusSink,
+    answer_not_written, now_ms, Activity, ConfigChange, Decision, DriverError, LiveStatusSink,
     PendingPermission, SessionDriver, SessionState, SharedLog, SlashCommand,
     ANSWER_ENDED_WITH_CONNECTION, ANSWER_ENDED_WITH_TURN,
 };
@@ -65,6 +65,7 @@ struct Pending {
     method: String,
     params: Value,
     view: PendingPermission,
+    asked_ms: u64,
     /// The subagent thread that asked; `None` for the session's own thread.
     child: Option<String>,
     /// A2: an answer is on its way to the actor; a second one is refused.
@@ -256,8 +257,7 @@ impl SessionDriver for CodexSession {
         entry["tool_timeout_sec"] =
             json!(u64::from(aeroric_protocol::delegation::EXPERT_MINUTES) * 60 + 60);
         // CU 2026-10-31: under 每次询问 Codex asks before each MCP tool call
-        // (an `mcpServer/elicitation/request` Aeroric declined), so
-        // memory_recall came back "user rejected". These tools only touch
+        // (an `mcpServer/elicitation/request`). These tools only touch
         // Aeroric's own memory, board and delegations; the user approves
         // what a delegated child does in that child.
         entry["default_tools_approval_mode"] = json!("approve");
@@ -387,14 +387,40 @@ impl SessionDriver for CodexSession {
         }
     }
 
-    fn idle_since_ms(&self) -> Option<u64> {
+    fn activity(&self) -> Activity {
         let state = self.state.lock();
-        (state.subscribed
-            && state.active_turn.is_none()
-            && state.pending.is_empty()
-            && state.commands_running.is_empty()
-            && state.children.values().all(|c| c.turn.is_none()))
-        .then_some(state.idle_since)
+        let turn = state.active_turn.is_some();
+        if !state.subscribed && !turn {
+            return Activity::NotOpen;
+        }
+        let working: Vec<&String> = state
+            .children
+            .iter()
+            .filter(|(_, child)| child.turn.is_some())
+            .map(|(id, _)| id)
+            .collect();
+        if let Some(asked) = state.pending.iter().map(|p| p.asked_ms).max() {
+            // A command is an item from before it asks; a subagent that asks
+            // still has its turn.
+            let asks = |test: &dyn Fn(&Pending) -> bool| state.pending.iter().any(test);
+            let waits = (!turn || asks(&|p| p.child.is_none()))
+                && state
+                    .commands_running
+                    .iter()
+                    .all(|id| asks(&|p| p.view.tool_call_id.as_ref() == Some(id)))
+                && working
+                    .iter()
+                    .all(|id| asks(&|p| p.child.as_ref() == Some(id)));
+            return if waits {
+                Activity::Asking(asked)
+            } else {
+                Activity::Working
+            };
+        }
+        if turn || !state.commands_running.is_empty() || !working.is_empty() {
+            return Activity::Working;
+        }
+        Activity::IdleSince(state.idle_since)
     }
 
     fn suspend(&self) {
@@ -1126,12 +1152,30 @@ impl Actor {
                             method,
                             params,
                             view,
+                            asked_ms: now_ms(),
                             child,
                             claimed: false,
                             tried: false,
                         });
                         self.push(update);
                         self.status(TaskStatus::InputRequired, None);
+                    }
+                    // The server's own question (a form, a page to open):
+                    // Codex waits for an answer, and an error reads as a
+                    // broken client. Decline it, and say what was asked.
+                    None if method == ELICITATION => {
+                        if let Some(client) = self.client() {
+                            let _ = client.respond(&id, json!({"action": "decline"}));
+                        }
+                        let text = |key: &str| params.get(key).and_then(Value::as_str);
+                        self.push(SessionUpdateKind::Notice {
+                            level: "warning".into(),
+                            message: format!(
+                                "MCP 服务器 {} 要你填写或打开网页，Aeroric 还不支持，已替你拒绝：{}",
+                                text("serverName").unwrap_or("（没有名字）"),
+                                text("message").unwrap_or_default()
+                            ),
+                        });
                     }
                     None => {
                         if let Some(client) = self.client() {

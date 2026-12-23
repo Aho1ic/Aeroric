@@ -2,7 +2,7 @@
 
 Status: proposed
 
-2026-11-24 用户通过了这个方案。阶段 1，以及阶段 2–5 里不用改宿主的部分已实现，见 [设置界面重新设计：分组、搜索、平铺行、新页面](../../implemented/feature/2026-11-24-settings-redesign-first-cut.md)。
+2026-11-24 用户通过了这个方案。阶段 1，以及阶段 2–5 里不用改宿主的部分已实现，见 [设置界面重新设计：分组、搜索、平铺行、新页面](../../implemented/feature/2026-11-24-settings-redesign-first-cut.md)。外观的对比度、配色和预览也已实现，见 [外观：对比度和一套中性配色](../../implemented/feature/2026-12-22-appearance-contrast-and-presets.md)。
 
 ## Problem
 

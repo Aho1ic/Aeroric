@@ -73,7 +73,7 @@ Status: implemented
   - 验收结论（B3 的义务）还没有挂到版本上，只挂了检查。
 - **没做的部分**：
   - 方案的第二步：Context MCP 的 `artifact_list` / `artifact_read`，以及委派结果改为引用 `artifact_id@version`。
-  - 方案要求 `artifacts.*` 进 `contracts/native/v1/methods.schema.json`。没有照做：那份文件是旧命令表的迁移面，`turns.*`、`delegation.*` 等实时方法都不在里面；这里和它们一样，方法名常量放在 `aeroric-protocol/src/artifacts.rs`。
+  - 方案要求 `artifacts.*` 进 `contracts/native/v1/methods.schema.json`。没有照做：那份文件是旧命令表的迁移面，`turns.*`、`delegation.*` 等实时方法都不在里面；这里和它们一样，方法名常量放在 `aeroric-protocol/src/artifacts.rs`。2026-12-22 起那份文件由 [方法表](../architecture/2026-11-18-contract-surface-backfill.md) 生成，这些方法都在里面。
 - **验证**：
   - `artifacts_tests.rs` 新增 10 个测试：
     - 三个回合三版，每版按字节读回，并且都被引用钉住；

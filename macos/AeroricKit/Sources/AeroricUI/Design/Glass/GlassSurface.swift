@@ -18,15 +18,17 @@ public enum GlassRendering: Equatable, Sendable {
     /// System material (`NSVisualEffectView` / SwiftUI `Material`), the
     /// macOS 14–25 path and the DEBUG legacy preview.
     case material
-    /// Opaque fill: Reduce Transparency, or the user's classic preference.
+    /// Opaque fill: Reduce Transparency, high contrast, or the user's classic preference.
     case opaque
 }
 
 public enum GlassSurfacePolicy {
-    /// Reduce Transparency always wins, then the user's classic preference,
+    /// Reduce Transparency and high contrast always win (what shows through
+    /// glass has no contrast to promise), then the user's classic preference,
     /// then the OS capability (or the DEBUG preview that pretends it is absent).
-    public static func rendering(preference: SurfacePreference, reduceTransparency: Bool,
+    public static func rendering(preference: SurfacePreference, reduceTransparency: Bool, highContrast: Bool = false,
                                  liquidGlassAvailable: Bool, legacyPreview: Bool) -> GlassRendering {
+        if highContrast { return .opaque }
         if SurfaceChoice.resolve(preference: preference, reduceTransparency: reduceTransparency) == .classic {
             return .opaque
         }
@@ -83,44 +85,54 @@ struct GlassSurfaceModifier<S: InsettableShape>: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.legacySurfacePreview) private var legacyPreview
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.colorScheme) private var scheme
     @AppStorage("settings.surfacePreference") private var surfaceRawValue = SurfacePreference.glass.rawValue
 
     private var rendering: GlassRendering {
         GlassSurfacePolicy.rendering(
             preference: SurfacePreference(rawValue: surfaceRawValue) ?? .glass,
             reduceTransparency: reduceTransparency,
+            highContrast: contrast.isHigh,
             liquidGlassAvailable: GlassSurfacePolicy.liquidGlassAvailable,
             legacyPreview: legacyPreview
         )
     }
 
     func body(content: Content) -> some View {
-        Group {
-            switch rendering {
-            case .opaque:
-                content.background(opaqueFill, in: shape)
-            case .material:
-                content.background { materialBackground }
-            case .liquidGlass where role == .sidebar:
-                // 2026-10-27: a full-height glass column draws a dark rim and
-                // shadow along its edge (user report, twice). The system's
-                // sidebar material is what macOS 26 sidebars use themselves —
-                // the new look, without that seam.
-                content.background { materialBackground }
-            case .liquidGlass:
-                if #available(macOS 26, *) {
-                    content.glassEffect(.regular.tint(tint), in: shape)
-                } else {
-                    content.background { materialBackground }
+        surfaced(content)
+            .overlay {
+                if drawsEdge {
+                    shape.strokeBorder(contrast.isHigh ? AeroricColor.separator4 : AeroricColor.separator2,
+                                       lineWidth: contrast.isHigh ? 1 : 0.5)
+                        .allowsHitTesting(false)
                 }
             }
+    }
+
+    /// 2026-12-22: `rendering` picks what is drawn around the content, never a
+    /// branch the content sits in. A branch of its own made the content again
+    /// on a change of contrast or 材质, and the composer lost the word being
+    /// composed. Glass that is not wanted is `.identity`, which draws nothing.
+    @ViewBuilder private func surfaced(_ content: Content) -> some View {
+        // 2026-10-27: a full-height glass column draws a dark rim and shadow
+        // along its edge (user report, twice). The system's sidebar material
+        // is what macOS 26 sidebars use themselves — the new look, without
+        // that seam. A view's role never changes, so this branch is steady.
+        if #available(macOS 26, *), role != .sidebar {
+            content
+                .background { backdrop }
+                .glassEffect(rendering == .liquidGlass ? .regular.tint(tint) : .identity, in: shape)
+        } else {
+            content.background { backdrop }
         }
-        .overlay {
-            if drawsEdge {
-                shape.strokeBorder(contrast == .increased ? AeroricColor.separator4 : AeroricColor.separator2,
-                                   lineWidth: contrast == .increased ? 1 : 0.5)
-                    .allowsHitTesting(false)
-            }
+    }
+
+    /// What is drawn behind the content; the glass draws itself.
+    @ViewBuilder private var backdrop: some View {
+        switch rendering {
+        case .opaque: shape.fill(opaqueFill)
+        case .liquidGlass where role != .sidebar: EmptyView()
+        case .material, .liquidGlass: materialBackground
         }
     }
 
@@ -132,7 +144,7 @@ struct GlassSurfaceModifier<S: InsettableShape>: ViewModifier {
         case .sidebar:
             ZStack {
                 NativeMaterial.sidebar
-                AeroricColor.sidebar.opacity(0.4)
+                AeroricColor.sidebar.opacity(sidebarTint)
             }
         case .toolbar, .tabStrip:
             shape.fill(.bar).overlay(shape.fill(tint))
@@ -143,9 +155,16 @@ struct GlassSurfaceModifier<S: InsettableShape>: ViewModifier {
         }
     }
 
+    /// Over the system's own sidebar grey a thin tint hides which preset is
+    /// chosen; anything but the default gets a thicker one.
+    private var sidebarTint: Double {
+        let look = AeroricPalette.shared.look
+        return (scheme == .dark ? look.dark : look.light) == .standard ? 0.4 : 0.7
+    }
+
     private var tint: Color {
         switch role {
-        case .sidebar: AeroricColor.sidebar.opacity(0.4)
+        case .sidebar: AeroricColor.sidebar.opacity(sidebarTint)
         case .toolbar, .tabStrip: AeroricColor.canvas.opacity(0.2)
         case .floatingCard: AeroricColor.layer1.opacity(0.35)
         case .popover: AeroricColor.layer1.opacity(0.5)

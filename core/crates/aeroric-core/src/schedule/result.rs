@@ -101,7 +101,7 @@ fn check_node(node: &Value, at: &str) -> Result<(), String> {
 pub fn instruction(schema: &Value) -> String {
     let shown = serde_json::to_string_pretty(schema).unwrap_or_else(|_| schema.to_string());
     format!(
-        "\n\n这是一个要交结果的定时任务：在你最后一条回复里，用一个 ```json 代码块给出这次的结果，它必须符合下面的结构（JSON Schema）。Aeroric 会按它检查，不符合这次运行就记为失败。\n```json\n{shown}\n```"
+        "\n\n这次运行要交一个结果：在你最后一条回复里，用一个 ```json 代码块给出这次的结果，它必须符合下面的结构（JSON Schema）。Aeroric 会按它检查，不符合这次运行就记为失败。\n```json\n{shown}\n```"
     )
 }
 

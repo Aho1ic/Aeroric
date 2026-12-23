@@ -45,7 +45,7 @@ impl Kind {
         match self {
             Kind::FailedTask => "失败的任务",
             Kind::StuckDelivery => "卡住的投递",
-            Kind::FailedScheduleRun => "失败的定时运行",
+            Kind::FailedScheduleRun => "失败的自动化运行",
         }
     }
 }
@@ -309,8 +309,14 @@ fn read_deliveries(path: &Path) -> Result<Vec<Delivery>, String> {
 }
 
 fn scan_schedule(dir: &Path, since_ms: u64, report: &mut Report, groups: &mut Groups) {
-    let schedules = Schedules::open(dir);
-    for run in schedules.all_runs() {
+    let runs = match Schedules::open(dir).all_runs() {
+        Ok(runs) => runs,
+        Err(error) => {
+            report.unreadable.push(error);
+            return;
+        }
+    };
+    for run in runs {
         report.scanned.schedule_runs += 1;
         if run.at_ms < since_ms {
             continue;
@@ -334,14 +340,14 @@ fn scan_schedule(dir: &Path, since_ms: u64, report: &mut Report, groups: &mut Gr
 pub fn text(report: &Report) -> String {
     let s = &report.scanned;
     let mut out = format!(
-        "扫描了 {} 个项目、{} 个任务、{} 条投递、{} 次定时运行（只读，没有调用模型）。\n",
+        "扫描了 {} 个项目、{} 个任务、{} 条投递、{} 次自动化运行（只读，没有调用模型）。\n",
         s.projects, s.tasks, s.deliveries, s.schedule_runs
     );
     for line in &report.unreadable {
         out.push_str(&format!("读不了：{line}\n"));
     }
     if report.groups.is_empty() {
-        out.push_str("这段时间没有发现失败的任务、卡住的投递或失败的定时运行。\n");
+        out.push_str("这段时间没有发现失败的任务、卡住的投递或失败的自动化运行。\n");
         return out;
     }
     for group in &report.groups {

@@ -36,6 +36,9 @@ pub type Handler = Arc<
 #[derive(Default)]
 pub struct ServiceSet {
     methods: HashMap<String, Handler>,
+    /// Names registered while still taken: the first handler is gone. Read by
+    /// `tests/method_table.rs`, which wants none.
+    replaced: Vec<String>,
 }
 
 impl ServiceSet {
@@ -44,11 +47,26 @@ impl ServiceSet {
     }
 
     pub fn register(&mut self, method: &str, handler: Handler) {
-        self.methods.insert(method.to_string(), handler);
+        if self.methods.insert(method.to_string(), handler).is_some() {
+            self.replaced.push(method.to_string());
+        }
     }
 
     pub fn is_registered(&self, method: &str) -> bool {
         self.methods.contains_key(method)
+    }
+
+    /// Every method this host answers, sorted. The list a host must match is
+    /// `aeroric_protocol::methods`; only tests compare the two, because the app
+    /// ships a debug host and an assertion here would stop it at launch.
+    pub fn method_names(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = self.methods.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        names
+    }
+
+    pub fn replaced_names(&self) -> &[String] {
+        &self.replaced
     }
 
     /// C8 (2026-11-20): a registered handler, taken out to be wrapped.
@@ -274,6 +292,34 @@ pub struct HostWiring {
     pub quota_sampler: bool,
 }
 
+impl HostWiring {
+    /// What the host in the app gets. `serve` and `tests/method_table.rs` both
+    /// build it here, so the table's `Product` rows follow the app. The two
+    /// pieces that reach the real Mac are arguments: a test passes a fake
+    /// assertion and no sampler.
+    ///
+    /// `maintenance` stays out: fetching notices and replacing the running app
+    /// belong to a desktop host, and an empty shell would look like the ability.
+    pub fn product(
+        agent_config_external_home: std::path::PathBuf,
+        live: Arc<aeroric_core::sessions::live::executor::StructuredExecutor>,
+        remote: RemotePlaneInjection,
+        approvals: Arc<std::sync::Mutex<crate::services::HostApprovals>>,
+        keep_awake: Arc<dyn crate::keep_awake::PowerAssertion>,
+        quota_sampler: bool,
+    ) -> Self {
+        Self {
+            agent_config_external_home: Some(agent_config_external_home),
+            live: Some(live),
+            keep_awake: Some(keep_awake),
+            quota_sampler,
+            remote: Some(remote),
+            approvals: Some(approvals),
+            ..Default::default()
+        }
+    }
+}
+
 /// remote plane 的装配参数(持有 core 的 `RemoteState` 与宿主 handle)。
 pub struct RemotePlaneInjection {
     pub state: Arc<aeroric_core::remote::state::RemoteState>,
@@ -462,8 +508,12 @@ impl HostServices {
             &mut set,
             Arc::clone(&context),
         );
-        // H6: capability packs (能力包).
-        crate::packs_services::register_pack_services(&mut set, Arc::clone(&context));
+        // H6: capability packs (能力包), and the rest of the 扩展 page.
+        crate::packs_services::register_pack_services(
+            &mut set,
+            Arc::clone(&context),
+            wiring.agent_config_external_home.clone(),
+        );
         // D1: GitHub pull requests pinned as snapshots (read only).
         crate::github_services::register_github_services(&mut set, Arc::clone(&context));
         // Registered unconditionally above, so advertised unconditionally: the
@@ -836,6 +886,24 @@ mod tests {
             matches!(&second, Frame::Success(s) if s.id == "1"),
             "{second:?}"
         );
+    }
+
+    /// A second handler for a name is remembered; taking one out to wrap it
+    /// is not a second one.
+    #[test]
+    fn a_name_registered_twice_is_remembered() {
+        let handler: Handler = Arc::new(|request: Request, _call| {
+            Box::pin(async move { crate::services::ok(&request, json!({})) })
+        });
+        let mut set = ServiceSet::new();
+        set.register("t.b", Arc::clone(&handler));
+        set.register("t.a", Arc::clone(&handler));
+        let taken = set.take("t.a").unwrap();
+        set.register("t.a", taken);
+        assert_eq!(set.method_names(), ["t.a", "t.b"]);
+        assert!(set.replaced_names().is_empty());
+        set.register("t.b", handler);
+        assert_eq!(set.replaced_names(), ["t.b"]);
     }
 
     /// 1210g: a project change that succeeds goes into the event log for

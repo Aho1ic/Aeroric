@@ -106,7 +106,7 @@ pub fn gate(settings: &BudgetSettings, today: Spend, month: Spend) -> Gate {
         };
         if s >= 1.0 {
             return Gate::Stop {
-                reason: format!("{words}，到上限了：定时任务和不是你发起的委派、审查先不开始"),
+                reason: format!("{words}，到上限了：自动化和不是你发起的委派、审查先不开始"),
             };
         }
         if s >= NEAR && near.as_ref().is_none_or(|(b, _)| s > *b) {

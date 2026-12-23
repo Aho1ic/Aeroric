@@ -3,7 +3,7 @@
   "request": {
     "id": "req-2",
     "idempotencyKey": "op-2",
-    "method": "terminal.complete_task",
+    "method": "task.complete",
     "params": {
       "expectedRevision": "8",
       "taskId": "t"

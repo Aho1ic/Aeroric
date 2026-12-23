@@ -79,14 +79,14 @@ public enum AeroricGlyph: String, CaseIterable, Sendable {
 /// Bright colours with a meaning of their own in the conversation: which kind
 /// of step a row is, whose session it is. Status keeps `AeroricColor`'s.
 public enum AeroricHue {
-    public static let sky = AeroricColor.dynamic(light: .rgb(0x1C7FE0), dark: .rgb(0x62B8FF))
-    public static let jade = AeroricColor.dynamic(light: .rgb(0x0B8F6C), dark: .rgb(0x4ADFB0))
-    public static let iris = AeroricColor.dynamic(light: .rgb(0x7A58EA), dark: .rgb(0xB39DFF))
-    public static let indigo = AeroricColor.dynamic(light: .rgb(0x4B5BE0), dark: .rgb(0x93A2FF))
-    public static let amber = AeroricColor.dynamic(light: .rgb(0xB86A00), dark: .rgb(0xFFC14D))
-    public static let coral = AeroricColor.dynamic(light: .rgb(0xD9502E), dark: .rgb(0xFF9A7A))
-    public static let rose = AeroricColor.dynamic(light: .rgb(0xCF3F7C), dark: .rgb(0xFF8FB8))
-    public static let slate = AeroricColor.dynamic(light: .rgb(0x5B6B82), dark: .rgb(0x9DB0C8))
+    public static var sky: Color { AeroricPalette.shared.color(.hueSky) }
+    public static var jade: Color { AeroricPalette.shared.color(.hueJade) }
+    public static var iris: Color { AeroricPalette.shared.color(.hueIris) }
+    public static var indigo: Color { AeroricPalette.shared.color(.hueIndigo) }
+    public static var amber: Color { AeroricPalette.shared.color(.hueAmber) }
+    public static var coral: Color { AeroricPalette.shared.color(.hueCoral) }
+    public static var rose: Color { AeroricPalette.shared.color(.hueRose) }
+    public static var slate: Color { AeroricPalette.shared.color(.hueSlate) }
 }
 
 public struct GlyphIcon: View {

@@ -424,7 +424,10 @@ public struct CentralResourcePreview: View {
                     Spacer()
                     if editable, book.isDirty(target) {
                         Text("已修改").foregroundStyle(AeroricColor.textTertiary)
-                        Button("保存") { onSave?(draft.wrappedValue) }
+                        Button("保存") {
+                            SteadyTextEditor.finishComposing()
+                            onSave?(draft.wrappedValue)
+                        }
                             .keyboardShortcut("s")
                             .buttonStyle(AeroricCapsuleButtonStyle(.primary, compact: true))
                             .fixedSize()

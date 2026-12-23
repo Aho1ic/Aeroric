@@ -168,7 +168,7 @@ fn kind_of(
         purpose::DISCUSSION
     } else if has("branchOf") {
         purpose::RERUN
-    } else if scheduled() {
+    } else if has(aeroric_core::schedule::events::RULE_FIELD) || scheduled() {
         purpose::SCHEDULE
     } else {
         purpose::ANSWER
@@ -193,6 +193,7 @@ mod tests {
         assert_eq!(of(json!({"discussionOf": "d"}), false), "discussion");
         assert_eq!(of(json!({"branchOf": "t1"}), false), "rerun");
         assert_eq!(of(json!({"reviewOf": null}), true), "schedule");
+        assert_eq!(of(json!({"scheduleRuleId": "r1"}), false), "schedule");
         assert_eq!(of(json!({}), false), "answer");
     }
 

@@ -19,19 +19,24 @@ SwiftUI 应用，Xcode 工程由 XcodeGen 从 `macos/project.yml` 生成（`.xco
 - 项目首页：侧栏点项目名打开，写目标、要你处理、进行中、最近成果；中间两段是“任务”页的行（`WorkBoardView.Embed`），见 [项目首页](../../.agents/notes/implemented/feature/2026-12-22-project-home.md)。
 - 相邻互斥选择用系统选择态或 `NativeSelection.swift` 的封装，新变体加在那里。
 - 用语义色与既有设计原语；尊重减少透明度、增强对比度、减少动态效果。
+- 颜色从 `AeroricColor`（以及 `AeroricHue`、`WorkLook`）取，取值都在 `AeroricPalette`：按外观设置里的对比度和配色变化，默认配色的取值由 `AeroricPaletteTests` 钉住。在 `body` 里读，不存进 `static let`，也不在 `Canvas` 闭包里才读；要不要按高对比度画用 `ColorSchemeContrast.isHigh`。见 [对比度和配色](../../.agents/notes/implemented/feature/2026-12-22-appearance-contrast-and-presets.md)。
+- 多行输入框用 `SteadyTextEditor`，不用 `TextEditor`（后者会清掉输入法正在组的字）；按钮读它的文字去保存或提交前先调用 `finishComposing()`，见 [其余输入框里的组字](../../.agents/notes/implemented/bug-fix/2026-12-22-input-method-remaining-fields.md)。
 - 界面不拼 Agent argv、不解析会话 JSONL、不直写共享数据；全部经 `AeroricClient` 调宿主。
 - 新界面或大改的界面由用户在签名构建上审批，见 [逐屏审批](../../.agents/notes/implemented/process/2026-10-23-screen-approval-by-signed-build.md)。
 
-## 扩展入口的现状
+## 扩展页
 
-C7（2026-11-20）逐个核对过侧栏"扩展"一栏里的几个入口，见 [C7 第二步笔记](../../.agents/notes/implemented/feature/2026-11-20-c7-skill-catalog-shown.md)：
+侧栏“扩展”（`ExtensionsPage`，`AeroricUI/Extensions/`）按种类分四个标签，选中的标签记在本机；设置 › 技能与扩展的四行各打开对应的标签，Agent 配置右上角有一个链接。一样东西只在一个标签里管。
 
-- **技能（Skill Hub 的位置）**：已接上。"扩展"一栏显示技能目录（`SkillCatalogPage`，宿主 `skills.catalog`），列出内置、记忆沉淀、用户目录、Claude Code 插件四种来源的全部技能。`SkillHubView`（"安装 Skill…""停用"）没有宿主方法，没有入口。内置技能的开关仍在"Agent 配置 → 技能"。
-- **MCP 管理**：尚未提供。宿主没有读写 MCP 配置的方法，`MCPSettingsView` 不显示，栏目顶部写明"尚未提供"。
-- **Hook**：同上，`HookStatusView` 不显示。
-- **插件管理**：尚未提供。`PluginManagerView` 从未接入任何界面。Claude Code 插件里的技能会在技能目录里列出，但不能在 Aeroric 里安装、启用或回滚插件。
+- **技能**（`SkillCatalogPage`，`skills.catalog`）：内置、记忆沉淀、能力包、用户目录、Claude Code 插件五种来源的全部技能。内置技能的开关在“Agent 配置 › 技能”。
+- **MCP 服务器**（`ServersTab`，`packs.*`）：每个服务器一行，写用途（没写的写运行的程序，参数里可能有密钥，点开才列）、来源、四家 Agent 各拿到没有，点开看命令和原因。读不了的文件夹在这里和“插件”里都写出来。用户自己的能编辑、停用、删除；能力包带来的在“插件”里管。
+  - 添加：填写、粘贴 JSON、从 Claude、Codex 或项目带进来。后四种共用一张勾选单，密钥打码，加不了的写明原因；粘贴的默认勾上，从文件读来的由用户勾。填写时名字不分大小写地查重，环境变量有读不懂的行、或打了码的值换了名字，都不保存并写明原因。
+  - 测试：点了才跑，行下写连上了几个工具、用了多久，或停在哪一步和最后几行报错；能取消。结果只留在内存里，改过或撤销确认的服务器不留旧结果。
+  - 没确认来源的不能测试，先看它要运行的全部命令和环境变量再确认。
+- **Hook**（`HooksTab`，`extensions.hooks`）：按来源分组，写时机、匹配、命令和哪些会话会跑它。只看。
+- **插件**（`PluginsTab`）：能力包的导入、确认来源、停用、删除；Claude Code 里装的插件（`extensions.plugins`）只看，安装插件没有提供。
 
-上面几个未接入的视图仍留在 `AeroricUI/Extensions/ExtensionViews.swift` 里，没有任何入口能打开它们，所以不会出现点了没反应的按钮。
+Hook 和 Claude Code 插件只在它们的标签打开时读。`PackBook` 管服务器和能力包，`ExtensionsBook` 管标签、Hook 和插件；两者都丢掉迟到的答复。
 
 ## 测试
 

@@ -97,6 +97,13 @@ pub fn install_helper(bundled: &Path, computer_dir: &Path) -> Result<(PathBuf, b
             "装不了 Aeroric Computer Use（ditto 退出码 {status}）"
         ));
     }
+    // 网上下载的包带着隔离标记；副本也带着的话，后台启动 helper 时系统会弹窗要人确认，5 秒内
+    // 连不上。ditto 的 `--noqtn` 去不干净（2026-12-22 实测，文件上的还在），所以拷完再去掉。
+    // 去不掉也照装：最多就是弹那个窗。
+    let _ = std::process::Command::new("/usr/bin/xattr")
+        .args(["-dr", "com.apple.quarantine"])
+        .arg(&tmp)
+        .status();
     // 旧副本先挪开再删：还在跑的旧 helper 拿着的是文件本身，挪走不影响它退出。
     let old = computer_dir.join(format!(".helper-old-{id}"));
     if dest.exists() {
@@ -378,6 +385,60 @@ mod tests {
             !install_helper(&installed, &dir).unwrap().1,
             "指着副本本身就不动"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 从网上下载的 App，里面的 helper 也带隔离标记；装出来的副本不能带。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_installed_helper_leaves_the_download_mark_behind() {
+        let root =
+            std::env::temp_dir().join(format!("aeroric-helper-qtn-{}", uuid::Uuid::new_v4()));
+        let bundled = fake_bundle(&root.join("Aeroric.app/Contents/Helpers"), "build-1");
+        // 直接调系统函数，不起 `xattr` 子进程：子进程会继承同时在跑的别的测试刚开的监听。
+        const MARK: &std::ffi::CStr = c"com.apple.quarantine";
+        let c_path = |path: &Path| {
+            std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).expect("path")
+        };
+        let mark = |path: &Path| {
+            let value = b"0081;00000000;Safari;";
+            // SAFETY: 三个指针在调用期间都有效，长度如实。
+            let rc = unsafe {
+                libc::setxattr(
+                    c_path(path).as_ptr(),
+                    MARK.as_ptr(),
+                    value.as_ptr().cast(),
+                    value.len(),
+                    0,
+                    0,
+                )
+            };
+            assert_eq!(rc, 0, "{}", std::io::Error::last_os_error());
+        };
+        let marked = |path: &Path| {
+            // SAFETY: 不给缓冲区，只问长度。
+            let length = unsafe {
+                libc::getxattr(
+                    c_path(path).as_ptr(),
+                    MARK.as_ptr(),
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                    0,
+                )
+            };
+            length >= 0
+        };
+        let main = "Contents/MacOS/AeroricComputerUse";
+        for path in [bundled.clone(), bundled.join(main)] {
+            mark(&path);
+            assert!(marked(&path));
+        }
+        let (installed, _) = install_helper(&bundled, &root.join("data/computer")).unwrap();
+        for path in [installed.clone(), installed.join(main)] {
+            assert!(path.exists());
+            assert!(!marked(&path), "{}", path.display());
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

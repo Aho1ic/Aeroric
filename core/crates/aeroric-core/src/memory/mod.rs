@@ -758,17 +758,28 @@ impl Memory {
         Ok(after)
     }
 
-    /// H4 (2026-11-21): active items of the project and global that match
-    /// `query`, with their full-text rank (`bm25 × 1000`, lower is closer).
-    /// Unlike [`Memory::recall`] it counts nothing: a look the agent did
-    /// not ask for is not a retrieval.
-    pub fn matches(
-        &self,
-        project_id: &str,
-        query: &str,
-        limit: usize,
-    ) -> Result<Vec<(i64, MemoryItem)>, MemoryError> {
-        self.with(|store| store.search(project_id, query, limit))
+    /// H4: every active item of the project and global, the project's first,
+    /// without their evidence: what a message is looked up in. Unlike
+    /// [`Memory::recall`] it counts nothing: a look the agent did not ask for
+    /// is not a retrieval.
+    pub fn recallable(&self, project_id: &str) -> Result<Vec<MemoryItem>, MemoryError> {
+        self.with(|store| {
+            let mut items = store.active_texts(Some(project_id))?;
+            items.extend(store.active_texts(None)?);
+            Ok(items)
+        })
+    }
+
+    /// H4: the items `task_id` has already — in its opening, put in front of
+    /// a message, or found by the agent.
+    pub fn known_to(&self, task_id: &str) -> Result<Vec<String>, MemoryError> {
+        self.with(|store| {
+            Ok(store
+                .uses_of(task_id)?
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect())
+        })
     }
 
     /// `memory_recall`: active items of the project and global that match,

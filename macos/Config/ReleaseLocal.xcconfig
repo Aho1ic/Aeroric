@@ -1,7 +1,8 @@
 // ReleaseLocal configuration deltas (P4-01): locally built optimized variant
 // with the same no-account signing baseline as Debug (project.yml
-// settings.base). Nothing here requests provisioning; a distribution-ready
-// configuration is P10-03/P10-04 scope, not this file.
+// settings.base). Nothing here requests provisioning; Release.xcconfig builds
+// on this file for distribution.
+AERORIC_APP_BUNDLE_ID = com.aeroric.native.dev
 SWIFT_OPTIMIZATION_LEVEL = -O
 SWIFT_COMPILATION_MODE = wholemodule
 ONLY_ACTIVE_ARCH = NO

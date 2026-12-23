@@ -19,9 +19,13 @@ struct SelectableMarkdown: NSViewRepresentable {
     /// R4-1: a link the caller handles itself (the Wiki's `page.md`); true
     /// when it did.
     var onLink: ((URL) -> Bool)?
+    /// Read as this view is made, so the page around it makes it again, and
+    /// the text is built again, when the look changes.
+    var look = AeroricPalette.shared.look
     /// 2026-12-10: files and pages open in the window when it says where.
     @Environment(\.openMessageLink) private var openMessageLink
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
     @AppStorage(ConversationCJKFont.storageKey) private var cjkChoice = ConversationCJKFont.pingFang.rawValue
     @AppStorage(ConversationCJKFont.customKey) private var cjkCustom = ""
 
@@ -47,9 +51,6 @@ struct SelectableMarkdown: NSViewRepresentable {
         view.textContainer?.widthTracksTextView = true
         view.isVerticallyResizable = false
         view.isHorizontallyResizable = false
-        view.linkTextAttributes = reading
-            ? [.foregroundColor: NSColor(AeroricColor.text), .cursor: NSCursor.pointingHand]
-            : [.foregroundColor: NSColor(AeroricColor.accent), .cursor: NSCursor.pointingHand]
         view.delegate = context.coordinator
         view.setAccessibilityIdentifier("session.content.text")
         return view
@@ -59,9 +60,11 @@ struct SelectableMarkdown: NSViewRepresentable {
         context.coordinator.onLink = onLink
         context.coordinator.openMessageLink = openMessageLink
         let family = cjkFamily
-        let key = "\(size)|\(reading)|\(colorScheme)|\(family ?? "")|\(FontDownloads.shared.revision)|\(text)"
+        let key = "\(size)|\(reading)|\(colorScheme)|\(contrast)|\(look)|\(family ?? "")|\(FontDownloads.shared.revision)|\(text)"
         guard context.coordinator.renderedKey != key else { return }
         context.coordinator.renderedKey = key
+        view.linkTextAttributes = [.foregroundColor: NSColor(reading ? AeroricColor.text : AeroricColor.accent),
+                                   .cursor: NSCursor.pointingHand]
         let built = MarkdownAttributed.build(text, size: size, cjkFamily: family)
         view.textStorage?.setAttributedString(reading ? MarkdownAttributed.quietAfterLinks(built) : built)
     }

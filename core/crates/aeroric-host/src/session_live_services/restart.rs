@@ -65,6 +65,8 @@ fn schedules(live: &Live) -> Schedules {
 /// Nobody is watching it: a 定时任务 opened it, or it is a delegated child.
 pub(super) fn unattended(live: &Live, task_id: &str, record: &Record) -> bool {
     field(record, super::delegation::DELEGATE_OF_FIELD).is_some()
+        // The record tells after the rule and its runs are gone.
+        || field(record, aeroric_core::schedule::events::RULE_FIELD).is_some()
         || schedules(live).knows_task(task_id)
         // 2026-11-15 待办第二批: a todo handed out is not watched either.
         || super::todo::knows_task(live, task_id)
@@ -169,7 +171,12 @@ pub(super) fn guard_clear(live: &Live, task_id: &str, record: &Record) {
     }
 }
 
-fn set_field(live: &Live, task_id: &str, key: &'static str, value: Value) -> Result<(), String> {
+pub(super) fn set_field(
+    live: &Live,
+    task_id: &str,
+    key: &'static str,
+    value: Value,
+) -> Result<(), String> {
     let (project, _) = live.record(task_id).ok_or("会话不存在")?;
     let project_id = field(&project, "id").ok_or("项目没有 id")?;
     let id = task_id.to_string();

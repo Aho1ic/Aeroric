@@ -198,6 +198,11 @@ impl LiveStatusSink for Sink {
     }
 }
 
+/// The session does nothing but wait for an answer.
+pub fn asking(activity: crate::sessions::live::Activity) -> bool {
+    matches!(activity, crate::sessions::live::Activity::Asking(_))
+}
+
 /// Wait (bounded) until `condition` holds.
 pub async fn until(what: &str, condition: impl Fn() -> bool) {
     let deadline = tokio::time::Instant::now() + WAIT;

@@ -37,7 +37,7 @@ enum WorkspaceSection: String, CaseIterable, Hashable, Sendable {
     case attention
     /// 2026-11-15 工作安排第一批: 待办.
     case todos
-    /// A12 (2026-11-14): 定时任务.
+    /// A12 (2026-11-14): 自动化, once 定时任务; also on events since 2026-12-22.
     case schedule
     case canvas
     /// G: connections, pools, routes and agent configurations.
@@ -59,7 +59,7 @@ enum WorkspaceSection: String, CaseIterable, Hashable, Sendable {
         case .tasks: "任务"
         case .attention: "需要我处理"
         case .todos: "待办"
-        case .schedule: "定时任务"
+        case .schedule: "自动化"
         case .canvas: "画布"
         case .agentConfigs: "Agent 配置"
         case .connections: "SSH"
@@ -111,10 +111,8 @@ enum WorkspaceSection: String, CaseIterable, Hashable, Sendable {
         case .infrastructure: .comingSoon("Docker 容器与镜像、端口占用、Conda 环境。")
         case .database: .comingSoon("SQLite、Redis、MongoDB 的浏览与查询。")
         case .notebook: .comingSoon("项目笔记、同步与知识检索。")
-        // C7 (2026-11-20): the skill catalog is wired; MCP, hooks and
-        // plugins have no host methods yet and say so instead of showing
-        // controls that do nothing.
-        case .extensions: .partial("这里列出 Agent 能用到的全部技能。MCP 服务器、Hook 和插件的管理尚未提供。")
+        // 2026-12-22: four tabs; each says itself what it cannot do yet.
+        case .extensions: .wired
         case .remote: .comingSoon("与手机配对、设备管理与远程访问审计。")
         case .operations: .comingSoon("用量统计、诊断与通知中心。")
         }
@@ -1003,7 +1001,11 @@ struct TaskWorkspaceView: View {
                     .allowsHitTesting(!previewActive)
                     .accessibilityHidden(previewActive)
             } else if activeSection == .agentConfigs {
-                AgentConfigPage(store: services.agentConfigStore)
+                AgentConfigPage(store: services.agentConfigStore,
+                                openExtensions: { tab in
+                                    services.extensionsBook.tab = tab
+                                    selection = WorkspaceSection.extensions.sidebarID
+                                })
                     .opacity(previewActive ? 0 : 1)
                     .allowsHitTesting(!previewActive)
                     .accessibilityHidden(previewActive)
@@ -1128,6 +1130,8 @@ struct TaskWorkspaceView: View {
 
     /// Close a tab, asking first when it holds unsaved edits (Q20).
     private func closeTab(_ target: ResourcePreviewTarget) {
+        // Letters still being composed are part of what is saved.
+        SteadyTextEditor.finishComposing()
         if resourceBook.isDirty(target) {
             let alert = NSAlert()
             alert.messageText = "“\((target.path as NSString).lastPathComponent)”有未保存的修改"
@@ -1711,8 +1715,9 @@ struct TaskWorkspaceView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         case .extensions:
-            SkillCatalogPage(book: services.skillCatalogBook,
-                             projects: services.taskStore.projects.map { (id: $0.id, name: $0.name) })
+            ExtensionsPage(book: services.extensionsBook, packs: services.packBook, skills: services.skillCatalogBook,
+                           projects: services.taskStore.projects.map { (id: $0.id, name: $0.name) },
+                           localProjects: services.settingsProjects.map { (id: $0.id, name: $0.name) })
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .remote:
             ScrollView {

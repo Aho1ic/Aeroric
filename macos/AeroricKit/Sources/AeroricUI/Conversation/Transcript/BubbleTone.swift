@@ -112,13 +112,15 @@ public enum BubbleTone: String, CaseIterable, Identifiable, Sendable {
         return (max(x, y) + 0.05) / (min(x, y) + 0.05)
     }
 
-    /// The message text in each appearance (`AeroricColor.text`).
-    public static let textLight: UInt32 = 0x0F1115
-    public static let textDark: UInt32 = 0xC2C5CA
-
-    /// Whether the words stay readable on both ends (4.5 : 1).
+    /// Whether the words (`AeroricColor.text` in the look in use) stay
+    /// readable on both ends (4.5 : 1).
     public static func readable(_ pair: Pair, dark: Bool) -> Bool {
-        let text = dark ? textDark : textLight
+        readable(pair, dark: dark, look: AeroricPalette.shared.look, systemContrast: false)
+    }
+
+    static func readable(_ pair: Pair, dark: Bool, look: PaletteLook, systemContrast: Bool) -> Bool {
+        guard case let .rgb(text) = AeroricPalette.swatch(.text, look, dark: dark, systemContrast: systemContrast)
+        else { return true }
         return contrast(pair.start, text) >= 4.5 && contrast(pair.end, text) >= 4.5
     }
 }
@@ -151,7 +153,7 @@ struct MessageBubbleSurface<S: InsettableShape>: ViewModifier {
             }
             .overlay {
                 shape.inset(by: -0.5)
-                    .strokeBorder(rim(dark: dark), lineWidth: contrast == .increased ? 1 : 0.5)
+                    .strokeBorder(rim(dark: dark), lineWidth: contrast.isHigh ? 1 : 0.5)
                     .allowsHitTesting(false)
             }
             .shadow(color: .black.opacity(dark ? 0.38 : 0.08), radius: 2, y: 1.5)
@@ -159,7 +161,7 @@ struct MessageBubbleSurface<S: InsettableShape>: ViewModifier {
     }
 
     private func rim(dark: Bool) -> Color {
-        if contrast == .increased { return dark ? .white.opacity(0.5) : .black.opacity(0.4) }
+        if contrast.isHigh { return dark ? .white.opacity(0.5) : .black.opacity(0.4) }
         return dark ? .black.opacity(0.55) : .black.opacity(0.06)
     }
 }

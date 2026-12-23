@@ -21,7 +21,7 @@ final class SandboxLifecycleTests: XCTestCase {
 
     // MARK: - 1. Sandbox Data Root & sun_path budget
 
-    func testSandboxDataRootEnforcesSunPathLimitAndAvoidsDoubleNesting() {
+    func testSandboxDataRootEnforcesSunPathLimitAndAvoidsDoubleNesting() throws {
         let containerHome = "/Users/macbook/Library/Containers/com.aeroric.native.dev/Data"
         let resolved = SandboxDataRoot.resolve(
             injectedPath: nil,
@@ -33,20 +33,32 @@ final class SandboxLifecycleTests: XCTestCase {
         let sock = SandboxDataRoot.socketPath(for: resolved)
         XCTAssertLessThan(sock.utf8.count, SandboxDataRoot.sunPathLimit)
 
-        // Ultra-long path fallback still respects the 104B kernel sun_path limit.
+        // An ultra-long path falls back to the per-user cache directory. `getconf`
+        // is the independent answer to where that is.
+        let getconf = Process()
+        getconf.executableURL = URL(fileURLWithPath: "/usr/bin/getconf")
+        getconf.arguments = ["DARWIN_USER_CACHE_DIR"]
+        let pipe = Pipe()
+        getconf.standardOutput = pipe
+        try getconf.run()
+        let answer = pipe.fileHandleForReading.readDataToEndOfFile()
+        getconf.waitUntilExit()
+        let cache = String(decoding: answer, as: UTF8.self).trimmingCharacters(in: .newlines)
+        XCTAssertTrue(cache.hasSuffix("/C/"), cache)
+
         let deepPath = String(repeating: "/very-long-segment", count: 8)
         let deepSock = SandboxDataRoot.socketPath(for: URL(fileURLWithPath: deepPath, isDirectory: true))
         XCTAssertLessThan(deepSock.utf8.count, SandboxDataRoot.sunPathLimit)
-        XCTAssertTrue(deepSock.hasPrefix("/tmp/aeroric-"))
+        XCTAssertTrue(deepSock.hasPrefix(cache + "aeroric-"), deepSock)
 
         // Cross-language contract: core's `uds::default_socket_path` pins the
-        // same fixture and expected value. A mismatch here makes the CLI host
+        // same fixture and file name. A mismatch here makes the CLI host
         // report a different ready socket than the Swift client configured.
         let sandboxFixture = URL(fileURLWithPath:
             "/Users/fixture/Library/Containers/com.aeroric.native.dev/Data/Library/Application Support/com.aeroric.native.dev",
             isDirectory: true)
         XCTAssertEqual(SandboxDataRoot.socketPath(for: sandboxFixture),
-                       "/tmp/aeroric-98e1d459c998c1aa.sock")
+                       cache + "aeroric-98e1d459c998c1aa.sock")
     }
 
     // MARK: - 2. Security-Scoped Bookmarks (Persist, Restart, Stale Refresh, Revoke)

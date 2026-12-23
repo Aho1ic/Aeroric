@@ -35,14 +35,15 @@ final class SkillCatalogTests: XCTestCase {
                 self.definition("brainstorming", "builtin", version: "随应用内置",
                                 note: "在 Claude 里被你自己的同名技能盖过"),
                 self.definition("csv-bom", "learned", version: "v2", active: false, note: "被同名的内置技能盖过"),
+                self.definition("triage", "pack", version: "能力包“团队包”"),
             ])])
         }
         book.projectID = "p1"
         await book.load()
         XCTAssertEqual(asked, ["skills.catalog p1"])
-        XCTAssertEqual(book.groups.map(\.source), ["builtin", "learned", "user", "plugin"])
+        XCTAssertEqual(book.groups.map(\.source), ["builtin", "learned", "pack", "user", "plugin"])
         XCTAssertEqual(book.skills.filter { $0.skillId == "brainstorming" }.count, 2)
-        XCTAssertEqual(Set(book.skills.map(\.id)).count, 4, "each row keeps its own identity")
+        XCTAssertEqual(Set(book.skills.map(\.id)).count, 5, "each row keeps its own identity")
         let builtin = book.groups[0].skills[0]
         XCTAssertTrue(builtin.embedded)
         XCTAssertNil(builtin.path)
@@ -59,7 +60,7 @@ final class SkillCatalogTests: XCTestCase {
         book.attach { _, _ in throw LiveSessionError.unsupported("断开") }
         await book.load()
         XCTAssertTrue(book.errorText?.hasPrefix("读取技能目录失败：") ?? false)
-        XCTAssertEqual(book.skills.count, 4, "what was read stays")
+        XCTAssertEqual(book.skills.count, 5, "what was read stays")
     }
 
     /// 会话信息 says how many skills the last launch had, what changed from
@@ -95,6 +96,8 @@ final class SkillCatalogTests: XCTestCase {
         XCTAssertEqual(SkillText.mounted(launches[0].skills[0]), "brainstorming · 默认挂载 · aaaaaa")
         XCTAssertEqual(SkillText.reason("userFolder"), "你自己的目录")
         XCTAssertEqual(SkillText.source("plugin"), "Claude Code 插件")
+        XCTAssertEqual(SkillText.source("pack"), "能力包")
+        XCTAssertEqual(SkillText.reason("pack"), "能力包带来的")
         XCTAssertEqual(SkillText.harness("dsh"), "DSH")
     }
 

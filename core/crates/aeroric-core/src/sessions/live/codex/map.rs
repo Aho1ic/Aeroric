@@ -353,13 +353,73 @@ fn map_item(item: &Value, completed: bool) -> Vec<SessionUpdateKind> {
     }
 }
 
+/// An MCP server asking the person something through Codex. Codex itself uses
+/// it to ask whether a tool of that server may run.
+pub const ELICITATION: &str = "mcpServer/elicitation/request";
+/// Longest an MCP tool's arguments run in the approval card's summary.
+const MCP_ARGS_CHARS: usize = 300;
+
+/// 2026-12-22: whether an elicitation is Codex asking for a tool call (its
+/// `_meta` says so and there is nothing to fill in), not the server's own
+/// question, which Aeroric has no form for.
+fn asks_for_a_tool(params: &Value) -> bool {
+    params
+        .pointer("/_meta/codex_approval_kind")
+        .and_then(Value::as_str)
+        == Some("mcp_tool_call")
+        && s(params, "mode") == Some("form")
+        && params
+            .pointer("/requestedSchema/properties")
+            .and_then(Value::as_object)
+            .is_none_or(|fields| fields.is_empty())
+}
+
+/// "linear · create_issue {"title":"…"}"; Codex's own words when it names no
+/// tool.
+fn mcp_tool_summary(params: &Value) -> String {
+    let server = s(params, "serverName").unwrap_or("MCP");
+    let meta = |key: &str| params.pointer(&format!("/_meta/{key}"));
+    let named = ["tool_title", "tool_name"]
+        .iter()
+        .find_map(|key| meta(key)?.as_str().filter(|name| !name.is_empty()));
+    let Some(tool) = named else {
+        return format!("{server} · {}", s(params, "message").unwrap_or("使用工具"));
+    };
+    let args = meta("tool_params")
+        .filter(|args| args.as_object().is_some_and(|a| !a.is_empty()))
+        .map(Value::to_string)
+        .unwrap_or_default();
+    let mut shown: String = args.chars().take(MCP_ARGS_CHARS).collect();
+    if shown.len() < args.len() {
+        shown.push('…');
+    }
+    format!("{server} · {tool} {shown}").trim_end().to_string()
+}
+
+/// Codex offers to remember a tool for the session by listing `session` in
+/// `persist` (one word or several).
+fn may_persist_for_session(params: &Value) -> bool {
+    match params.pointer("/_meta/persist") {
+        Some(Value::String(one)) => one == "session",
+        Some(Value::Array(many)) => many.iter().any(|one| one == "session"),
+        _ => false,
+    }
+}
+
 /// Server-initiated approval → a permission request the user answers.
 pub fn map_approval_request(
     method: &str,
     request_id: &str,
     params: &Value,
 ) -> Option<SessionUpdateKind> {
+    let mut options = vec!["allowOnce".into(), "allowForSession".into(), "deny".into()];
     let (kind, summary) = match method {
+        ELICITATION if asks_for_a_tool(params) => {
+            if !may_persist_for_session(params) {
+                options.remove(1);
+            }
+            ("mcpTool", mcp_tool_summary(params))
+        }
         "item/commandExecution/requestApproval" => (
             "command",
             s(params, "command")
@@ -386,7 +446,7 @@ pub fn map_approval_request(
         tool_call_id: s(params, "itemId").map(str::to_string),
         kind: kind.into(),
         summary,
-        options: vec!["allowOnce".into(), "allowForSession".into(), "deny".into()],
+        options,
         subagent: None,
     })
 }
@@ -398,6 +458,15 @@ pub fn approval_response(
     decision: &crate::sessions::live::Decision,
 ) -> Value {
     use crate::sessions::live::Decision;
+    if method == ELICITATION {
+        return match decision {
+            Decision::AllowOnce => json!({"action": "accept", "content": {}}),
+            Decision::AllowForSession => {
+                json!({"action": "accept", "content": {}, "_meta": {"persist": "session"}})
+            }
+            Decision::Deny { .. } => json!({"action": "decline"}),
+        };
+    }
     if method == "item/permissions/requestApproval" {
         let requested = params
             .get("permissions")
@@ -498,6 +567,7 @@ pub const SERVER_REQUESTS: &[&str] = &[
     "item/commandExecution/requestApproval",
     "item/fileChange/requestApproval",
     "item/permissions/requestApproval",
+    ELICITATION,
 ];
 
 #[cfg(test)]

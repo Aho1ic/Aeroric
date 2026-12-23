@@ -21,7 +21,7 @@ use crate::sessions::live::update::{
     PermissionSendState, PlanEntry, SessionUpdateKind, TurnEndReason,
 };
 use crate::sessions::live::{
-    answer_not_written, now_ms, ConfigChange, Decision, DriverError, LiveStatusSink,
+    answer_not_written, now_ms, Activity, ConfigChange, Decision, DriverError, LiveStatusSink,
     PendingPermission, SessionDriver, SessionState, SharedLog, SlashCommand,
     ANSWER_ENDED_WITH_CONNECTION, ANSWER_ENDED_WITH_TURN,
 };
@@ -107,6 +107,7 @@ enum Command {
 struct Pending {
     request: Value,
     view: PendingPermission,
+    asked_ms: u64,
     /// A2: an answer is on its way to the actor; a second one is refused.
     claimed: bool,
     /// A2: the user answered at least once (so its end is "not sent", not
@@ -138,6 +139,8 @@ struct State {
     /// Background tasks still running (the mapper's count): the session is
     /// not idle while any is.
     background: usize,
+    /// All its running tasks, those of the turn's foreground too.
+    tasks: usize,
     closed: bool,
     /// B4′: the handoff brief, given at every start of the process.
     instructions: Option<String>,
@@ -183,6 +186,7 @@ impl ClaudeSession {
             cached_input_tokens: None,
             idle_since: now_ms(),
             background: 0,
+            tasks: 0,
             closed: false,
         }));
         let (commands, command_rx) = mpsc::unbounded_channel();
@@ -360,13 +364,25 @@ impl SessionDriver for ClaudeSession {
         }
     }
 
-    fn idle_since_ms(&self) -> Option<u64> {
+    fn activity(&self) -> Activity {
         let state = self.state.lock();
-        (state.alive
-            && state.active_turn.is_none()
-            && state.pending.is_empty()
-            && state.background == 0)
-            .then_some(state.idle_since)
+        let turn = state.active_turn.is_some();
+        if !state.alive && !turn {
+            return Activity::NotOpen;
+        }
+        // A subagent that asks is a running task itself.
+        let asking = |p: &&Pending| p.request.get("agent_id").is_some_and(|id| !id.is_null());
+        if let Some(asked) = state.pending.iter().map(|p| p.asked_ms).max() {
+            return if state.tasks <= state.pending.iter().filter(asking).count() {
+                Activity::Asking(asked)
+            } else {
+                Activity::Working
+            };
+        }
+        if turn || state.background > 0 {
+            return Activity::Working;
+        }
+        Activity::IdleSince(state.idle_since)
     }
 
     fn suspend(&self) {
@@ -804,6 +820,7 @@ impl Actor {
                     self.state.lock().pending.push(Pending {
                         request,
                         view,
+                        asked_ms: now_ms(),
                         claimed: false,
                         tried: false,
                     });
@@ -976,7 +993,7 @@ impl Actor {
         // next turn opens when Claude says `system/init`.
     }
 
-    /// Mirror the mapper's background tasks for `idle_since_ms`; the idle
+    /// Mirror the mapper's running tasks for `activity`; the idle
     /// clock restarts when the last one ends.
     fn sync_background(&self) {
         let count = self.mapper.background_tasks();
@@ -985,6 +1002,7 @@ impl Actor {
             state.idle_since = now_ms();
         }
         state.background = count;
+        state.tasks = self.mapper.running_tasks();
     }
 
     fn remember(&self, update: &SessionUpdateKind) {
@@ -1057,6 +1075,7 @@ impl Actor {
             state.alive = false;
             state.idle_since = now_ms();
             state.background = 0;
+            state.tasks = 0;
             state.active_turn.take()
         };
         self.drop_pending(|_| true, "cancelled", Some(ANSWER_ENDED_WITH_CONNECTION));
@@ -1089,6 +1108,7 @@ impl Actor {
         let mut state = self.state.lock();
         state.alive = false;
         state.background = 0;
+        state.tasks = 0;
     }
 
     async fn close(&mut self) {

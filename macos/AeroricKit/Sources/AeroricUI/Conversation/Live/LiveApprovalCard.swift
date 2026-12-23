@@ -24,6 +24,7 @@ struct LiveApprovalCard: View {
         case "command": "需要你批准运行命令"
         case "fileChange": "需要你批准修改文件"
         case "permissions": "需要你批准额外权限"
+        case "mcpTool": "需要你批准使用 MCP 工具"
         case "Bash", "bash", "eval": "需要你批准运行命令"
         case "Edit", "MultiEdit", "Write", "NotebookEdit", "edit", "write", "ast_edit", "apply_patch": "需要你批准修改文件"
         case LiveBrowserApproval.siteKind: "浏览器要访问一个站点"

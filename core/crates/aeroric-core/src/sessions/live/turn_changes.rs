@@ -590,8 +590,8 @@ mod tests {
         fn snapshot(&self) -> super::super::SessionState {
             super::super::SessionState::default()
         }
-        fn idle_since_ms(&self) -> Option<u64> {
-            None
+        fn activity(&self) -> super::super::Activity {
+            super::super::Activity::Working
         }
         fn suspend(&self) {}
         fn rebind(&self, _: u64) {}

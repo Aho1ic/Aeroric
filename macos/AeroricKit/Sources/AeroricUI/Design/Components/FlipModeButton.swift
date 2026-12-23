@@ -63,7 +63,7 @@ public struct FlipModeButton: View {
                 .font(.system(size: 8, weight: .bold))
                 .opacity(0.55)
         }
-        .foregroundStyle(single ? AeroricColor.text : Color.white)
+        .foregroundStyle(single ? AeroricColor.text : AeroricColor.onAccent)
         .padding(.horizontal, AeroricSpace.l)
         .frame(width: 92, height: 28)
         .background {

@@ -40,6 +40,14 @@ public struct LivePackServer: Equatable, Sendable {
     }
 }
 
+/// A command a pack runs when a session reaches `event`.
+public struct LivePackHook: Equatable, Sendable {
+    public var event: String
+    public var command: String
+
+    public init(event: String, command: String = "") { self.event = event; self.command = command }
+}
+
 public struct LivePack: Equatable, Sendable, Identifiable {
     public var id: String
     public var name: String
@@ -55,12 +63,12 @@ public struct LivePack: Equatable, Sendable, Identifiable {
     public var servers: [LivePackServer]
     public var roles: [String]
     public var commands: [String]
-    public var hooks: [String]
+    public var hooks: [LivePackHook]
 
     public init(id: String, name: String, description: String = "", sourceKind: String = "local",
                 sourceOrigin: String = "aeroric", revision: String? = nil, confirmed: Bool = true,
                 enabled: Bool = true, skills: [String] = [], servers: [LivePackServer] = [],
-                roles: [String] = [], commands: [String] = [], hooks: [String] = []) {
+                roles: [String] = [], commands: [String] = [], hooks: [LivePackHook] = []) {
         self.id = id; self.name = name; self.description = description
         self.sourceKind = sourceKind; self.sourceOrigin = sourceOrigin; self.revision = revision
         self.confirmed = confirmed; self.enabled = enabled
@@ -80,11 +88,24 @@ public struct LivePack: Equatable, Sendable, Identifiable {
                         enabled: f["enabled"]?.boolValue ?? true,
                         skills: (f["skills"]?.arrayValue ?? []).compactMap(\.stringValue),
                         servers: (f["mcpServers"]?.arrayValue ?? []).compactMap(LivePackServer.decode),
-                        roles: names("roles", "id"), commands: names("commands", "name"), hooks: names("hooks", "event"))
+                        roles: names("roles", "id"), commands: names("commands", "name"),
+                        hooks: (f["hooks"]?.arrayValue ?? []).compactMap { hook in
+                            hook["event"]?.stringValue.map {
+                                LivePackHook(event: $0, command: hook["command"]?.stringValue ?? "")
+                            }
+                        })
     }
 
     /// A server the user added in Aeroric (editable on the page).
     public var isOwnServer: Bool { sourceKind == "local" && sourceOrigin == "aeroric" && servers.count == 1 }
+
+    /// A server added on its own, by the user or from a project's `.mcp.json`:
+    /// shown as a server, never as a pack. A folder brought in stays a pack
+    /// even when one server is all it holds.
+    public var isSingleServer: Bool {
+        isOwnServer || (sourceKind == "local" && servers.count == 1 && skills.isEmpty && roles.isEmpty
+            && commands.isEmpty && hooks.isEmpty && sourceOrigin.hasSuffix(".mcp.json"))
+    }
 }
 
 /// One item at one place: given, or why not.

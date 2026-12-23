@@ -92,8 +92,8 @@ private struct ElevationModifier<S: InsettableShape>: ViewModifier {
     @Environment(\.colorSchemeContrast) private var contrast
 
     func body(content: Content) -> some View {
-        let edge = contrast == .increased ? AeroricColor.separator4 : AeroricColor.separator2
-        let width: CGFloat = contrast == .increased ? 1 : 0.5
+        let edge = contrast.isHigh ? AeroricColor.separator4 : AeroricColor.separator2
+        let width: CGFloat = contrast.isHigh ? 1 : 0.5
         switch level {
         case .hairline:
             content.overlay(shape.strokeBorder(edge, lineWidth: width).allowsHitTesting(false))

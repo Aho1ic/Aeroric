@@ -55,6 +55,9 @@ pub struct AutoRetry {
     pub max: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due_ms: Option<u64>,
+    /// When the last try went out; its turn may not have started yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_ms: Option<u64>,
     /// The start of the not-run turn this answers; a turn is handled once.
     pub turn_started_at: u64,
     /// Why the last try could not be sent, when it could not.
@@ -126,6 +129,7 @@ pub fn after_turn(
         count,
         max,
         due_ms: None,
+        sent_ms: None,
         turn_started_at: last.started_at,
         error: None,
         armed: false,
@@ -151,6 +155,7 @@ pub fn after_send(mut retry: AutoRetry, sent: Result<(), String>, now_ms: u64) -
     match sent {
         Ok(()) => {
             retry.state = RetryState::Sent;
+            retry.sent_ms = Some(now_ms);
             retry.error = None;
         }
         Err(error) => {
@@ -197,6 +202,7 @@ pub fn arm(
         count: 0,
         max: 1,
         due_ms: Some(reset.max(now_ms) + AFTER_RESET_MS),
+        sent_ms: None,
         turn_started_at: last.started_at,
         error: None,
         armed: true,
@@ -328,7 +334,10 @@ mod tests {
             Next::Keep
         );
         let sent = after_send(first, Ok(()), now + MIN);
-        assert_eq!((sent.state, sent.count), (RetryState::Sent, 1));
+        assert_eq!(
+            (sent.state, sent.count, sent.sent_ms),
+            (RetryState::Sent, 1, Some(now + MIN))
+        );
         let second = set(after_turn(
             Some(&sent),
             &turn(20, Some(NotRunReason::Service)),
@@ -336,8 +345,8 @@ mod tests {
             None,
         ));
         assert_eq!(
-            (second.state, second.count, second.due_ms),
-            (RetryState::Waiting, 1, Some(now + 7 * MIN))
+            (second.state, second.count, second.due_ms, second.sent_ms),
+            (RetryState::Waiting, 1, Some(now + 7 * MIN), None)
         );
         let third = after_send(second, Ok(()), now + 7 * MIN);
         let waiting = set(after_turn(

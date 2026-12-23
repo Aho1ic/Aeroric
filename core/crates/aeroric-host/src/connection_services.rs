@@ -1,4 +1,4 @@
-//! AP2 / G43: Mac 宿主侧的 SSH 连接、凭据 (`SecretStore`)、HostKey 与 WSL 退休拒绝服务。
+//! AP2 / G43: Mac 宿主侧的 SSH 连接、凭据 (`SecretStore`)、HostKey 服务。
 //!
 //! 核心契约：
 //! 1. 连接配置落在 `data_dir/ssh-connections.json`，明文密码绝不落入该文件或列表回包（由
@@ -7,7 +7,6 @@
 //!    legacy `ssh-passwords.json` 读时迁移，且编辑非密码字段（`password: None`）保留已有密码。
 //! 3. 所有写操作（save/delete/trust）先检查 `context.is_writer()`，只读宿主在产生任何副作用前
 //!    返回 `PermissionDenied`。
-//! 4. WSL 相关方法显式返回 `UnsupportedCapability`（F12 退休），绝不伪装成空成功或回退本地。
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -255,47 +254,6 @@ pub fn register_connection_services(set: &mut ServiceSet, context: Arc<CoreConte
             Arc::new(move |request, _call| {
                 let context = Arc::clone(&context);
                 Box::pin(async move { trust_ssh_host_key(request, &context) })
-            }),
-        );
-    }
-
-    // F12 (WSL) 退休：所有 WSL 方法显式返回 UnsupportedCapability，不假装成功或回退本地。
-    const RETIRED_WSL_METHODS: &[&str] = &[
-        "connections.get_wsl_status",
-        "connections.list_wsl_distributions",
-        "connections.probe_wsl_distribution",
-        "connections.read_wsl_environment",
-        "connections.load_wsl_settings",
-        "connections.save_wsl_settings",
-        "connections.read_wsl_config_file",
-        "connections.write_wsl_config_file",
-        "connections.get_wsl_agent_status",
-        "connections.upgrade_wsl_agent_versions",
-        "connections.read_wsl_agent_config",
-        "connections.write_wsl_agent_config",
-        "connections.restart_wsl",
-        "connections.validate_wsl_project_path",
-        "connections.open_wsl_shell",
-        "connections.kill_wsl_shell",
-        "connections.run_wsl_task",
-        "connections.resume_wsl_task",
-        "connections.cancel_wsl_task",
-    ];
-    for method in RETIRED_WSL_METHODS {
-        let method_name = (*method).to_string();
-        set.register(
-            method,
-            Arc::new(move |request, _call| {
-                let method_name = method_name.clone();
-                Box::pin(async move {
-                    failure(
-                        request.id,
-                        ErrorCode::UnsupportedCapability,
-                        &format!(
-                            "{method_name} is retired on the Apple-only platform (F12 WSL retired); existing records remain preserved as read-only"
-                        ),
-                    )
-                })
             }),
         );
     }

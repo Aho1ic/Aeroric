@@ -157,19 +157,6 @@ final class LiveChildSlot: @unchecked Sendable {
         lock.lock()
         child = handle
         lock.unlock()
-        Self.trace("store pid=\(handle?.pid ?? -1)")
-    }
-
-    static func trace(_ line: String) {
-        let url = URL(fileURLWithPath: "/tmp/aeroric-slot-trace")
-        let stamped = "\(Date().timeIntervalSince1970) \(line)\n"
-        if let handle = try? FileHandle(forWritingTo: url) {
-            defer { try? handle.close() }
-            _ = try? handle.seekToEnd()
-            _ = try? handle.write(contentsOf: Data(stamped.utf8))
-        } else {
-            try? Data(stamped.utf8).write(to: url)
-        }
     }
 
     func load() -> ChildHandle? {
@@ -191,7 +178,6 @@ final class LiveAttachedPIDSlot: @unchecked Sendable {
         lock.lock()
         pid = value
         lock.unlock()
-        LiveChildSlot.trace("attachedStore pid=\(value)")
     }
 
     func load() -> pid_t {
@@ -254,19 +240,12 @@ public actor HostSupervisor {
     public nonisolated func terminateChildForProcessExit(keepAliveInBackground: Bool = false) {
         let child = liveChild.load()
         let attachedPID = liveAttachedPID.load()
-        if keepAliveInBackground {
-            LiveChildSlot.trace(
-                "processExit keepAliveInBackground=true pid=\(child?.pid ?? attachedPID)"
-            )
-            return
-        }
+        if keepAliveInBackground { return }
         if let child {
-            LiveChildSlot.trace("processExit terminate pid=\(child.pid)")
             child.terminate()
             return
         }
         if attachedPID > 0 {
-            LiveChildSlot.trace("processExit terminate attached pid=\(attachedPID)")
             kill(attachedPID, SIGTERM)
             liveAttachedPID.store(0)
         }

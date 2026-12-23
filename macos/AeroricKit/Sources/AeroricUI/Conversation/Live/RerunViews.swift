@@ -209,6 +209,7 @@ struct RerunSheet: View {
                 Button("取消") { dismiss() }
                     .buttonStyle(AeroricCapsuleButtonStyle(.ghost))
                 Button(starting ? "正在开始…" : "开始重跑（\(choices.count)）") {
+                    SteadyTextEditor.finishComposing()
                     starting = true
                     Task {
                         error = await onStart(message, !messageOnly, choices)

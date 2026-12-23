@@ -2889,6 +2889,139 @@ async fn a_schedule_with_a_failing_check_opens_no_session() {
     assert_eq!(gone["code"], "NOT_FOUND");
 }
 
+/// 2026-12-22 按事件触发: a rule with a trigger keeps no time; what can never
+/// be seen is refused; the session it opens carries the rule on its record,
+/// which outlives the rule and its runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rule_with_a_trigger_marks_the_sessions_it_opens() {
+    let host = Host::start(true).await;
+    let rule = json!({
+        "id": "", "name": "做完就检查", "projectId": "project-1", "agent": "codex",
+        "prompt": "检查一遍", "repeat": {"kind": "daily", "minute": 540},
+        "trigger": {"kind": "sessionDone"}, "enabled": true
+    });
+    let saved = host
+        .call("schedule.save", json!({ "rule": rule }))
+        .await
+        .unwrap();
+    assert_eq!(
+        saved["rule"]["repeat"],
+        json!({"kind": "once", "atMs": 0}),
+        "{saved}"
+    );
+    assert!(saved["rule"]["events"]["seenMs"].as_u64().is_some());
+    let listed = host.call("schedule.list", json!({})).await.unwrap();
+    assert_eq!(listed["rules"][0]["trigger"]["kind"], "sessionDone");
+    assert!(listed["rules"][0]["nextMs"].is_null(), "{listed}");
+
+    let mut commits = rule.clone();
+    commits["trigger"] = json!({"kind": "newCommit"});
+    let refused = host
+        .call("schedule.save", json!({ "rule": commits }))
+        .await
+        .unwrap_err();
+    assert_eq!(refused["code"], "INVALID_ARGUMENT");
+    assert!(
+        refused["message"].as_str().unwrap().contains("Git"),
+        "{refused}"
+    );
+
+    let id = &saved["rule"]["id"];
+    let run = host
+        .call("schedule.runNow", json!({ "id": id }))
+        .await
+        .unwrap();
+    assert_eq!(run["run"]["outcome"], "started", "{run}");
+    assert!(run["run"]["event"].is_null());
+    let task = run["run"]["taskId"].as_str().unwrap();
+    host.call("schedule.delete", json!({ "id": id }))
+        .await
+        .unwrap();
+    let record = host.record_of(task);
+    assert_eq!(&record["scheduleRuleId"], id);
+    assert_eq!(record["name"], "做完就检查（自动化）");
+}
+
+/// 按事件触发 through the host's own ticker (one `TICK_MS`): the user's
+/// session that ended before the restart opens one session, told what that one
+/// answered; the session a rule opened, ended just the same, does not count.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_that_ended_fires_a_rule_at_the_next_tick() {
+    let seed: Seed = Box::new(|context| {
+        let now = context.clock.now_ms();
+        let data = context.paths.data_dir();
+        let line = |kind: &str, at: u64, content: Value| {
+            let at = chrono::DateTime::from_timestamp_millis(at as i64).unwrap();
+            json!({"type": kind, "timestamp": at.to_rfc3339(), "message": {"role": kind, "id": kind, "content": content}})
+                .to_string()
+        };
+        let transcript = data.join("transcript.jsonl");
+        let lines = [
+            line("user", now - 200_000, json!("修登录")),
+            line(
+                "assistant",
+                now - 90_000,
+                json!([{"type": "text", "text": "登录超时已经修好"}]),
+            ),
+        ];
+        std::fs::write(&transcript, lines.join("\n")).unwrap();
+        let task = |id: &str, extra: Value| {
+            let mut record = json!({
+                "id": id, "projectId": "project-1", "name": id, "prompt": "x", "agent": "claude",
+                "permissionMode": "ask", "status": "done", "createdAt": now - 300_000,
+                "completedAt": now - 90_000, "sessionFamily": "claude", "claudeSessionId": id,
+                "claudeSessionPath": transcript, "generation": "1",
+            });
+            record
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            serde_json::from_value::<aeroric_core::storage::Record>(record).unwrap()
+        };
+        let tasks = [
+            task("修登录", json!({})),
+            task("自己开的", json!({"scheduleRuleId": "sched-other"})),
+        ];
+        aeroric_core::storage::save_tasks(context, "project-1", &tasks).expect("seed tasks");
+        let rule = json!({
+            "id": "sched-1", "name": "做完就检查", "projectId": "project-1", "agent": "codex",
+            "prompt": "检查一遍", "repeat": {"kind": "once", "atMs": 0},
+            "trigger": {"kind": "sessionDone"}, "enabled": true, "updatedMs": now - 400_000,
+            "events": {"seenMs": now - 400_000, "sinceMs": now - 400_000}
+        });
+        std::fs::write(
+            data.join("schedules.json"),
+            json!({"rules": [rule], "runs": []}).to_string(),
+        )
+        .unwrap();
+    });
+    let host = Host::start_seeded(true, seed).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(45);
+    let run = loop {
+        let runs = host
+            .call("schedule.runs", json!({"id": "sched-1"}))
+            .await
+            .unwrap();
+        if let Some(run) = runs["runs"].get(0) {
+            break run.clone();
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no tick fired it");
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    };
+    assert_eq!(run["outcome"], "started", "{run}");
+    assert_eq!(
+        run["event"]["sessions"],
+        json!([{"taskId": "修登录", "title": "修登录"}])
+    );
+    let opened = host.record_of(run["taskId"].as_str().unwrap());
+    let prompt = opened["prompt"].as_str().unwrap();
+    assert!(
+        prompt.starts_with("检查一遍\n\n触发这次运行的事") && prompt.contains("登录超时已经修好"),
+        "{prompt}"
+    );
+    assert_eq!(opened["scheduleRuleId"], "sched-1");
+}
+
 /// 2026-11-15 工作安排第一批: a todo is written, handed out (a session opens
 /// with the todo as its prompt), accepted only once handed out, and deleted;
 /// bad todos and unknown ids are refused.

@@ -38,7 +38,8 @@ swift test --package-path ios/AeroricCompanionKit
 export AERORIC_REMOTE_HOST=user@host     # 必填；可写多个、逗号隔开，用第一个连得上的；密钥默认 ~/.ssh/id_ed25519_mini
 scripts/native/remote.sh verify          # 和 GitHub 的 Checks 同样的检查，再加 native:build
 scripts/native/remote.sh run '<命令>'     # 在远端仓库根目录跑一条命令
-scripts/native/remote.sh build           # 远端 native:build，成功才把 .app 拷回本机同一路径
+scripts/native/remote.sh build           # 远端 native:build，成功才拷回本机同一路径并重签
+scripts/native/remote.sh release --rehearse  # 远端演练发布，产物留在远端，见签名与分发
 scripts/native/remote.sh status          # 远端磁盘余量与产物大小
 ```
 
@@ -49,7 +50,7 @@ scripts/native/remote.sh status          # 远端磁盘余量与产物大小
 - `verify` 分两路并行：Rust 全量测试一路，Clippy、远程 crate、iOS、Swift 和打包一路。`checks.yml` 加了新检查，`verify` 要跟着加。
 - `verify` 任何一步没过，最后一行写“没通过：<哪几步>”，以 1 退出；全过写“全部通过”，以 0 退出。
 - 同一时间只跑一次（远端 `.lock` 目录）。日志留在远端 `<目录>/logs/`。测试在远端临时目录里留下的 `aeroric-*` 目录，每次运行结束时删掉这次新建的。
-- 本机打包是临时签名（ad-hoc），远端打包也是，拷回来的 .app 与本机打的等价。
+- 远端的包用构建机的固定自签证书签；拷回来先放在 `.artifacts/native/incoming/`，用本机的 Apple 开发证书重签并校验通过后才换上去，见 [签名与分发](release-and-signing.md)。
 
 ## 门禁
 
@@ -61,6 +62,6 @@ scripts/native/remote.sh status          # 远端磁盘余量与产物大小
 
 ## 线协议改动
 
-1. 改 `aeroric-protocol` 类型或 `docs/native/command-map.json` / `event-topics.json`。
-2. `cargo run --manifest-path core/Cargo.toml -p aeroric-protocol --bin export-schema -- --out .` 重新生成 `contracts/native/v1/**`。
+1. 改 `aeroric-protocol` 的类型或 `docs/native/event-topics.json`；增、删、改方法时，改宿主的注册和 `core/crates/aeroric-protocol/src/methods.rs` 里那一行。
+2. `pnpm native:contracts --write` 重新生成 `contracts/native/v1/**`。
 3. 同步 Swift `AeroricProtocol` 与金样测试，跑 `pnpm native:check protocol`。

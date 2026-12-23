@@ -2,8 +2,8 @@
 #
 # Structural reference only: ../primuse/project.yml (options / configFiles /
 # targets / schemes shape). Nothing is copied verbatim — this is a single
-# macOS app plus a UI test bundle, with no entitlements, no CloudKit, no
-# App Groups, no push, no store provisioning (P4-01 Action 4).
+# macOS app plus a UI test bundle, with no entitlements in the project itself,
+# no CloudKit, no App Groups, no push, no store provisioning (P4-01 Action 4).
 #
 # The generated macos/AeroricNative.xcodeproj is a derived artifact
 # (.gitignore); project.yml and Config/*.xcconfig are the committed sources
@@ -20,9 +20,11 @@ options:
 configs:
   Debug: debug
   ReleaseLocal: release
+  Release: release  # 官网下载的那份，只由 scripts/native/release.mjs 构建
 configFiles:
   Debug: Config/Debug.xcconfig
   ReleaseLocal: Config/ReleaseLocal.xcconfig
+  Release: Config/Release.xcconfig
 settings:
   base:
     SWIFT_VERSION: "6.0"
@@ -40,7 +42,9 @@ settings:
     # sandbox. A runnable bundle is signed explicitly, inside-out, by
     # scripts/native/sign-local.sh (driven by build.mjs); the linker's
     # temporary signature on a CODE_SIGNING_ALLOWED=NO build is never treated
-    # as the app signature.
+    # as the app signature. The Release configuration is no different: hardened
+    # runtime and entitlements are added by scripts/native/release.mjs, because
+    # the host and cua-driver join the bundle after xcodebuild is done.
     DEVELOPMENT_TEAM: ""
     CODE_SIGN_STYLE: Manual
     CODE_SIGN_IDENTITY: "-"
@@ -74,7 +78,10 @@ targets:
         AERORIC_APP_PRODUCT_NAME: AeroricNative
         PRODUCT_NAME: $(AERORIC_APP_PRODUCT_NAME)
         EXECUTABLE_NAME: AeroricNative
-        PRODUCT_BUNDLE_IDENTIFIER: com.aeroric.native.dev
+        # Set per configuration in Config/*.xcconfig: the data directory is
+        # named after it, so the public app gets its own. Overriding
+        # PRODUCT_BUNDLE_IDENTIFIER itself would rename the helper as well.
+        PRODUCT_BUNDLE_IDENTIFIER: $(AERORIC_APP_BUNDLE_ID)
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_FILE: AeroricApp/Info.plist
   # 桌面操作 v1（任务 12-05-bcu-desktop-v1）：helper App。系统的辅助功能、屏幕录制授权记在它名下；

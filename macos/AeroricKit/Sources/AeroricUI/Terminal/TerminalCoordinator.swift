@@ -34,6 +34,11 @@ public final class TerminalCoordinator: NSObject, TerminalViewDelegate {
     /// renderer；`TerminalView(frame:font:)` 需要非零 frame 才能起排版。
     public let renderer: TerminalView
 
+    /// SwiftTerm 自己的默认前景色；高对比度换上的那个（没换过是 nil）。
+    private let plainInk: SwiftTerm.Color
+    private var strongInk: SwiftTerm.Color?
+    private var highContrast = false
+
     /// 泄漏审计面（验收：100 次 attach/detach 后计数守恒）。
     public private(set) var feedCount = 0
     public private(set) var resetCount = 0
@@ -45,6 +50,7 @@ public final class TerminalCoordinator: NSObject, TerminalViewDelegate {
         self.holdsLease = false
         self.isHidden = false
         self.renderer = TerminalView(frame: NSRect(x: 0, y: 0, width: 640, height: 400), font: nil)
+        plainInk = renderer.getTerminal().foregroundColor
         super.init()
         renderer.terminalDelegate = self
         _ = store.attach(taskID: taskID, generation: generation)
@@ -64,6 +70,24 @@ public final class TerminalCoordinator: NSObject, TerminalViewDelegate {
         holdsLease = false
         isHidden = true
         store.detach(taskID: taskID, generation: generation)
+    }
+
+    // MARK: - 对比度
+
+    /// 高对比度下默认前景改用白字（底一直是黑的）。状态和 renderer 放在一起：
+    /// 视图会反复重建，只有真的切换时才改，程序用 OSC 10 自己定的颜色不动。
+    func applyContrast(high: Bool) {
+        guard high != highContrast else { return }
+        highContrast = high
+        let terminal = renderer.getTerminal()
+        if high {
+            guard terminal.foregroundColor == plainInk else { return }
+            renderer.nativeForegroundColor = .white
+            strongInk = terminal.foregroundColor
+        } else {
+            if terminal.foregroundColor == strongInk { terminal.foregroundColor = plainInk }
+            strongInk = nil
+        }
     }
 
     // MARK: - host → renderer

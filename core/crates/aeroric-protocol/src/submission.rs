@@ -272,7 +272,7 @@ pub fn schema() -> serde_json::Value {
     json!({
         "$schema":"https://json-schema.org/draft/2020-12/schema",
         "title":"aeroric-native-session-submission-v1", "capability":CAPABILITY,
-        "source":"aeroric-protocol/src/submission.rs + docs/native/command-map.json nativeServices",
+        "source":"aeroric-protocol/src/submission.rs",
         "methods":{
             "agent.configurations":{"mutating":false,"params":{"type":"object","additionalProperties":false,
                 "required":["projectId"],"properties":{"projectId":{"type":"string"}}},"result":{"$ref":"#/$defs/catalog"}},

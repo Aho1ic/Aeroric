@@ -1,7 +1,7 @@
 use std::sync::{OnceLock, Weak};
 
 use super::*;
-use crate::sessions::live::codex::fake::{launched, launcher, until, Peer, Sink};
+use crate::sessions::live::codex::fake::{asking, launched, launcher, until, Peer, Sink};
 use crate::sessions::live::update::{Replay, SessionUpdate, ToolKind};
 
 struct Harness {
@@ -556,6 +556,63 @@ async fn a_request_the_driver_does_not_handle_is_refused_and_kept_as_unknown() {
     .await;
 }
 
+/// 2026-12-22: an MCP server's own question cannot be answered here: it is
+/// declined at once, not left waiting, and the page says what was asked.
+#[tokio::test]
+async fn a_servers_own_question_is_declined_and_said() {
+    let mut h = start(spec());
+    let mut peer = running(&mut h).await;
+    peer.request(
+        12,
+        "mcpServer/elicitation/request",
+        json!({"threadId": "th1", "serverName": "linear", "mode": "form", "message": "哪个团队？",
+            "requestedSchema": {"type": "object", "properties": {"team": {"type": "string"}}}}),
+    );
+    let answered = peer.next().await;
+    assert_eq!(
+        (answered["id"].clone(), answered["result"].clone()),
+        (json!(12), json!({"action": "decline"}))
+    );
+    let sink = Arc::clone(&h.sink);
+    until("said", move || {
+        sink.update_types().contains(&"notice".to_string())
+    })
+    .await;
+    let Replay::Updates(updates) = h.log.since(0) else {
+        panic!("no gap expected")
+    };
+    assert!(updates.iter().any(|u| {
+        matches!(&u.kind, SessionUpdateKind::Notice { message, .. }
+            if message.contains("linear") && message.contains("哪个团队？"))
+    }));
+    assert!(h.session.snapshot().pending.is_empty());
+}
+
+/// The same request as a tool approval waits for the user, and their answer
+/// goes back in the shape Codex reads.
+#[tokio::test]
+async fn an_mcp_tool_waits_for_the_user_and_gets_their_answer() {
+    let mut h = start(spec());
+    let mut peer = running(&mut h).await;
+    peer.request(
+        13,
+        "mcpServer/elicitation/request",
+        json!({"threadId": "th1", "serverName": "linear", "mode": "form", "message": "Allow?",
+            "requestedSchema": {"type": "object", "properties": {}},
+            "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_name": "create_issue"}}),
+    );
+    let session = Arc::clone(&h.session);
+    until("asked", move || !session.snapshot().pending.is_empty()).await;
+    let asked = h.session.snapshot().pending[0].clone();
+    assert_eq!(asked.kind, "mcpTool");
+    h.session.respond(&asked.id, Decision::AllowOnce).unwrap();
+    let answered = peer.next().await;
+    assert_eq!(
+        (answered["id"].clone(), answered["result"].clone()),
+        (json!(13), json!({"action": "accept", "content": {}}))
+    );
+}
+
 #[tokio::test]
 async fn a_launcher_refusal_fails_the_task_with_its_reason() {
     let sink = Arc::new(Sink::default());
@@ -853,6 +910,7 @@ async fn a_background_command_keeps_the_session_until_it_completes() {
     let sink = Arc::clone(&h.sink);
     until("done", move || sink.last_status() == Some(TaskStatus::Done)).await;
     assert_eq!(h.session.idle_since_ms(), None, "c1 still runs");
+    assert_eq!(h.session.activity(), Activity::Working);
     peer.notify(
         "item/completed",
         json!({"threadId": "th1", "turnId": "u1", "item": {"type": "commandExecution", "id": "c1",
@@ -879,6 +937,38 @@ async fn a_server_exit_between_turns_says_its_background_commands_ended() {
     })
     .await;
     assert_eq!(h.sink.last_status(), Some(TaskStatus::Done));
+    assert_eq!(h.session.activity(), Activity::NotOpen);
+}
+
+/// The command that asks is an item already; another one, or a subagent at
+/// work, means the session still does something.
+#[tokio::test]
+async fn a_session_that_asks_is_told_apart_from_one_at_work() {
+    let mut h = start(spec());
+    assert_eq!(h.session.activity(), Activity::NotOpen, "not started");
+    let peer = running(&mut h).await;
+    assert_eq!(h.session.activity(), Activity::Working);
+    background_command(&peer);
+    peer.request(
+        7,
+        "item/commandExecution/requestApproval",
+        json!({"threadId": "th1", "itemId": "c1", "command": "npm run dev"}),
+    );
+    let session = Arc::clone(&h.session);
+    until("asks", move || asking(session.activity())).await;
+    spawn_worker(&peer);
+    let session = Arc::clone(&h.session);
+    until("the subagent runs", move || {
+        session.activity() == Activity::Working
+    })
+    .await;
+    peer.request(
+        8,
+        "item/fileChange/requestApproval",
+        json!({"threadId": "th-kid", "turnId": "ku1", "itemId": "kf1"}),
+    );
+    let session = Arc::clone(&h.session);
+    until("both ask", move || asking(session.activity())).await;
 }
 
 // 2026-11-07: Codex's own subagents. Their threads are routed here; their

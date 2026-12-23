@@ -27,6 +27,9 @@ pub(super) const RETRY_KEPT_MS: u64 = WITHDRAWN_KEPT_MS;
 const COLUMNS: &str = "id, project, kind, category, text, assertion, state, pinned, \
                        supersedes, superseded_by, created_ms, updated_ms, detail, confidence, \
                        retrieved, injected, helpful, wrong";
+/// One scope's active items, pinned first then newest.
+const ACTIVE: &str =
+    "WHERE project = ?1 AND state = 'active' ORDER BY pinned DESC, updated_ms DESC";
 /// B5-3a (schema 2): columns added to `items`.
 const V2_COLUMNS: [(&str, &str); 6] = [
     ("detail", "TEXT"),
@@ -693,14 +696,22 @@ impl Store {
         filter: &str,
         args: &[&dyn rusqlite::ToSql],
     ) -> Result<Vec<MemoryItem>, MemoryError> {
-        let sql = format!("SELECT {COLUMNS} FROM items {filter}");
-        let mut statement = self.conn.prepare(&sql)?;
-        let rows = statement
-            .query_map(args, row_item)?
-            .collect::<Result<Vec<_>, _>>()?;
-        rows.into_iter()
+        self.rows(filter, args)?
+            .into_iter()
             .map(|item| self.with_evidence(item))
             .collect()
+    }
+
+    /// [`Store::query`] without the evidence.
+    fn rows(
+        &self,
+        filter: &str,
+        args: &[&dyn rusqlite::ToSql],
+    ) -> Result<Vec<MemoryItem>, MemoryError> {
+        let sql = format!("SELECT {COLUMNS} FROM items {filter}");
+        let mut statement = self.conn.prepare(&sql)?;
+        let rows = statement.query_map(args, row_item)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     pub(super) fn get(&self, id: &str) -> Result<Option<MemoryItem>, MemoryError> {
@@ -1234,10 +1245,15 @@ impl Store {
 
     /// Active items of one scope, pinned first, then newest.
     pub(super) fn active(&self, project_id: Option<&str>) -> Result<Vec<MemoryItem>, MemoryError> {
-        self.query(
-            "WHERE project = ?1 AND state = 'active' ORDER BY pinned DESC, updated_ms DESC",
-            &[&project_id.unwrap_or("")],
-        )
+        self.query(ACTIVE, &[&project_id.unwrap_or("")])
+    }
+
+    /// [`Store::active`] without the evidence (read on every message).
+    pub(super) fn active_texts(
+        &self,
+        project_id: Option<&str>,
+    ) -> Result<Vec<MemoryItem>, MemoryError> {
+        self.rows(ACTIVE, &[&project_id.unwrap_or("")])
     }
 
     /// H7: items taken out of the opening, with their counts then

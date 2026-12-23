@@ -3,7 +3,7 @@
   "cancellation": {
     "disconnect": "a socket close is not a task end",
     "rpcCancel": "abandons the local wait only",
-    "taskCancel": "terminal.cancel_task is what stops an agent"
+    "taskCancel": "task.cancel is what stops an agent"
   },
   "constants": {
     "builtInAgents": [
@@ -250,11 +250,10 @@
         },
         "idempotencyKey": {
           "purpose": "retry deduplication",
-          "requiredFor": "mutating",
           "type": "string"
         },
         "method": {
-          "pattern": "^[a-z0-9_]+\\.[A-Za-z0-9_]+$",
+          "pattern": "^[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)*$",
           "type": "string"
         },
         "params": {
@@ -321,7 +320,7 @@
   },
   "resync": {
     "bufferTruncation": "emit an explicit reset plus truncated flag; do not resume feeding bytes mid escape sequence",
-    "startAfterCrash": "an uncertain terminal.run_task is reconciled by querying the task's generation, never replayed blindly"
+    "startAfterCrash": "an uncertain task.run is reconciled by querying the task's generation, never replayed blindly"
   },
   "terminal": {
     "bytesField": "bytesBase64",

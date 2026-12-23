@@ -195,6 +195,11 @@ impl ClaudeMapper {
         self.tasks.values().filter(|task| task.background).count()
     }
 
+    /// Every task still running, those the turn waits on too.
+    pub fn running_tasks(&self) -> usize {
+        self.tasks.len()
+    }
+
     /// A background subagent is running: its frames can look like the main
     /// session's, so they do not open a turn.
     pub fn background_agent_running(&self) -> bool {

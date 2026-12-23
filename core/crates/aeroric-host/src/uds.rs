@@ -20,7 +20,7 @@ pub const SUN_PATH_LIMIT: usize = 104;
 
 #[derive(Debug, thiserror::Error)]
 pub enum UdsError {
-    #[error("socket path is {length} bytes, over the sun_path limit of {limit}: {path}")]
+    #[error("socket path is {length} bytes, but must be shorter than the sun_path limit of {limit}: {path}")]
     PathTooLong {
         length: usize,
         limit: usize,
@@ -60,7 +60,8 @@ pub async fn probe_liveness(path: &Path) -> Probe {
 /// （Action 3 的「不监听 TCP 0.0.0.0」由类型面保证：这里没有任何 TCP 构造）。
 pub async fn bind_listener(path: &Path) -> Result<tokio::net::UnixListener, UdsError> {
     let bytes = path.as_os_str().as_encoded_bytes();
-    if bytes.len() > SUN_PATH_LIMIT {
+    // 正好 104 B 也不行：`sun_path` 里还要放结尾的 NUL。
+    if bytes.len() >= SUN_PATH_LIMIT {
         return Err(UdsError::PathTooLong {
             length: bytes.len(),
             limit: SUN_PATH_LIMIT,
@@ -117,19 +118,51 @@ fn set_owner_only(path: &Path) -> Result<(), UdsError> {
 /// Sandbox 容器里的 `Application Support` 根可以越过 `sun_path` 的 104 B
 /// 上限。Swift 客户端与 CLI/host 必须对同一个 data dir 算出同一条路径，
 /// 否则客户端会把 host 的 ready 帧判成 `socketMismatch`，或附着到错误的
-/// socket。因此超限时两端使用同一个确定性 FNV-1a 64 位短路径；普通短根
-/// 保持 `<dataDir>/host.sock` 不变。
+/// socket。因此超限时两端使用同一个确定性 FNV-1a 64 位短文件名，放在只有
+/// 本用户能进的缓存目录里；普通短根保持 `<dataDir>/host.sock` 不变。
+///
+/// 绝不放 `/tmp`：文件名算得出来，别的用户可以先占住它，等客户端把 token 送上门。
+/// 问不到缓存目录就原样返回长路径，由 [`bind_listener`] 说清楚为什么不行。
 pub fn default_socket_path(data_dir: &Path) -> PathBuf {
     let direct = data_dir.join("host.sock");
     if direct.as_os_str().as_encoded_bytes().len() < SUN_PATH_LIMIT {
         return direct;
     }
+    let Some(cache) = user_cache_dir() else {
+        return direct;
+    };
     let mut hash: u64 = 0xcbf29ce484222325;
     for byte in data_dir.as_os_str().as_encoded_bytes() {
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x100000001b3);
     }
-    PathBuf::from(format!("/tmp/aeroric-{hash:016x}.sock"))
+    cache.join(format!("aeroric-{hash:016x}.sock"))
+}
+
+/// 每用户缓存目录（`/var/folders/…/C/`，0700，系统不自动清理）。直接问 `confstr`，
+/// 不看 `TMPDIR`：App 启动宿主时不传它，Agent 也可能改它，两端就会算出不同的路径。
+#[cfg(target_os = "macos")]
+fn user_cache_dir() -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let mut buffer = vec![0u8; libc::PATH_MAX as usize];
+    // SAFETY: 缓冲区归本函数所有，长度如实传入；返回值含结尾的 NUL，0 表示失败。
+    let length = unsafe {
+        libc::confstr(
+            libc::_CS_DARWIN_USER_CACHE_DIR,
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+        )
+    };
+    if length <= 1 || length > buffer.len() {
+        return None;
+    }
+    buffer.truncate(length - 1);
+    Some(PathBuf::from(std::ffi::OsString::from_vec(buffer)))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn user_cache_dir() -> Option<PathBuf> {
+    None
 }
 
 #[cfg(test)]
@@ -190,22 +223,49 @@ mod tests {
             PathBuf::from("/tmp/aeroric-short/host.sock")
         );
 
-        // The same fixture and expected value are pinned in Swift's
+        // The same fixture and file name are pinned in Swift's
         // SandboxLifecycleTests; the two implementations must stay aligned.
         let deep = Path::new(
             "/Users/fixture/Library/Containers/com.aeroric.native.dev/Data/Library/Application Support/com.aeroric.native.dev",
         );
-        assert_eq!(
-            default_socket_path(deep),
-            PathBuf::from("/tmp/aeroric-98e1d459c998c1aa.sock")
-        );
+        let short = default_socket_path(deep);
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::fs::MetadataExt;
+            // 不拿 `getconf` 来对（Swift 那边对了）：少起一个会继承别的测试的监听的子进程。
+            assert_eq!(
+                short.file_name().and_then(|name| name.to_str()),
+                Some("aeroric-98e1d459c998c1aa.sock")
+            );
+            let folder = short.parent().expect("a folder");
+            assert!(folder.starts_with("/var/folders") && folder.ends_with("C"));
+            let meta = std::fs::metadata(folder).expect("the folder exists");
+            assert_eq!(meta.mode() & 0o077, 0, "只有本用户能进");
+            assert_eq!(meta.uid(), unsafe { libc::geteuid() });
+            assert!(!short.starts_with(std::env::temp_dir()), "不跟着 TMPDIR 走");
+            assert!(short.as_os_str().as_encoded_bytes().len() < SUN_PATH_LIMIT);
+        }
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(short, deep.join("host.sock"));
+    }
+
+    #[tokio::test]
+    async fn a_path_needs_room_for_the_closing_nul() {
+        let root = temp_root("edge");
+        let name = |length: usize| {
+            root.join("s".repeat(length - root.as_os_str().as_encoded_bytes().len() - 1))
+        };
+        let fits = name(SUN_PATH_LIMIT - 1);
+        let listener = bind_listener(&fits).await.expect("103 bytes fit");
+        drop(listener);
+        let error = bind_listener(&name(SUN_PATH_LIMIT))
+            .await
+            .expect_err("104 bytes must be refused");
         assert!(
-            default_socket_path(deep)
-                .as_os_str()
-                .as_encoded_bytes()
-                .len()
-                < SUN_PATH_LIMIT
+            matches!(error, UdsError::PathTooLong { length, .. } if length == SUN_PATH_LIMIT),
+            "{error:?}"
         );
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[tokio::test]
@@ -219,7 +279,16 @@ mod tests {
         // 释放后文件残留（内核不会删）：探活＝Dead，重绑成功。
         drop(listener);
         assert!(path.exists(), "drop 不会移除 socket 文件——残留是常态");
-        assert_eq!(probe_liveness(&path).await, Probe::Dead);
+        // 别的测试（装 helper 的那几条）此刻起的子进程，可能还拿着这个监听的一份拷贝，
+        // 到它 exec 或退出为止：等它放手，不是当场就得读成死的。
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while probe_liveness(&path).await == Probe::Live {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "drop 之后还有人在监听"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         let rebound = bind_listener(&path).await.expect("rebind after stale");
         drop(rebound);
         std::fs::remove_dir_all(&root).ok();

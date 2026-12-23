@@ -9,9 +9,11 @@
 # login keychain); else the build machine's "Aeroric Local Signing" from
 # scripts/native/make-signing-cert.sh, when it exists; else ad-hoc ("-").
 # An ad-hoc signature changes with every build, so macOS asks again after a
-# rebuild: the keychain each time `aeroric-cli` reads the credential vault,
-# and App Management when the host replaces its helper copy. A stable
-# certificate makes those grants stick.
+# rebuild for App Management, when the host replaces its helper copy; a stable
+# certificate makes that grant stick. The keychain is stricter: it knows a
+# self-signed program by the hash of one build, so it asks after each build
+# whatever is chosen here, until resign-app.sh signs the copied app with an
+# Apple-issued certificate on the Mac that runs it.
 #
 # Usage: sign-local.sh <path-to-.app>
 set -euo pipefail
@@ -52,9 +54,9 @@ if [[ -n "${AERORIC_SIGN_IDENTITY:-}" ]]; then
 elif have_local_cert; then
   # 2026-12-12 (user): with an ad-hoc signature every build is a new app to
   # macOS, so "允许 Aeroric 修改 Mac 上的 App" (App Management: the host
-  # replaces its helper copy under <data>/computer) and the keychain's
-  # "Always Allow" were asked again after each build. The build machine's
-  # long-lived certificate makes the app the same app across builds.
+  # replaces its helper copy under <data>/computer) was asked again after each
+  # build. The build machine's long-lived certificate makes the app the same
+  # app across builds.
   unlock_local_keychain
   IDENTITY="$COMPUTER_IDENTITY"
   SIGN_KEYCHAIN_ARGS=(--keychain "$COMPUTER_KEYCHAIN")

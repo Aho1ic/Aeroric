@@ -7,7 +7,7 @@ Rust workspace：`aeroric-protocol`（线协议）、`aeroric-core`（业务）�
 - 任务写入是具名 `TaskIntent`，失败无副作用。→ [意图](../.agents/notes/implemented/architecture/2026-09-23-task-writes-are-intents.md)
 - 运行身份是 `RunKey = (task_id, generation)`；注册表锁序见 `aeroric-core/src/runtime/registry.rs`，`kill_targets` 是叶子锁。
 - `RpcError.detail` 只能经 `ErrorDetail` 构造。→ [白名单](../.agents/notes/implemented/architecture/2026-09-22-error-detail-allowlist.md)
-- 改线协议后跑 `export-schema` 重新生成 `contracts/native/v1/**`，再同步 Swift `AeroricProtocol`。
+- 改线协议后跑 `export-schema` 重新生成 `contracts/native/v1/**`，再同步 Swift `AeroricProtocol`。增、删、改方法时一并改 `aeroric-protocol/src/methods.rs` 里那一行，否则宿主的用例会列出漏掉的名字。→ [方法表](../.agents/notes/implemented/architecture/2026-11-18-contract-surface-backfill.md)
 - 改四族分支同步全部穷尽点（protocol、core match、Swift 枚举、设置与统计）。
 - 测试用隔离数据根与假 agent；在 VM 内 cargo 会 OOM，到 Mac 上跑。只 `rustfmt --edition 2021 <改过的文件>`，不要全 workspace `cargo fmt` 改别人的文件。
 - 依赖：先问"它是否已在依赖图里"；在就不算新依赖。

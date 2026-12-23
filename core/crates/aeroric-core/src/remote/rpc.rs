@@ -425,6 +425,15 @@ mod tests {
             .any(|value| value == "remote.relay-diagnostics"));
     }
 
+    /// The methods passed on to the host exist there, in the app's host.
+    #[test]
+    fn the_host_offers_what_a_phone_reaches_through_it() {
+        use aeroric_protocol::methods::{offer, Offer};
+        for method in HOST_METHODS {
+            assert_eq!(offer(method), Some(Offer::Product), "{method}");
+        }
+    }
+
     /// M4 (2026-12-04): what a phone sends reaches the host without the
     /// command's own fields, and a criterion takes only 通过 or 未通过.
     #[test]

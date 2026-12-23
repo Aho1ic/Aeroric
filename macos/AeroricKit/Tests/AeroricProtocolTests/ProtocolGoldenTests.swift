@@ -90,7 +90,7 @@ final class ProtocolGoldenTests: XCTestCase {
         let success = try fixture("success.json")
         guard case .success(.request(let request)) = ProtocolCodec.frame(success["request"] ?? .null)
         else { return XCTFail("the success fixture's request must decode as a request") }
-        XCTAssertEqual(request.method, "terminal.run_task")
+        XCTAssertEqual(request.method, "task.run")
         XCTAssertEqual(request.idempotencyKey, "op-1")
         XCTAssertEqual(request.params["expectedRevision"]?.stringValue, "7",
                        "a revision must arrive as a decimal string")
@@ -356,84 +356,68 @@ final class ProtocolGoldenTests: XCTestCase {
 
     // MARK: - surfaces
 
-    func testMethodSurfaceIsWhatADR002Froze() throws {
+    private func methodRows() throws -> [[String: JSONValue]] {
+        (try document("methods.schema.json")["methods"]?.arrayValue ?? []).map(\.fields)
+    }
+
+    /// The list is `aeroric-protocol/src/methods.rs`; each name fits the pattern
+    /// the envelope publishes for `method`.
+    func testMethodSurfaceIsTheRustTable() throws {
         let methods = try document("methods.schema.json")
-        let rows = methods["methods"]?.arrayValue ?? []
-        // ADR-006: 641 names minus the 109 prefix twins that became aliases.
-        XCTAssertEqual(rows.count, 532)
-        // `count` must equal the array it advertises, and every method must be
-        // classified exactly once.
+        let rows = try methodRows()
         XCTAssertEqual(number(methods["count"]), rows.count)
-        let classified = number(methods["readCount"]) + number(methods["mutatingCount"])
-        XCTAssertEqual(classified, rows.count)
-        var names: [String] = []
-        for row in rows {
-            let fields = row.fields
-            guard let name = fields["name"]?.stringValue else { return XCTFail("row without a name") }
-            names.append(name)
-            XCTAssertFalse(name.contains("/"), name)
-            XCTAssertNotNil(name.range(of: "^[a-z0-9_]+\\.[A-Za-z0-9_]+$", options: .regularExpression),
-                            name)
-            XCTAssertEqual(fields["legacyCommand"]?.stringValue,
-                           name.split(separator: ".").last.map(String.init),
-                           "ADR-002 keeps the leaf equal to the legacy command")
-        }
+        XCTAssertGreaterThan(rows.count, 500)
+        let names = rows.compactMap { $0["name"]?.stringValue }
+        XCTAssertEqual(names.count, rows.count, "row without a name")
         XCTAssertEqual(Set(names).count, names.count, "two methods share a wire name")
-        XCTAssertTrue(names.contains("terminal.run_task"))
-        XCTAssertFalse(names.contains("task.start"),
-                       "plan §2.3's illustrative name predates the derived surface")
+        let request = try document("envelope.schema.json")["frameKinds"]?["request"]
+        let pattern = try XCTUnwrap(request?["properties"]?["method"]?["pattern"]?.stringValue)
+        for name in names {
+            XCTAssertNotNil(name.range(of: pattern, options: .regularExpression), name)
+        }
+        for wrong in ["", "task/run", "task.", ".run", "task..run", "task run"] {
+            XCTAssertNil(wrong.range(of: pattern, options: .regularExpression), wrong)
+        }
+        for name in ["handshake", "canvas.boards.create", "agentConnections.load", "task.run"] {
+            XCTAssertTrue(names.contains(name), name)
+        }
+        XCTAssertFalse(names.contains("terminal.run_task"), "the host registers `task.run`")
     }
 
-    /// ADR-006 in Swift: the twins are aliases, an alias must point at a published
-    /// method, and only a mapping with no outstanding diff may be `proven`.
-    func testPrefixTwinsAreAliasesNotMethods() throws {
-        let methods = try document("methods.schema.json")
-        let published = Set((methods["methods"]?.arrayValue ?? []).compactMap { $0.fields["name"]?.stringValue })
-        let aliases = methods["twinAliases"]?.arrayValue ?? []
-        XCTAssertEqual(aliases.count, 109)
-        XCTAssertEqual(number(methods["aliasSummary"]?["proven"]), 77)
-        XCTAssertEqual(number(methods["aliasSummary"]?["pending"]), 32)
-        XCTAssertEqual(methods["aliasSummary"]?["pendingBlocksHost"]?.boolValue, true)
-        var proven = 0
-        for alias in aliases {
-            let fields = alias.fields
-            let legacy = fields["legacyCommand"]?.stringValue ?? "?"
-            XCTAssertNotNil(fields["method"]?.stringValue.flatMap { published.contains($0) ? Optional<Bool>.some(true) : nil }, "\(legacy) aliases an unpublished method")
-            let diffEmpty = (fields["paramDiff"]?.arrayValue ?? []).isEmpty
-            let isProven = fields["paramMapping"]?.stringValue == "proven"
-            XCTAssertEqual(isProven, diffEmpty, "\(legacy): mapping status and diff disagree")
-            if isProven { proven += 1 }
+    /// A row that names a schema file is described there, and every method such a
+    /// file describes has a row that says so.
+    func testDescribedMethodsPointAtTheirSchema() throws {
+        var pointed: [String: Set<String>] = [:]
+        for row in try methodRows() {
+            if let file = row["schema"]?.stringValue, let name = row["name"]?.stringValue {
+                pointed[file, default: []].insert(name)
+            }
         }
-        XCTAssertEqual(proven, 77)
+        XCTAssertEqual(Set(pointed.keys), [
+            "session-submission.schema.json", "legacy-cleanup.schema.json", "session-live.schema.json",
+        ])
+        for (file, names) in pointed {
+            let described = Set((try document(file)["methods"]?.fields ?? [:]).keys)
+            XCTAssertEqual(names, described, file)
+        }
     }
 
-    func testPlatformMethodsAreCapabilityGated() throws {
-        let methods = try document("methods.schema.json")
-        let rows = methods["methods"]?.arrayValue ?? []
-        let gated = rows.filter { $0.fields["requiresCapability"]?.stringValue != nil }
-        XCTAssertEqual(gated.count, 21)
-        XCTAssertEqual(number(methods["capabilityGatedCount"]), gated.count)
-        for row in gated {
-            let fields = row.fields
-            let name = fields["name"]?.stringValue ?? "?"
-            XCTAssertEqual(fields["requiresCapability"]?.stringValue, "wsl",
-                           "\(name) is gated on the wrong capability")
-            XCTAssertEqual(fields["category"]?.stringValue, "platform_specific",
-                           "\(name) is gated but not platform-specific")
+    /// `injected` rows are the ones the app's own host does not answer. Never a
+    /// third word, and no row for a method every host refuses (deleted 2026-12-22).
+    func testEachMethodSaysWhichHostsOfferIt() throws {
+        var byOffer: [String: Set<String>] = [:]
+        for row in try methodRows() {
+            byOffer[row["offered"]?.stringValue ?? "?", default: []].insert(row["name"]?.stringValue ?? "?")
         }
-        let ungated = rows.filter {
-            $0.fields["category"]?.stringValue == "platform_specific"
-                && $0.fields["requiresCapability"]?.stringValue == nil
+        XCTAssertEqual(Set(byOffer.keys), ["product", "injected"])
+        XCTAssertTrue(byOffer["product"]?.contains("session.list") ?? false)
+        let injected = byOffer["injected"] ?? []
+        for name in injected {
+            XCTAssertTrue(["maintenance", "ide", "adapters", "session"].contains(name.prefix { $0 != "." }), name)
         }
-        var ungatedNames: Set<String> = []
-        for row in ungated {
-            if let name = row.fields["name"]?.stringValue { ungatedNames.insert(name) }
-        }
-        let crossPlatform: Set<String> = [
-            "platform.get_platform_runtime_info", "platform.build_runnable_file_command",
-        ]
-        // The two cross-platform commands must stay callable on every host (ADR-003).
-        XCTAssertEqual(ungatedNames, crossPlatform)
+        XCTAssertTrue(injected.contains("maintenance.get_notifications"))
+        XCTAssertTrue(injected.contains("ide.lsp_hover"))
+        XCTAssertFalse(byOffer.values.contains { $0.contains("connections.run_wsl_task") })
     }
 
     func testHostCapabilityReportDrivesTheUI() throws {

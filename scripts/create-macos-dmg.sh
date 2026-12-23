@@ -11,7 +11,8 @@ app_path="$1"
 output_path="$2"
 volume_name="${3:-Aeroric}"
 
-if [[ ! -d "$app_path" || ! -x "$app_path/Contents/MacOS/aeroric" ]]; then
+executable="$(plutil -extract CFBundleExecutable raw "$app_path/Contents/Info.plist" 2>/dev/null || true)"
+if [[ -z "$executable" || ! -x "$app_path/Contents/MacOS/$executable" ]]; then
   echo "Invalid Aeroric app bundle: $app_path" >&2
   exit 2
 fi

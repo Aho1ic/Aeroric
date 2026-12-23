@@ -33,8 +33,18 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>用于导入 Apple 备忘录，以及运行你或 Agent 发起的自动化脚本。</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>用于读写你放在“桌面”里的项目。</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>用于读写你放在“文稿”里的项目。</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>用于读写你放在“下载”里的项目。</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>用于连接局域网里的 SSH 主机、数据库和共享文件夹。</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 </dict>

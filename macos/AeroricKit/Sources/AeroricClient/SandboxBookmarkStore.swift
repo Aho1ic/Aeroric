@@ -36,19 +36,36 @@ public enum SandboxDataRoot {
             .appendingPathComponent(".aeroric", isDirectory: true)
     }
 
-    /// Returns `<dataDir>/host.sock` when within the kernel `sun_path` limit (104B).
+    /// Returns `<dataDir>/host.sock` when within the kernel `sun_path` limit (104B),
+    /// else a short deterministic name in the per-user cache directory.
+    ///
+    /// The host computes the same path (`uds::default_socket_path`): change both
+    /// together. Never `/tmp`: the name can be worked out, so another user could
+    /// hold it first and be handed the token. Without a cache directory the long
+    /// path is returned as it is, and the host says why it cannot listen there.
     public static func socketPath(for dataDir: URL) -> String {
         let direct = dataDir.appendingPathComponent("host.sock").path
         if direct.utf8.count < sunPathLimit {
             return direct
         }
-        // Deterministic short fallback under /tmp when an unusually deep path is used.
+        guard let cache = userCacheDirectory() else { return direct }
         var hash: UInt64 = 14695981039346656037
         for byte in dataDir.path.utf8 {
             hash ^= UInt64(byte)
             hash &*= 1099511628211
         }
-        return String(format: "/tmp/aeroric-%016llx.sock", hash)
+        let separator = cache.hasSuffix("/") ? "" : "/"
+        return cache + separator + String(format: "aeroric-%016llx.sock", hash)
+    }
+
+    /// `/var/folders/…/C/`: mode 0700, and the system does not clean it. Asked
+    /// from `confstr`, not `NSTemporaryDirectory()` or `TMPDIR`: the host is
+    /// started without that variable, so the two sides would disagree.
+    static func userCacheDirectory() -> String? {
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+        let length = confstr(_CS_DARWIN_USER_CACHE_DIR, &buffer, buffer.count)
+        guard length > 1, length <= buffer.count else { return nil }
+        return String(decoding: buffer.prefix(length - 1).map(UInt8.init(bitPattern:)), as: UTF8.self)
     }
 }
 

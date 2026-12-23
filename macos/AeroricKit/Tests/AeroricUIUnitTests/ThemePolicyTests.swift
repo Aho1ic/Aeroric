@@ -110,6 +110,14 @@ final class ThemePolicyTests: XCTestCase {
         // Reduce Transparency wins over everything.
         XCTAssertEqual(GlassSurfacePolicy.rendering(preference: .glass, reduceTransparency: true,
                                                     liquidGlassAvailable: true, legacyPreview: false), .opaque)
+        // So does high contrast, the system's or the app's.
+        for preference in SurfacePreference.allCases {
+            for available in [true, false] {
+                XCTAssertEqual(GlassSurfacePolicy.rendering(preference: preference, reduceTransparency: false,
+                                                            highContrast: true, liquidGlassAvailable: available,
+                                                            legacyPreview: false), .opaque)
+            }
+        }
         // The user's classic preference is opaque too.
         XCTAssertEqual(GlassSurfacePolicy.rendering(preference: .classic, reduceTransparency: false,
                                                     liquidGlassAvailable: true, legacyPreview: false), .opaque)

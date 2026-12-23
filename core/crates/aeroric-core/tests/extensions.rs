@@ -81,6 +81,47 @@ fn mcp_env_secrets_are_masked_but_plain_values_pass_through() {
     assert_eq!(masked.get("LOG_LEVEL").map(String::as_str), Some("debug"));
     // 空值不掩码（空＝未设置，无泄露面）。
     assert_eq!(masked.get("EMPTY_SECRET").map(String::as_str), Some(""));
+
+    // 2026-12-22：短词按整个单词认；网址里带账号密码的，不管变量叫什么。
+    let shown = |key: &str, value: &str| {
+        let env = BTreeMap::from([(key.to_string(), value.to_string())]);
+        mcp::mask_env(&env)[key] == value
+    };
+    for (key, value) in [
+        ("GITHUB_PAT", "x1"),
+        ("npm-auth", "x1"),
+        ("SENTRY_DSN", "x1"),
+        ("PGPASSWD", "x1"),
+        ("SESSION_COOKIE", "x1"),
+        ("DATABASE_URL", "postgres://me:pw@localhost:5432/app"),
+        ("PROXY", "http://me:p@ss@proxy:8080"),
+        ("MYSQL_PASS", "hunter2-real"),
+        ("SMTP_PASS", "hunter2-real"),
+        ("DBPASS", "hunter2-real"),
+        ("GPG_PASSPHRASE", "hunter2-real"),
+        ("AWS_CREDS", "x1"),
+        // 名字看不出来，值里写着密钥。
+        ("OPENAI", "sk-proj-0123456789"),
+        (
+            "OPENAPI_MCP_HEADERS",
+            r#"{"Authorization": "Bearer ntn_0123", "Notion-Version": "2022-06-28"}"#,
+        ),
+        ("ENDPOINT", "https://x.dev/mcp?api_key=k1"),
+    ] {
+        assert!(!shown(key, value), "{key}");
+    }
+    for (key, value) in [
+        ("PATH", "/usr/bin:/bin"),
+        ("NODE_PATH", "/opt/lib"),
+        ("AUTHOR", "me"),
+        ("BASE_URL", "https://example.com:8443/a@b"),
+        ("REPO", "https://me@example.com/x.git"),
+        ("BYPASS", "1"),
+        ("NODE_OPTIONS", "--max-old-space-size=4096 --no-warnings"),
+        ("HEADERS", r#"{"Notion-Version": "2022-06-28"}"#),
+    ] {
+        assert!(shown(key, value), "{key}");
+    }
 }
 
 // ── 安装失败不留半配置 ───────────────────────────────────────────────────────

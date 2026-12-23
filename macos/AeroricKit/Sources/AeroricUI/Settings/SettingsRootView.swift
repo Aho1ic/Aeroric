@@ -211,6 +211,11 @@ public struct SettingsRootView<State: SettingsStateProviding>: View {
         return { open(page) }
     }
 
+    private var openExtensions: (@MainActor (ExtensionsTab) -> Void)? {
+        guard let open = state.settingsOpenPage else { return nil }
+        return { tab in open(.extensions(tab)) }
+    }
+
     @ViewBuilder private func content(_ pane: SettingsPane) -> some View {
         switch pane {
         case .general:
@@ -249,7 +254,7 @@ public struct SettingsRootView<State: SettingsStateProviding>: View {
         case .tools:
             ToolsSettingsPane(actions: state.settingsToolActions, projects: state.settingsProjects)
         case .skills:
-            SkillsSettingsPane(openSkills: opener(.skills))
+            SkillsSettingsPane(open: openExtensions)
         case .references:
             if let references = state.settingsReferences { ReferenceLibraryPane(store: references) }
         case .remote:

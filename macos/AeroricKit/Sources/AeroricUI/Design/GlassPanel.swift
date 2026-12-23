@@ -144,9 +144,9 @@ public struct GlassPanel<Content: View>: View {
         let increased: Bool
         switch source {
         case let .preference(_, _, contrastOverride):
-            increased = contrastOverride == true || colorSchemeContrast == .increased
+            increased = contrastOverride == true || colorSchemeContrast.isHigh
         case .resolved:
-            increased = colorSchemeContrast == .increased
+            increased = colorSchemeContrast.isHigh
         }
         return NativePanelGeometry.outline(increasedContrast: increased)
     }

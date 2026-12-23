@@ -1409,6 +1409,7 @@ struct SkillEditSheet: View {
                 Button("取消", action: onCancel)
                     .buttonStyle(AeroricCapsuleButtonStyle(.ghost))
                 Button("保存") {
+                    SteadyTextEditor.finishComposing()
                     onSave(LiveSkillEdit(
                         name: name == proposal.name ? nil : name,
                         description: description == proposal.description ? nil : description,

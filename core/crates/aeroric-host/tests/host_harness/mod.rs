@@ -188,6 +188,7 @@ impl Harness {
             context,
             wiring,
         );
+        assert_every_method_is_listed(&services);
         let running = Some(aeroric_host::startup::serve(started, Arc::clone(&services)));
         Self {
             home: root,
@@ -288,6 +289,23 @@ impl Drop for Harness {
             std::fs::remove_dir_all(&self.home).ok();
         }
     }
+}
+
+/// A method without a row in `aeroric_protocol::methods` is missing from the
+/// contract. `tests/method_table.rs` compares whole hosts; here every suite on
+/// this harness notices, with the wiring it uses.
+fn assert_every_method_is_listed(host: &HostServices) {
+    let unlisted: Vec<&str> = host
+        .services
+        .method_names()
+        .into_iter()
+        .filter(|name| aeroric_protocol::methods::offer(name).is_none())
+        .collect();
+    assert!(
+        unlisted.is_empty(),
+        "add a row to core/crates/aeroric-protocol/src/methods.rs, then \
+         `pnpm native:contracts --write`: {unlisted:?}"
+    );
 }
 
 /// 读一个 `\n` 定界帧（测试侧的极简 codec；超时 5 s——永挂在这里就是断连

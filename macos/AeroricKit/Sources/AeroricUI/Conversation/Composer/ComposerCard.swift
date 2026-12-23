@@ -157,7 +157,7 @@ public struct ComposerCard<Footer: View>: View {
         .glassSurface(.floatingCard, in: shape)
         .overlay {
             shape.strokeBorder(focused ? AeroricColor.accent.opacity(0.55) : .clear,
-                               lineWidth: contrast == .increased ? 1.5 : 1)
+                               lineWidth: contrast.isHigh ? 1.5 : 1)
                 .allowsHitTesting(false)
         }
         .aeroricElevation(.floating, in: shape)

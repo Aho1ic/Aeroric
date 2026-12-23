@@ -6,13 +6,18 @@ import SwiftUI
 /// an editor on the right; nothing is saved until the user clicks 保存 (G3).
 public struct AgentConfigPage: View {
     @Environment(BuiltinSkillBook.self) private var skillBook: BuiltinSkillBook?
-    @Environment(PackBook.self) private var packBook: PackBook?
     @Environment(RolloutBook.self) private var rolloutBook: RolloutBook?
     @Bindable var store: AgentConfigStore
     @Environment(AgentUpgradeBook.self) private var upgrades: AgentUpgradeBook?
     @Environment(ChangeCostBook.self) private var changeCost: ChangeCostBook?
 
-    public init(store: AgentConfigStore) { self.store = store }
+    /// Opens a tab of 扩展, where MCP servers and plugins are; nil hides the link.
+    let openExtensions: ((ExtensionsTab) -> Void)?
+
+    public init(store: AgentConfigStore, openExtensions: ((ExtensionsTab) -> Void)? = nil) {
+        self.store = store
+        self.openExtensions = openExtensions
+    }
 
     public var body: some View {
         VStack(spacing: 0) {
@@ -23,7 +28,6 @@ public struct AgentConfigPage: View {
                     .init(value: .routes, title: "模型路由", systemImage: "arrow.triangle.branch"),
                     .init(value: .configs, title: "Agent 预设", systemImage: "slider.horizontal.3"),
                     .init(value: .skills, title: "技能", systemImage: "sparkles"),
-                    .init(value: .packs, title: "能力包", systemImage: "shippingbox"),
                     .init(value: .rollout, title: "自动行为", systemImage: "switch.2"),
                     .init(value: .upgrades, title: "Agent 升级", systemImage: "arrow.up.circle"),
                     .init(value: .changeCost, title: "用量与成本", systemImage: "chart.bar"),
@@ -31,6 +35,19 @@ public struct AgentConfigPage: View {
                 .fixedSize()
                 Spacer(minLength: 0)
                 if store.busy { ProgressView().controlSize(.small) }
+                if let openExtensions {
+                    Button { openExtensions(.servers) } label: {
+                        HStack(spacing: AeroricSpace.xs) {
+                            Text("扩展")
+                            Image(systemName: "arrow.up.right").font(.system(size: 9, weight: .semibold))
+                        }
+                    }
+                    .buttonStyle(AeroricCapsuleButtonStyle(.ghost, compact: true))
+                    .fixedSize()
+                    .help("MCP 服务器、Hook、插件和能力包在“扩展”页")
+                    .accessibilityLabel("打开扩展页的 MCP 服务器")
+                    .accessibilityIdentifier("agent-config.open-extensions")
+                }
                 NativeIconButton(systemImage: "arrow.clockwise", label: "刷新", identifier: "agent-config.refresh") {
                     Task { await store.refresh() }
                 }
@@ -46,8 +63,6 @@ public struct AgentConfigPage: View {
                 case .configs: ConfigsPane(store: store)
                 case .skills:
                     if let skillBook { BuiltinSkillsPane(book: skillBook) }
-                case .packs:
-                    if let packBook { CapabilityPacksPane(book: packBook) }
                 case .rollout:
                     if let rolloutBook { AutomaticBehaviorsPane(book: rolloutBook) }
                 case .upgrades: AgentUpgradePane(book: upgrades)

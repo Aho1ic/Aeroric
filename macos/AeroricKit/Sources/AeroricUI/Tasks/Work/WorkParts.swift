@@ -8,17 +8,17 @@ enum WorkLook {
     /// 2026-12-10: in light it is the sidebar's grey (and the sliders'
     /// track), so the page has one grey, not four (F2F4F6 lanes, F9FAFB
     /// fields, F1F3F5 quotes, and see-through white cards over grey).
-    static let laneFill = AeroricColor.dynamic(light: .rgb(0xF5F6F8), dark: .rgb(0x1C1C1E))
+    static var laneFill: Color { AeroricPalette.shared.color(.boardLane) }
     /// A card on that ground: always solid.
-    static let cardFill = AeroricColor.dynamic(light: .rgb(0xFFFFFF), dark: .rgb(0x262628))
+    static var cardFill: Color { AeroricPalette.shared.color(.boardCard) }
     /// A finished card: white in light; in dark a step down from a card.
-    static let doneCardFill = AeroricColor.dynamic(light: .rgb(0xFFFFFF), dark: .rgb(0x222224))
+    static var doneCardFill: Color { AeroricPalette.shared.color(.boardDoneCard) }
     /// A not-yet-handed-out card, drawn dashed: white in light, a little
     /// lower again in dark.
-    static let queuedCardFill = AeroricColor.dynamic(light: .rgb(0xFFFFFF), dark: .rgb(0x202022))
+    static var queuedCardFill: Color { AeroricPalette.shared.color(.boardQueuedCard) }
     /// The header's fields and pickers: the same grey as the lanes in
     /// light, a raised layer in dark.
-    static let fieldFill = AeroricColor.dynamic(light: .rgb(0xF5F6F8), dark: .rgb(0x232324))
+    static var fieldFill: Color { AeroricPalette.shared.color(.boardField) }
     static let laneRadius: CGFloat = 22
     static let cardRadius: CGFloat = 18
     static let laneMinWidth: CGFloat = 260

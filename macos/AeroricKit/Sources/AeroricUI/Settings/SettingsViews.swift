@@ -145,6 +145,10 @@ public enum SettingsIndex {
         entry(.general, "在菜单栏显示 Aeroric", "菜单栏 状态栏"),
         entry(.general, "导入的会话显示“已导入”", "侧栏"),
         entry(.appearance, "外观", "主题 浅色 深色 跟随系统 暗色"),
+        entry(.appearance, "对比度", "高对比度 清晰 看不清 无障碍"),
+        entry(.appearance, "浅色配色", "主题 预设 纯灰 底色 颜色"),
+        entry(.appearance, "深色配色", "主题 预设 纯灰 底色 颜色"),
+        entry(.appearance, "预览", "配色 颜色"),
         entry(.appearance, "材质", "玻璃 经典 透明"),
         entry(.appearance, "我的消息颜色", "会话框 消息 气泡 颜色 渐变 自定义"),
         entry(.appearance, "会话中文字体", "字体 更纱 苹方"),
@@ -444,7 +448,7 @@ struct IdleReleaseSettingsCard: View {
     static func resumeDetail(_ resume: ResumeAfterRestartStore) -> String {
         if let error = resume.lastError { return "没能保存：\(error)" }
         return resume.enabled
-            ? "定时任务开的会话、委派出去的子会话和交办出去的待办：被 Aeroric 重启打断，启动几秒后接着做一次；某一轮因为网络或服务出错没跑成，1、5、15 分钟后各重试一次；额度用完，重置后（不知道重置时间就 30 分钟后）重试一次。你自己开的会话不自动继续。"
+            ? "自动化开的会话、委派出去的子会话和交办出去的待办：被 Aeroric 重启打断，启动几秒后接着做一次；某一轮因为网络或服务出错没跑成，1、5、15 分钟后各重试一次；额度用完，重置后（不知道重置时间就 30 分钟后）重试一次。你自己开的会话不自动继续。"
             : "已关闭：被重启打断的会话等你点“继续”，没跑成的会话不自动重试。"
     }
 
@@ -473,7 +477,8 @@ struct AppearanceSettingsPane: View {
                                   segments: AppTheme.allCases.map { .init(value: $0.rawValue, title: $0.title) })
                     .fixedSize()
                 }
-                SettingsRow("材质", detail: "玻璃：侧栏、工具栏和浮层使用系统玻璃效果。经典：全部不透明。系统“降低透明度”开启时总是不透明。") {
+                PaletteSettingsRows()
+                SettingsRow("材质", detail: "玻璃：侧栏、工具栏和浮层使用系统玻璃效果。经典：全部不透明。高对比度或系统“降低透明度”开启时总是不透明。") {
                     CapsuleSlider(selection: $surfaceRaw, groupTitle: "材质", identifier: "settings.appearance.surface",
                                   segments: [
                                       .init(value: SurfacePreference.glass.rawValue, title: "玻璃"),
@@ -584,6 +589,7 @@ struct AgentsSettingsPane: View {
 struct HarnessTile: View {
     let agent: String
     let title: String
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         let kind = SpriteKind(agent: agent)
@@ -597,7 +603,7 @@ struct HarnessTile: View {
                 .lineLimit(1)
             Text("\(kind.name) · \(kind.form)")
                 .font(.system(size: AeroricType.caption))
-                .foregroundStyle(kind.tint.color)
+                .foregroundStyle(contrast.isHigh ? AeroricColor.textSecondary : kind.tint.color)
                 .lineLimit(1)
         }
         .frame(maxWidth: .infinity)
@@ -762,7 +768,7 @@ struct NotificationSettingsPane: View {
                 SettingsRow("需要我批准时", detail: "Aeroric 不在前台时，会话等你批准命令或改文件，就发一条通知；点它回到那张审批卡。") {
                     switchControl($approval, "settings.notifications.approval")
                 }
-                SettingsRow("会话做完或失败时", detail: "Aeroric 不在前台时，一个会话从运行中变成已完成或失败，就发一条通知。定时任务和委派开的会话也算。") {
+                SettingsRow("会话做完或失败时", detail: "Aeroric 不在前台时，一个会话从运行中变成已完成或失败，就发一条通知。自动化和委派开的会话也算。") {
                     switchControl($finished, "settings.notifications.finished")
                 }
                 SettingsRow("提示音", detail: "通知带系统默认提示音。") {
@@ -872,22 +878,27 @@ struct MemorySettingsPane: View {
     }
 }
 
+/// Where the 扩展 page's four tabs are; nothing is set here.
 struct SkillsSettingsPane: View {
-    var openSkills: (@MainActor () -> Void)?
+    var open: (@MainActor (ExtensionsTab) -> Void)?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: AeroricSpace.xl) {
-            SettingsCard("技能") {
-                SettingsOpenRow(title: "技能目录",
-                                detail: "内置、记忆沉淀、你自己的目录和 Claude Code 插件里的技能，在主窗口的“扩展”页按来源列出。",
-                                button: "打开技能目录", open: openSkills, identifier: "settings.skills.open")
-            }
-            SettingsCard("还没有提供的") {
-                SettingsRow("MCP 服务器", detail: "管理 Agent 能连的 MCP 服务器。") { ComingSoonBadge() }
-                SettingsRow("Hook", detail: "按用户配置、插件和项目列出钩子，标出有问题和待审核的。") { ComingSoonBadge() }
-                SettingsRow("插件", detail: "启用、停用和升级插件。") { ComingSoonBadge() }
-            }
+        SettingsCard("在主窗口的“扩展”页") {
+            row(.skills, "技能目录", "打开技能目录", "内置、记忆沉淀、你自己的目录、能力包和 Claude Code 插件里的技能。")
+            row(.servers, "MCP 服务器", "打开 MCP 服务器", "添加、测试和停用；看 Claude、Codex、OMP、DSH 各拿到没有。")
+            row(.hooks, "Hook", "打开 Hook", "哪些命令会在会话里自己运行。只能看。")
+            row(.plugins, "插件", "打开插件", "导入能力包；看 Claude Code 里装了哪些插件。")
         }
+    }
+
+    private func row(_ tab: ExtensionsTab, _ title: String, _ button: String, _ detail: String) -> some View {
+        SettingsOpenRow(title: title, detail: detail, button: button, open: opener(tab),
+                        identifier: "settings.extensions.\(tab.rawValue)")
+    }
+
+    private func opener(_ tab: ExtensionsTab) -> (@MainActor () -> Void)? {
+        guard let open else { return nil }
+        return { open(tab) }
     }
 }
 

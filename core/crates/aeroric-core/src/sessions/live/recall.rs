@@ -7,131 +7,155 @@
 //! Off unless the user turns it on: a wrong injection pollutes every turn.
 //! In between, `candidate` (the default) only records what would have been
 //! attached, for H8 to judge.
+//!
+//! What matches was set on real messages (2026-12-22): see
+//! `.agents/notes/implemented/feature/2026-12-22-recall-tuned-on-real-messages.md`.
 
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use aeroric_protocol::memory::MemoryItem;
+use aeroric_protocol::memory::{MemoryItem, MemoryKind};
 use aeroric_protocol::wiki::WikiPageSummary;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 /// A message shorter than this ("继续", "好的") is not looked up.
 pub const MIN_MESSAGE_CHARS: usize = 6;
-/// A memory matches when it shares this many of the message's keywords (a
-/// long identifier, such as `dbx-ref.txt`, counts as two).
-pub const MIN_SHARED: usize = 2;
-/// An ASCII keyword this long is specific enough to count twice.
-const SPECIFIC_CHARS: usize = 6;
+/// Only the start of a message says what it is about: a long paste shares
+/// a few words with nearly every memory.
+const HEAD_CHARS: usize = 300;
+/// What a memory must share with the message to match, in points: an
+/// ordinary word is one, two English words in a row two, an identifier
+/// (`dbx-ref.txt`) three. Three Chinese characters in a row are their two
+/// pairs and the three together, so also three.
+pub const MIN_POINTS: usize = 3;
+/// A session's clue and a learned fix were written by a model and read
+/// like many messages; they have to share more.
+const MIN_POINTS_MODEL_MADE: usize = 5;
+/// A word in more memories than this (or than one in twenty, when there are
+/// many) does not tell them apart.
+const WIDESPREAD: usize = 3;
 pub const MAX_MEMORIES: usize = 3;
 pub const MAX_PAGES: usize = 1;
 /// A memory's text is cut to this many characters in the pointer.
 const MEMORY_CHARS: usize = 160;
+/// The rule's number: raised when what matches changes, so the "本来会触发"
+/// count starts over instead of mixing two rules.
+pub const RULE: u32 = 2;
 
 /// Words too common to say what a message is about.
 const COMMON: &[&str] = &[
-    "the",
-    "and",
-    "for",
-    "with",
-    "this",
-    "that",
-    "from",
-    "what",
-    "how",
-    "why",
-    "can",
-    "you",
-    "please",
-    "help",
-    "我们",
-    "你们",
-    "他们",
-    "这个",
-    "那个",
-    "一下",
-    "怎么",
-    "什么",
-    "为什么",
-    "可以",
-    "帮我",
-    "看看",
-    "现在",
-    "然后",
-    "还是",
-    "就是",
-    "一个",
-    "没有",
-    "不是",
-    "是不",
-    "这里",
-    "那里",
-    "如果",
-    "因为",
-    "所以",
-    "但是",
-    "需要",
-    "应该",
-    "已经",
-    "问题",
+    "add", "after", "all", "and", "any", "app", "are", "because", "before", "between", "but",
+    "can", "change", "changes", "check", "code", "could", "did", "does", "doing", "done", "each",
+    "every", "file", "files", "first", "for", "from", "get", "got", "had", "has", "have", "help",
+    "here", "how", "into", "its", "just", "know", "last", "like", "made", "make", "may", "might",
+    "more", "most", "must", "need", "needs", "new", "next", "not", "old", "one", "only", "other",
+    "our", "out", "over", "please", "project", "run", "running", "said", "same", "say", "says",
+    "see", "set", "should", "some", "such", "task", "than", "that", "the", "their", "them", "then",
+    "there", "they", "this", "two", "use", "used", "user", "users", "using", "want", "was", "way",
+    "were", "what", "when", "where", "which", "while", "who", "why", "will", "with", "within",
+    "without", "work", "working", "would", "you", "your", "agent", "看看", "问题",
 ];
+
+/// Characters that glue words together: a pair with one of them ("的版",
+/// "改为") is not a word, or is one every message has.
+const GLUE: &str = "的了和是在有不要会与或一这那我你他它们个就都也还把被让给对从到为以于而且但如则等及其之所来去上下中里时后前并再又很更最能可已没当将请吧吗呢啊么什怎每些该用";
 
 fn is_cjk(c: char) -> bool {
     matches!(c as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF)
 }
 
-/// The message's keywords: identifier-like ASCII words of three or more
-/// characters, and each pair of adjacent CJK characters; common ones left out.
-pub fn keywords(message: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let mut push = |word: String| {
-        if !COMMON.contains(&word.as_str()) && !out.contains(&word) {
-            out.push(word);
-        }
+/// A name rather than a word: letters with a digit, a separator or an inner
+/// capital (`dbx-ref.txt`, `rc3`, `NativeSelection`).
+fn is_identifier(word: &str) -> bool {
+    let has = |f: fn(char) -> bool| word.chars().any(f);
+    has(|c| c.is_ascii_alphabetic())
+        && (has(|c| !c.is_ascii_alphabetic())
+            || (has(|c| c.is_ascii_lowercase())
+                && word.chars().skip(1).any(|c| c.is_ascii_uppercase())))
+}
+
+/// What `text` is about: its words and phrases, each with the points
+/// sharing it is worth. ASCII words count whole ("run" is not in "runs");
+/// Chinese, which has no word breaks, counts by two and three characters
+/// in a row.
+fn terms(text: &str) -> HashMap<String, usize> {
+    let mut out: HashMap<String, usize> = HashMap::new();
+    let mut add = |term: String, points: usize| {
+        let kept = out.entry(term).or_default();
+        *kept = points.max(*kept);
     };
-    let lower = message.to_lowercase();
-    let mut ascii = String::new();
-    let mut cjk: Vec<char> = Vec::new();
-    for c in lower.chars().chain(std::iter::once(' ')) {
-        if c.is_ascii_alphanumeric() || (!ascii.is_empty() && matches!(c, '-' | '_' | '.' | '/')) {
-            ascii.push(c);
+    let mut word = String::new();
+    // The ASCII word right before, with only spaces since.
+    let mut before: Option<String> = None;
+    let mut run: Vec<char> = Vec::new();
+    for c in text.chars().chain(std::iter::once('\n')) {
+        if c.is_ascii_alphanumeric() || (!word.is_empty() && matches!(c, '-' | '_' | '.' | '/')) {
+            word.push(c);
         } else {
-            let word = ascii.trim_end_matches(['-', '_', '.', '/']).to_string();
-            if word.chars().count() >= 3 {
-                push(word);
+            let ended = std::mem::take(&mut word);
+            let whole = ended.trim_end_matches(['-', '_', '.', '/']);
+            if whole.len() >= 3 {
+                let lower = whole.to_ascii_lowercase();
+                let common = COMMON.contains(&lower.as_str());
+                if is_identifier(whole) {
+                    add(lower.clone(), 3);
+                } else if !common {
+                    add(lower.clone(), 1);
+                }
+                if let Some(first) = before.take() {
+                    if !(common && COMMON.contains(&first.as_str())) {
+                        add(format!("{first} {lower}"), 2);
+                    }
+                }
+                before = (whole.len() == ended.len()).then_some(lower);
+            } else if !ended.is_empty() {
+                before = None;
             }
-            ascii.clear();
+            if !c.is_whitespace() {
+                before = None;
+            }
         }
         if is_cjk(c) {
-            cjk.push(c);
-        } else {
-            for pair in cjk.windows(2) {
-                push(pair.iter().collect());
+            run.push(c);
+        } else if !run.is_empty() {
+            for size in [2, 3] {
+                for part in run.windows(size) {
+                    let term: String = part.iter().collect();
+                    if !term.contains(|c| GLUE.contains(c)) && !COMMON.contains(&term.as_str()) {
+                        add(term, 1);
+                    }
+                }
             }
-            cjk.clear();
+            run.clear();
         }
     }
     out
 }
 
-/// How much of `keywords` `text` shares (a long ASCII one counts twice).
-fn shared(keywords: &[String], text: &str) -> usize {
-    let text = text.to_lowercase();
-    keywords
+/// The points `asked` and `told` share, over the terms `counts` lets in.
+fn points(
+    asked: &HashMap<String, usize>,
+    told: &HashMap<String, usize>,
+    counts: impl Fn(&str) -> bool,
+) -> usize {
+    asked
         .iter()
-        .filter(|k| text.contains(k.as_str()))
-        .map(|k| {
-            if k.is_ascii() && k.chars().count() >= SPECIFIC_CHARS {
-                2
-            } else {
-                1
-            }
-        })
+        .filter_map(|(term, worth)| Some((term, *worth.max(told.get(term)?))))
+        .filter(|(term, _)| counts(term))
+        .map(|(_, worth)| worth)
         .sum()
 }
 
-/// The full-text query that finds the candidates (any keyword).
-pub fn query(message: &str) -> String {
-    keywords(message).join(" ")
+/// The part of `message` that says what it is about.
+fn head(message: &str) -> String {
+    message.trim().chars().take(HEAD_CHARS).collect()
+}
+
+/// H8: whether `message` calls for something described as `description` (a
+/// learned skill at 候选).
+pub fn calls_for(message: &str, description: &str) -> bool {
+    points(&terms(&head(message)), &terms(description), |_| true) >= MIN_POINTS
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,18 +218,40 @@ pub struct RecallDecision {
     pub skipped: Option<String>,
 }
 
-/// What matched `message`: memories sharing at least [`MIN_SHARED`] of its
-/// keywords, most shared first (at most [`MAX_MEMORIES`]), and Wiki pages
-/// whose title the message names ([`MAX_PAGES`]). The same inputs give the
-/// same hits whatever the harness.
-pub fn hits(message: &str, memories: &[MemoryItem], pages: &[WikiPageSummary]) -> Vec<RecallHit> {
-    let words = keywords(message);
+/// What matched `message` among `memories` — every active one of the project
+/// and global, so a word's spread can be told — that shares enough points
+/// with it, most first (at most [`MAX_MEMORIES`]), and Wiki pages whose
+/// title the message names ([`MAX_PAGES`]). `known` is what the session has
+/// already (in its opening, found by the agent, or pointed at before):
+/// saying it again only takes room. The same inputs give the same hits
+/// whatever the harness.
+pub fn hits(
+    message: &str,
+    memories: &[MemoryItem],
+    known: &HashSet<String>,
+    pages: &[WikiPageSummary],
+) -> Vec<RecallHit> {
+    let asked = terms(&head(message));
+    let told: Vec<HashMap<String, usize>> = memories.iter().map(|m| terms(&m.text)).collect();
+    let widespread = WIDESPREAD.max(memories.len() / 20);
+    let telling: HashSet<&str> = asked
+        .keys()
+        .map(String::as_str)
+        .filter(|term| told.iter().filter(|t| t.contains_key(*term)).count() <= widespread)
+        .collect();
     let mut scored: Vec<(usize, &MemoryItem)> = memories
         .iter()
-        .map(|item| (shared(&words, &item.text), item))
-        .filter(|(n, _)| *n >= MIN_SHARED)
+        .zip(&told)
+        .filter(|(item, _)| !known.contains(&item.id))
+        .map(|(item, told)| (points(&asked, told, |term| telling.contains(term)), item))
+        .filter(|(n, item)| {
+            *n >= match item.kind {
+                MemoryKind::SessionFact | MemoryKind::Experience => MIN_POINTS_MODEL_MADE,
+                MemoryKind::Profile | MemoryKind::Fact => MIN_POINTS,
+            }
+        })
         .collect();
-    // Stable: equal scores keep the order they were found in.
+    // Stable: equal scores keep the order they were given in.
     scored.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
     let mut out: Vec<RecallHit> = scored
         .into_iter()
@@ -228,6 +274,7 @@ pub fn hits(message: &str, memories: &[MemoryItem], pages: &[WikiPageSummary]) -
         pages
             .iter()
             .filter(|p| p.slug != "index" && p.title.chars().count() >= 2)
+            .filter(|p| !known.contains(&p.slug))
             .filter(|p| lower.contains(&p.title.to_lowercase()))
             .take(MAX_PAGES)
             .map(|p| RecallHit {
@@ -353,6 +400,18 @@ impl RecallLog {
         {
             let _ = writeln!(file, "{line}");
         }
+    }
+
+    /// What `task_id` was pointed at before in the same `mode` (a candidate's
+    /// decisions told the agent nothing, so they do not hold back a pointer
+    /// once recall is turned on).
+    pub fn shown(&self, task_id: &str, mode: RecallMode) -> HashSet<String> {
+        self.decisions(task_id)
+            .into_iter()
+            .filter(|d| d.mode == mode)
+            .flat_map(|d| d.hits)
+            .map(|h| h.id)
+            .collect()
     }
 
     pub fn decisions(&self, task_id: &str) -> Vec<RecallDecision> {

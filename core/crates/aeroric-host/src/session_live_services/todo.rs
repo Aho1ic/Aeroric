@@ -340,6 +340,8 @@ fn todo_assign(live: &Live, request: &Request) -> Frame {
             agent: &picked.agent,
             model: picked.model.as_deref(),
             agent_config_id: picked.agent_config_id.as_deref(),
+            permission_mode: None,
+            rule_id: None,
         },
         &prompt_for(&todo),
         &format!("{}（待办）", todo.title),

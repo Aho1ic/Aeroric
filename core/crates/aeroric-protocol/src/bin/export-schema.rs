@@ -1,120 +1,22 @@
-//! Generates `contracts/native/v1/` from the Rust DTOs plus the frozen command
-//! inventory (P2-01 Action 3/6). Rust is the source: the Swift and TypeScript
-//! decoders read what this prints, and `scripts/native/contracts.mjs --check`
-//! fails on drift without ever writing into the repository.
-//!
-//! The naming rule is re-implemented here on purpose. `meta.rpc_resolution` is
-//! derived by `inventory.mjs`; if the two derivations disagree, generation fails
-//! rather than publishing a schema that quietly renames or drops methods.
-//!
-//! Unknown verbs classify as *mutating*: a wrong guess there refuses a call, while
-//! the opposite mistake would let an unrecognised mutation be replayed.
+//! Generates `contracts/native/v1/` from the Rust DTOs, the method table
+//! (`aeroric_protocol::methods`) and the two event inventories in `docs/native/`.
+//! Rust is the source: the Swift decoders and tests read what this prints, and
+//! `scripts/native/contracts.mjs --check` fails on drift without ever writing
+//! into the repository.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use aeroric_protocol::terminal::MAX_TERMINAL_CHUNK_BYTES;
 use aeroric_protocol::{
-    built_in_agents, detail_allowed_keys, error_codes, handshake_allows_peer, permission_modes,
-    protocol_families, task_intent_ops, task_intent_ops_of, task_statuses, MAX_FRAME_BYTES,
-    PROTOCOL_VERSION,
+    built_in_agents, detail_allowed_keys, error_codes, handshake_allows_peer, methods,
+    permission_modes, protocol_families, task_intent_ops, task_intent_ops_of, task_statuses,
+    MAX_FRAME_BYTES, PROTOCOL_VERSION,
 };
 use serde_json::{json, Value};
 
-/// Verbs that only observe state. The generator refuses a verb no method uses.
-const READ_VERBS: &[&str] = &[
-    "get", "list", "read", "describe", "search", "query", "inspect", "preview", "assess",
-    "validate",
-];
-
-/// Verbs that change state. Only used to decide which verb *leads* a command name:
-/// a legacy name may stack a subsystem prefix in front of the action
-/// (`remote_git_list_branches`), and a plain first-token test would call that a
-/// read. Anything neither list knows stays mutating — the safe default, because an
-/// unrecognised mutation must be refused when unknown rather than replayed, while a
-/// read misread as mutating only costs the caller an idempotency key. Entries are
-/// today's inventory, not a guess: a verb that stops matching is a dead rule.
-const WRITE_VERBS: &[&str] = &[
-    "create",
-    "add",
-    "set",
-    "update",
-    "replace",
-    "write",
-    "save",
-    "delete",
-    "remove",
-    "rename",
-    "move",
-    "copy",
-    "insert",
-    "clear",
-    "reset",
-    "migrate",
-    "apply",
-    "commit",
-    "merge",
-    "checkout",
-    "switch",
-    "stage",
-    "push",
-    "pull",
-    "fetch",
-    "sync",
-    "upload",
-    "install",
-    "uninstall",
-    "upgrade",
-    "register",
-    "unregister",
-    "start",
-    "stop",
-    "restart",
-    "kill",
-    "run",
-    "launch",
-    "execute",
-    "send",
-    "resume",
-    "cancel",
-    "interrupt",
-    "archive",
-    "restore",
-    "discard",
-    "fork",
-    "attach",
-    "mark",
-    "import",
-    "open",
-];
-
-/// Names where a read verb is really a *noun*: Redis has list/stream key types, so
-/// `dbx_redis_list_remove` mutates a value despite leading with `list`. The
-/// generator insists each entry would otherwise classify as read, so this list
-/// cannot accumulate entries that no longer do anything.
-const READ_VERB_IS_A_NOUN: &[&str] = &[
-    "dbx_redis_list_remove",
-    "dbx_redis_list_push",
-    "dbx_redis_list_set",
-];
-
-/// First token that is an action, deciding read vs mutating; `None` when the name
-/// leads with something neither list knows.
-fn leading_action(command: &str) -> Option<bool> {
-    for token in command.split('_') {
-        if READ_VERBS.contains(&token) {
-            return Some(false);
-        }
-        if WRITE_VERBS.contains(&token) {
-            return Some(true);
-        }
-    }
-    None
-}
-
-fn is_mutating(command: &str) -> bool {
-    READ_VERB_IS_A_NOUN.contains(&command) || leading_action(command).unwrap_or(true)
-}
+/// The shape of a method name: dotted words, or the bare `handshake`.
+const METHOD_PATTERN: &str = "^[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)*$";
 
 /// Where a v1 event topic's name comes from. ADR-007 moved the authority into
 /// `docs/native/event-topics.json`: a `mapped` row must name a document line there,
@@ -181,7 +83,9 @@ fn fixtures_are_sourced(
                     "fixture {key} {name:?} is published by nothing and sourced from nowhere: add the real name, or name its provenance in the const above"
                 ));
             }
-            if NEGATIVE_NAMES.contains(&name.as_str()) && published_events.contains(&name.as_str())
+            if NEGATIVE_NAMES.contains(&name.as_str())
+                && (published_events.contains(&name.as_str())
+                    || published_methods.contains(&name.as_str()))
             {
                 return Err(format!("{name:?} is declared negative but now published"));
             }
@@ -311,320 +215,36 @@ fn quantity() -> Value {
     })
 }
 
-/// Client-visible parameters of a frozen row. `params` is written by `inventory.mjs`
-/// as `name: Type`, with a trailing `!` marking a Rust-injected handle (application
-/// or state extractor) that no client ever sends.
-///
-/// The handle types are named descriptively rather than by their identifiers on
-/// purpose: `inv02-core-source-scan` greps this crate for those identifiers, and a
-/// comment that mentions one is a false positive that would teach someone to weaken
-/// the scan instead of rewording the sentence.
-fn visible_params(command: &Value) -> Vec<(String, String)> {
-    command["params"]
-        .as_array()
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .filter(|entry| !entry.ends_with('!'))
-                .filter(|entry| entry.contains(": "))
-                .map(|entry| {
-                    let mut halves = entry.splitn(2, ": ");
-                    (
-                        halves.next().unwrap_or_default().to_string(),
-                        halves.next().unwrap_or_default().to_string(),
-                    )
-                })
-                .collect()
+/// One row per method of the table. `schemas` are the files that also describe
+/// some methods' parameters and replies; one that describes a method the host
+/// does not have stops the generation.
+fn methods_from_table(schemas: &[(&str, &Value)]) -> Result<Vec<Value>, String> {
+    let mut described: BTreeMap<&str, &str> = BTreeMap::new();
+    for (file, schema) in schemas {
+        let names = schema["methods"]
+            .as_object()
+            .ok_or_else(|| format!("{file} has no `methods`"))?;
+        for name in names.keys() {
+            if methods::offer(name).is_none() {
+                return Err(format!(
+                    "{file} describes {name:?}, which src/methods.rs does not list"
+                ));
+            }
+            if let Some(other) = described.insert(name, file) {
+                return Err(format!("{name:?} is described by both {other} and {file}"));
+            }
+        }
+    }
+    Ok(methods::METHODS
+        .iter()
+        .map(|(name, offer)| {
+            let mut row = json!({ "name": name, "offered": offer.as_str() });
+            if let Some(file) = described.get(name) {
+                row["schema"] = json!(file);
+            }
+            row
         })
-        .unwrap_or_default()
-}
-
-/// The members of `ProjectTarget`. A twin's transport handle is *consumed by the
-/// target*, so it is not a parameter the collapsed method must also take.
-const TARGET_FIELDS: &[&str] = &[
-    "connection",
-    "connection_id",
-    "remote_path",
-    "distribution",
-    "linux_path",
-];
-
-/// `remote_project_path` and `linux_project_path` name the same argument the local
-/// command calls `project_path`: the prefix is the transport, not the meaning.
-fn normalize(name: &str) -> &str {
-    ["remote_", "linux_", "wsl_"]
-        .iter()
-        .find_map(|prefix| name.strip_prefix(prefix))
-        .unwrap_or(name)
-}
-
-/// ADR-006: a prefix twin collapses into its parent plus `params.target`. The
-/// collapse is only publishable as `proven` when every remaining argument lines up
-/// by name *and* type with the parent's — a silent rename or a changed optionality
-/// would let a client send a payload the old command never accepted. Anything else
-/// stays `pending: P3-06` with the diff recorded, and the host must refuse it.
-fn twin_alias(rust_path: &str, twin: &Value, parent: &Value) -> Result<Value, String> {
-    let parent_wire = parent["rpc_method"].as_str().ok_or_else(|| {
-        format!(
-            "{rust_path}: twin's parent {:?} has no wire name",
-            parent["command"]
-        )
-    })?;
-    let legacy = twin["command"].as_str().unwrap_or_default();
-    let target_kind = if legacy.starts_with("wsl_") {
-        "wsl"
-    } else {
-        "ssh"
-    };
-    let mine = visible_params(twin);
-    let parents = visible_params(parent);
-    let rest: Vec<&(String, String)> = mine
-        .iter()
-        .filter(|(name, _)| !TARGET_FIELDS.contains(&name.as_str()))
-        .collect();
-    let mut mapping: BTreeMap<String, String> = BTreeMap::new();
-    let mut problems: Vec<String> = Vec::new();
-    for (name, ty) in &rest {
-        match parents
-            .iter()
-            .find(|(pname, _)| normalize(pname) == normalize(name))
-        {
-            Some((pname, pty)) => {
-                mapping.insert(name.clone(), pname.clone());
-                if pty != ty {
-                    problems.push(format!("{name}: {ty} vs {pname}: {pty}"));
-                }
-            }
-            None => problems.push(format!("{name}: {ty} has no parent argument")),
-        }
-    }
-    let covered: Vec<&String> = mapping.values().collect();
-    for (pname, _) in &parents {
-        if !covered.contains(&pname) {
-            problems.push(format!(
-                "parent argument {pname} is not supplied by the twin"
-            ));
-        }
-    }
-    if rest.len() != parents.len() && problems.is_empty() {
-        problems.push(format!(
-            "arity differs: twin supplies {} of {} parent arguments",
-            rest.len(),
-            parents.len()
-        ));
-    }
-    Ok(json!({
-        "legacyCommand": legacy,
-        "method": parent_wire,
-        "targetKind": target_kind,
-        "targetParams": mine.iter().filter(|(name, _)| TARGET_FIELDS.contains(&name.as_str()))
-            .map(|(name, ty)| format!("{name}: {ty}")).collect::<Vec<_>>(),
-        "paramMapping": if problems.is_empty() { "proven" } else { "pending: P3-06" },
-        "paramDiff": problems,
-        "requiresCapability": if target_kind == "wsl" { Value::String("wsl".into()) } else { Value::Null },
-        "comment": "not a protocol method: renaming or dropping an alias is not a protocol change (ADR-006)"
-    }))
-}
-
-/// One record per wire method, cross-checked against the derivation table. Prefix
-/// twins leave the method surface entirely and become entries in `aliases`.
-fn methods_from_inventory(map: &Value) -> Result<(Vec<Value>, Vec<Value>), String> {
-    let table = map["meta"]["rpc_resolution"]["module_to_service"]
-        .as_object()
-        .ok_or("meta.rpc_resolution.module_to_service is absent")?;
-    let commands = map["commands"]
-        .as_array()
-        .ok_or("`commands` is not an array")?;
-    let by_command: BTreeMap<&str, &Value> = commands
-        .iter()
-        .filter_map(|c| c["command"].as_str().map(|name| (name, c)))
-        .collect();
-    let mut out = Vec::with_capacity(commands.len());
-    let mut aliases: Vec<Value> = Vec::new();
-    let mut skipped_unnamed = 0usize;
-    for command in commands {
-        let rust_path = command["rust_path"]
-            .as_str()
-            .ok_or("command without rust_path")?;
-        let wire = match command["rpc_method"].as_str() {
-            Some(name) => name,
-            // 19 host_local_os_ui commands have no wire name by design (ADR-003).
-            None => {
-                if command["category"].as_str() != Some("host_local_os_ui") {
-                    return Err(format!(
-                        "{rust_path}: no rpc_method and is not host_local_os_ui"
-                    ));
-                }
-                skipped_unnamed += 1;
-                continue;
-            }
-        };
-        let module = rust_path.split("::").next().unwrap_or_default();
-        let leaf = rust_path.rsplit("::").next().unwrap_or_default();
-        let service = table.get(module).and_then(Value::as_str).ok_or_else(|| {
-            format!("{rust_path}: module {module:?} has no service mapping in meta.rpc_resolution")
-        })?;
-        let derived = format!("{service}.{leaf}");
-        if wire != derived {
-            return Err(format!(
-                "{rust_path}: rpc_method {wire:?} != derived {derived:?}"
-            ));
-        }
-        let legacy = command["command"]
-            .as_str()
-            .ok_or("command without `command`")?;
-        if legacy != leaf {
-            return Err(format!("{rust_path}: wire leaf {legacy:?} != rust leaf {leaf:?} (ADR-002 keeps them equal)"));
-        }
-        let category = command["category"].as_str().unwrap_or("domain_rpc");
-        let reachability = &command["reachability"];
-        let derived_of = reachability["prefix_derived_of"].as_str();
-        let parent_live = reachability["prefix_derived_parent_reachable"].as_bool() == Some(true);
-        let live = command["reachable"].as_bool() == Some(true);
-        let evidence = command["caller_evidence"].as_str().unwrap_or("");
-        let twin = derived_of.is_some() && parent_live && evidence.is_empty();
-        if twin {
-            let parent = *by_command
-                .get(derived_of.unwrap_or_default())
-                .ok_or_else(|| {
-                    format!(
-                        "{rust_path}: twin of {:?}, which the inventory does not list",
-                        derived_of
-                    )
-                })?;
-            aliases.push(twin_alias(rust_path, command, parent)?);
-            continue;
-        }
-        // G16 triage, carried into the contract instead of being resolved by it: a
-        // name is in the method surface because a caller literal, or ADR-005's typed
-        // surface with per-row evidence, put it there. `uncalled-no-evidence` has
-        // nothing behind it, so it is flagged rather than blessed — dropping or
-        // keeping one is a protocol decision, not a migration detail.
-        let (promotion, requires_decision) = if !evidence.is_empty() {
-            (
-                "stated-evidence".to_string(),
-                !evidence.starts_with("proven"),
-            )
-        } else if live {
-            ("caller-literal".to_string(), false)
-        } else {
-            ("uncalled-no-evidence".to_string(), true)
-        };
-        // ADR-003: the platform plane is capability-gated, and the capability is
-        // named after the platform the legacy command actually needs. Only 21 of the
-        // 23 non-twin platform commands mention WSL; the two cross-platform ones
-        // (`get_platform_runtime_info`, `build_runnable_file_command`) must stay
-        // callable on every host, so a blanket "wsl" would refuse calls that work
-        // everywhere. WSL twins carry their gating on the alias instead.
-        let capability = if category == "platform_specific" && legacy.contains("wsl") {
-            Value::String("wsl".into())
-        } else {
-            Value::Null
-        };
-        out.push(json!({
-            "name": wire,
-            "service": service,
-            "legacyCommand": legacy,
-            "category": category,
-            "mutating": is_mutating(legacy),
-            "requiresCapability": capability,
-            "coreService": command["core_service"],
-            "checkModule": command["check_module"],
-            "featureIds": command["feature_ids"],
-            "promotion": promotion,
-            "requiresTriageDecision": requires_decision,
-            "takesTarget": command["category"].as_str() != Some("platform_specific"),
-            "callerEvidence": command["caller_evidence"].clone()
-        }));
-    }
-    if skipped_unnamed != 19 {
-        return Err(format!(
-            "expected 19 unnamed host_local_os_ui commands, saw {skipped_unnamed}"
-        ));
-    }
-    let counted = |want: &str| out.iter().filter(|m| m["promotion"] == json!(want)).count();
-    for (want, promotion) in [
-        (449usize, "caller-literal"),
-        (83, "stated-evidence"),
-        // Q10 closed this group: every remaining name either has a caller literal or
-        // states who decides. A non-zero count here means a name rode in on nothing.
-        (0, "uncalled-no-evidence"),
-    ] {
-        if counted(promotion) != want {
-            return Err(format!(
-                "promotion {promotion:?} holds {} method(s), pinned at {want}: re-triage G16 before publishing",
-                counted(promotion)
-            ));
-        }
-    }
-    if out.len() != 532 {
-        return Err(format!(
-            "the method surface holds {} names (pinned 532 = 641 - 109 twins): re-review ADR-006",
-            out.len()
-        ));
-    }
-    if aliases.len() != 109 {
-        return Err(format!(
-            "expected 109 prefix twins to become aliases, saw {}",
-            aliases.len()
-        ));
-    }
-    let gated = out
-        .iter()
-        .filter(|m| m["requiresCapability"] != Value::Null)
-        .count();
-    if gated != 21 {
-        return Err(format!(
-            "expected 21 wsl-gated methods after the collapse (ADR-003/006), saw {gated}"
-        ));
-    }
-    let proven = aliases
-        .iter()
-        .filter(|a| a["paramMapping"] == json!("proven"))
-        .count();
-    if proven != 77 || aliases.len() - proven != 32 {
-        return Err(format!(
-            "alias mappings moved: {proven} proven / {} pending. Every pending alias must be refused by \
-             the host until P3-06 maps it; a change here means a source signature changed.",
-            aliases.len() - proven
-        ));
-    }
-    let reads = out.iter().filter(|m| m["mutating"] == json!(false)).count();
-    if reads != 120 {
-        return Err(format!(
-            "read-classified methods moved to {reads} (pinned 120): re-review the classification, then re-pin it here"
-        ));
-    }
-    // A verb no method uses is a claim about the vocabulary that nothing checks, so
-    // an unreadable list would rot silently. Both lists must earn their place.
-    let names: Vec<&str> = out
-        .iter()
-        .chain(aliases.iter())
-        .filter_map(|m| m["legacyCommand"].as_str())
-        .collect();
-    for verb in READ_VERBS.iter().chain(WRITE_VERBS) {
-        if !names.iter().any(|n| n.split('_').any(|t| t == *verb)) {
-            return Err(format!(
-                "classification verb {verb:?} matches no method: dead rule"
-            ));
-        }
-    }
-    for name in READ_VERB_IS_A_NOUN {
-        if leading_action(name) != Some(false) {
-            return Err(format!("override {name:?} no longer needs overriding"));
-        }
-    }
-    let flagged = out
-        .iter()
-        .filter(|m| m["requiresTriageDecision"] == json!(true))
-        .count();
-    if flagged != 59 {
-        return Err(format!(
-            "{flagged} methods are owed a triage decision, pinned at 59"
-        ));
-    }
-    Ok((out, aliases))
+        .collect())
 }
 
 fn events_from_inventory(map: &Value) -> Vec<Value> {
@@ -669,9 +289,9 @@ fn envelope_schema() -> Value {
                 "properties": {
                     "v": { "const": PROTOCOL_VERSION },
                     "id": { "type": "string" },
-                    "method": { "type": "string", "pattern": "^[a-z0-9_]+\\.[A-Za-z0-9_]+$" },
+                    "method": { "type": "string", "pattern": METHOD_PATTERN },
                     "params": { "type": "object" },
-                    "idempotencyKey": { "type": "string", "requiredFor": "mutating", "purpose": "retry deduplication" }
+                    "idempotencyKey": { "type": "string", "purpose": "retry deduplication" }
                 },
                 "openContent": open
             },
@@ -744,72 +364,33 @@ fn envelope_schema() -> Value {
         },
         "cancellation": {
             "rpcCancel": "abandons the local wait only",
-            "taskCancel": "terminal.cancel_task is what stops an agent",
+            "taskCancel": "task.cancel is what stops an agent",
             "disconnect": "a socket close is not a task end"
         },
         "resync": {
-            "startAfterCrash": "an uncertain terminal.run_task is reconciled by querying the task's generation, never replayed blindly",
+            "startAfterCrash": "an uncertain task.run is reconciled by querying the task's generation, never replayed blindly",
             "bufferTruncation": "emit an explicit reset plus truncated flag; do not resume feeding bytes mid escape sequence"
         }
     })
 }
 
-fn methods_schema(methods: &[Value], aliases: &[Value]) -> Value {
-    let mutating = methods
-        .iter()
-        .filter(|m| m["mutating"] == json!(true))
-        .count();
-    let gated = methods
-        .iter()
-        .filter(|m| m["requiresCapability"] != Value::Null)
-        .count();
-    let mut by_service: BTreeMap<String, usize> = BTreeMap::new();
-    for method in methods {
-        *by_service
-            .entry(method["service"].as_str().unwrap_or_default().to_string())
-            .or_default() += 1;
-    }
+fn methods_schema(methods: &[Value]) -> Value {
     json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "aeroric-local-protocol-v1-methods",
         "protocolVersion": PROTOCOL_VERSION,
-        "source": "docs/native/command-map.json + meta.rpc_resolution (ADR-002), re-derived independently by export-schema",
+        "source": "aeroric-protocol/src/methods.rs",
         "count": methods.len(),
-        "mutatingCount": mutating,
-        "readCount": methods.len() - mutating,
-        "capabilityGatedCount": gated,
-        "classificationRule": {
-            "readVerbs": READ_VERBS,
-            "writeVerbs": WRITE_VERBS,
-            "readVerbIsANoun": READ_VERB_IS_A_NOUN,
-            "how": "the first token that is an action decides; a subsystem prefix in front of it is skipped",
-            "default": "mutating",
-            "why": "an unrecognised verb is treated as a mutation so it is refused when unknown instead of being replayed; a read misclassified as mutating only costs an idempotency key",
-            "advisory": "says which calls must carry an idempotencyKey, nothing more: a client must never decide that a retry is safe from this field"
+        "contract": {
+            "offered": {
+                "product": "the host in the app answers it",
+                "injected": "only a host handed the port behind it answers it; the one in the app answers UNSUPPORTED_CAPABILITY"
+            },
+            "schema": "the file that also fixes the method's parameters and reply; a row without one is fixed by the host's service tests and the client's decoder",
+            "unlistedMethod": "no host answers it: UNSUPPORTED_CAPABILITY",
+            "renameIsProtocolChange": "adding, renaming or dropping a method is a protocol change"
         },
-        "byService": by_service,
-        "surfaceProvenance": {
-            "how": "each row carries `promotion`: how its name was earned in the G16 triage",
-            "caller-literal": methods.iter().filter(|m| m["promotion"] == json!("caller-literal")).count(),
-            "prefixDerivedAliases": aliases.len(),
-            "stated-evidence": methods.iter().filter(|m| m["promotion"] == json!("stated-evidence")).count(),
-            "uncalled-no-evidence": methods.iter().filter(|m| m["promotion"] == json!("uncalled-no-evidence")).count(),
-            "requiresTriageDecision": methods.iter().filter(|m| m["requiresTriageDecision"] == json!(true)).count(),
-            "adr": "ADR-006: prefix twins left the method surface; see `twinAliases`"
-        },
-        "excluded": {
-            "hostLocalOsUi": "19 client-adapter commands carry no wire name; CLI answers INTERACTIVE_UI_REQUIRED (ADR-003)",
-            "prefixTwins": "109 remote_/wsl_ twins carry no method name of their own (ADR-006); they are aliases whose host must also check the alias's own capability gate"
-        },
-        "aliasSummary": {
-            "total": aliases.len(),
-            "proven": aliases.iter().filter(|a| a["paramMapping"] == json!("proven")).count(),
-            "pending": aliases.iter().filter(|a| a["paramMapping"] != json!("proven")).count(),
-            "rule": "proven only when every non-target argument matches a parent argument by name and type; a rename or an optionality change stays pending and the host refuses it",
-            "pendingBlocksHost": true
-        },
-        "methods": methods,
-        "twinAliases": aliases
+        "methods": methods
     })
 }
 
@@ -999,8 +580,8 @@ fn fixtures() -> Vec<(&'static str, Value)> {
         (
             "success.json",
             json!({
-                "comment": "mutating request then authoritative snapshot response: revision 7 -> 8, generation created",
-                "request": { "v": 1, "id": "req-1", "method": "terminal.run_task", "idempotencyKey": "op-1",
+                "comment": "mutating request then authoritative snapshot response: revision 7 -> 8, generation created. The envelope and the method name are normative; params and result only show where they go",
+                "request": { "v": 1, "id": "req-1", "method": "task.run", "idempotencyKey": "op-1",
                              "params": { "projectId": "p", "taskId": "t", "expectedRevision": "7" } },
                 "response": { "v": 1, "id": "req-1", "ok": true,
                               "result": { "taskId": "t", "generation": "2", "revision": "8" } }
@@ -1010,7 +591,7 @@ fn fixtures() -> Vec<(&'static str, Value)> {
             "error.json",
             json!({
                 "comment": "revision conflict: the second writer is refused rather than overwriting; retryable is false",
-                "request": { "v": 1, "id": "req-2", "method": "terminal.complete_task", "idempotencyKey": "op-2",
+                "request": { "v": 1, "id": "req-2", "method": "task.complete", "idempotencyKey": "op-2",
                              "params": { "taskId": "t", "expectedRevision": "8" } },
                 "response": { "v": 1, "id": "req-2", "ok": false,
                               "error": { "code": "REVISION_CONFLICT", "message": "State changed", "retryable": false,
@@ -1142,41 +723,6 @@ fn main() -> Result<(), String> {
         .map_err(|e| format!("cannot read docs/native/command-map.json: {e}"))?;
     let map: Value =
         serde_json::from_str(&raw).map_err(|e| format!("command-map.json is unparseable: {e}"))?;
-    let native = aeroric_protocol::submission::schema();
-    let cleanup = aeroric_protocol::legacy_cleanup::schema();
-    let entries = map["nativeServices"]["methods"]
-        .as_array()
-        .ok_or("command-map.json lacks native submission services")?;
-    let mapped: BTreeSet<_> = entries
-        .iter()
-        .filter_map(|method| method["name"].as_str())
-        .collect();
-    let mut defined: BTreeSet<&str> = BTreeSet::new();
-    for schema in [&native, &cleanup] {
-        defined.extend(
-            schema["methods"]
-                .as_object()
-                .ok_or("a native service schema lacks methods")?
-                .keys()
-                .map(String::as_str),
-        );
-    }
-    // The section-level capability is the submission one; any other native
-    // service names its own on the entry, and it must match its schema.
-    let capabilities_match = entries.iter().all(|entry| {
-        let name = entry["name"].as_str().unwrap_or_default();
-        if cleanup["methods"].get(name).is_some() {
-            entry["capability"] == cleanup["capability"]
-        } else {
-            entry.get("capability").is_none()
-        }
-    });
-    if mapped != defined
-        || map["nativeServices"]["capability"] != native["capability"]
-        || !capabilities_match
-    {
-        return Err("native service inventory differs from its protocol schemas".into());
-    }
     let topics_raw = std::fs::read_to_string(root.join("docs/native/event-topics.json"))
         .map_err(|e| format!("cannot read docs/native/event-topics.json (ADR-007): {e}"))?;
     let topic_table: Value =
@@ -1190,13 +736,17 @@ fn main() -> Result<(), String> {
         ));
     }
 
-    let (methods, aliases) = methods_from_inventory(&map)?;
+    let submission = aeroric_protocol::submission::schema();
+    let cleanup = aeroric_protocol::legacy_cleanup::schema();
+    let session_live = aeroric_protocol::session_live::schema();
+    let methods = methods_from_table(&[
+        ("session-submission.schema.json", &submission),
+        ("legacy-cleanup.schema.json", &cleanup),
+        ("session-live.schema.json", &session_live),
+    ])?;
     let events = events_from_inventory(&map);
     let mut documents: Vec<(String, Value)> = vec![
-        (
-            "v1/session-submission.schema.json".into(),
-            aeroric_protocol::submission::schema(),
-        ),
+        ("v1/session-submission.schema.json".into(), submission),
         (
             "v1/fixtures/session-submission.json".into(),
             serde_json::json!({
@@ -1204,10 +754,7 @@ fn main() -> Result<(), String> {
                 "request":aeroric_protocol::submission::fixture_request()
             }),
         ),
-        (
-            "v1/legacy-cleanup.schema.json".into(),
-            aeroric_protocol::legacy_cleanup::schema(),
-        ),
+        ("v1/legacy-cleanup.schema.json".into(), cleanup),
         (
             "v1/fixtures/legacy-cleanup.json".into(),
             serde_json::json!({
@@ -1217,10 +764,7 @@ fn main() -> Result<(), String> {
                 "applyResult":aeroric_protocol::legacy_cleanup::fixture_apply()
             }),
         ),
-        (
-            "v1/session-live.schema.json".into(),
-            aeroric_protocol::session_live::schema(),
-        ),
+        ("v1/session-live.schema.json".into(), session_live),
         (
             "v1/fixtures/session-live.json".into(),
             serde_json::json!({
@@ -1232,10 +776,7 @@ fn main() -> Result<(), String> {
             }),
         ),
         ("v1/envelope.schema.json".into(), envelope_schema()),
-        (
-            "v1/methods.schema.json".into(),
-            methods_schema(&methods, &aliases),
-        ),
+        ("v1/methods.schema.json".into(), methods_schema(&methods)),
         ("v1/events.schema.json".into(), events_schema(&events)),
         (
             "v1/event-topics.schema.json".into(),
@@ -1257,13 +798,10 @@ fn main() -> Result<(), String> {
         std::fs::write(&path, text).map_err(|e| format!("{path:?}: {e}"))?;
     }
     println!(
-        "export-schema: wrote {} documents to {} — {} methods + {} aliases ({} mutating, {} capability-gated), {} legacy channels, {} v1 topics",
+        "export-schema: wrote {} documents to {} — {} methods, {} legacy channels, {} v1 topics",
         documents.len(),
         base.display(),
         methods.len(),
-        aliases.len(),
-        methods.iter().filter(|m| m["mutating"] == json!(true)).count(),
-        methods.iter().filter(|m| m["requiresCapability"] != Value::Null).count(),
         events.len(),
         topics.len()
     );
@@ -1275,32 +813,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_subsystem_prefix_does_not_hide_the_action() {
-        assert!(!is_mutating("remote_git_list_branches"));
-        assert!(!is_mutating("wsl_read_file_content"));
-        assert!(is_mutating("remote_git_stash_apply"));
-        assert!(is_mutating("notebook_export_site_write"));
+    fn a_described_method_names_its_schema_file() {
+        let schema = json!({ "methods": { "task.run": {} } });
+        let rows = methods_from_table(&[("a.schema.json", &schema)]).unwrap();
+        assert_eq!(rows.len(), methods::METHODS.len());
+        let row = |name: &str| rows.iter().find(|row| row["name"] == name).unwrap();
+        assert_eq!(row("task.run")["schema"], json!("a.schema.json"));
+        assert_eq!(row("task.run")["offered"], json!("product"));
+        assert_eq!(row("session.control")["offered"], json!("injected"));
+        assert!(row("handshake").get("schema").is_none());
     }
 
     #[test]
-    fn an_unknown_verb_defaults_to_mutating() {
-        assert!(is_mutating("task_frobnicate"));
-        assert!(leading_action("task_frobnicate").is_none());
-    }
-
-    /// The three Redis key-type names are the reason the override exists; if the
-    /// rule ever stops calling them reads the override has to go, not linger.
-    #[test]
-    fn a_read_verb_that_is_a_noun_still_mutates() {
-        for name in READ_VERB_IS_A_NOUN {
-            assert_eq!(leading_action(name), Some(false), "{name}");
-            assert!(is_mutating(name), "{name} must be gated by the override");
-        }
+    fn a_schema_for_a_method_no_host_has_is_refused() {
+        let schema = json!({ "methods": { "terminal.run_task": {} } });
+        let error = methods_from_table(&[("a.schema.json", &schema)]).unwrap_err();
+        assert!(error.contains("terminal.run_task"), "{error}");
     }
 
     #[test]
-    fn executing_sql_is_never_a_read() {
-        assert!(is_mutating("dbx_execute_query"));
-        assert!(is_mutating("db_execute_sql"));
+    fn two_files_do_not_describe_one_method() {
+        let schema = json!({ "methods": { "task.run": {} } });
+        let error = methods_from_table(&[("a.json", &schema), ("b.json", &schema)]).unwrap_err();
+        assert!(
+            error.contains("a.json") && error.contains("b.json"),
+            "{error}"
+        );
     }
 }

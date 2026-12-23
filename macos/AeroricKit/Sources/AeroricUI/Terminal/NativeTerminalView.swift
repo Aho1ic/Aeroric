@@ -6,22 +6,30 @@ import SwiftTerm
 /// 只有一个渲染器视图。
 public struct NativeTerminalView: NSViewRepresentable {
     public let coordinator: TerminalCoordinator
+    /// 建视图时读一次：外观设置一变，外层重建它，`updateNSView` 才会跟上。
+    private let look: PaletteLook
+    @Environment(\.colorSchemeContrast) private var contrast
 
     public init(coordinator: TerminalCoordinator) {
         self.coordinator = coordinator
+        look = AeroricPalette.shared.look
     }
+
+    private var highContrast: Bool { look.contrast == .high || contrast == .increased }
 
     public func makeNSView(context: Context) -> TerminalView {
         let view = coordinator.renderer
         Self.applyFont(size: AeroricTypeScale.shared.terminalSize, to: view)
         Self.hideScroller(in: view)
+        coordinator.applyContrast(high: highContrast)
         return view
     }
 
     public func updateNSView(_ nsView: TerminalView, context: Context) {
-        // 字节/输入全走 coordinator；这里只跟随终端字号档位（M3）。
+        // 字节/输入全走 coordinator；这里只跟随终端字号档位（M3）和对比度。
         Self.applyFont(size: AeroricTypeScale.shared.terminalSize, to: nsView)
         Self.hideScroller(in: nsView)
+        coordinator.applyContrast(high: highContrast)
     }
 
     /// Owner preference (2026-10-29): no scroll bars. SwiftTerm draws its own

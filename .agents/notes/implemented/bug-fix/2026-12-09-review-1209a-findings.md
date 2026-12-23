@@ -113,7 +113,7 @@ Status: implemented
 - 专家模型：去掉每个配置、每个模型一颗的按钮，改成“配置”“模型”两个下拉菜单，选配置就直接设上它的第一个模型；长说明放进悬停；
 - 左下角不再有暂停按钮；只有已经暂停时（比如预算停的）那里显示“已暂停 · 恢复”，免得没处恢复；
 - 窗顶标题前：运行中不显示状态图标，其他状态照旧；
-- 画布便签用 `SteadyTextEditor`，Esc 和失焦照旧保存。
+- 画布便签用 `SteadyTextEditor`，Esc 和失焦照旧保存；输入框被收走时也保存，见 [2026-12-22-input-method-remaining-fields](2026-12-22-input-method-remaining-fields.md)。
 
 ## Alternatives considered
 

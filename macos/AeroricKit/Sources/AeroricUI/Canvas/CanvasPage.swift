@@ -40,6 +40,13 @@ public struct CanvasPage: View {
         self.onOpenFile = onOpenFile
     }
 
+    /// Opened on a note being edited, for tests: a double click cannot be
+    /// made offscreen.
+    init(book: CanvasBook, resolver: CanvasResolver, editing note: String) {
+        self.init(book: book, resolver: resolver, onOpenSession: { _ in }, onOpenFile: { _, _ in })
+        _editingNote = State(initialValue: note)
+    }
+
     public var body: some View {
         ToolSectionScaffold(
             title: "画布", systemImage: "square.on.square.dashed",
@@ -249,7 +256,8 @@ public struct CanvasPage: View {
             case .session: SessionNodeView(node: node, resolver: resolver, selected: selected)
             case .note:
                 NoteNodeView(node: node, selected: selected, editing: editingNote == node.id) { text in
-                    editingNote = nil
+                    // Another note may be open by now; that one stays open.
+                    if editingNote == node.id { editingNote = nil }
                     guard text != (node.content ?? "") else { return }
                     var updated = node
                     updated.content = text
@@ -299,7 +307,7 @@ public struct CanvasPage: View {
     private func resizeHandle(_ node: CanvasClient.Node) -> some View {
         Image(systemName: "arrow.down.right")
             .font(.system(size: 9, weight: .bold))
-            .foregroundStyle(Color.white)
+            .foregroundStyle(AeroricColor.onAccent)
             .frame(width: 18, height: 18)
             .background(AeroricColor.accent, in: Circle())
             .offset(x: 9, y: 9)
@@ -444,7 +452,7 @@ public struct CanvasPage: View {
         if kind == .region { node.color = "blue"; node.title = "区域" }
         configure(&node)
         Task {
-            if let saved = await book.add(node) {
+            if let saved = await book.add(node), saved.boardId == book.boardID {
                 selection = [saved.id]
                 if kind == .note { editingNote = saved.id }
             }
@@ -548,6 +556,9 @@ private struct DotGrid: View {
     let viewport: CanvasViewport
 
     var body: some View {
+        // Read here: a read inside the closure would not redraw it on a
+        // change of look.
+        let ink = AeroricColor.separator3
         Canvas { context, size in
             var spacing = 24 * viewport.scale
             while spacing < 12 { spacing *= 2 }
@@ -564,7 +575,7 @@ private struct DotGrid: View {
                 }
                 y += spacing
             }
-            context.fill(path, with: .color(AeroricColor.separator3))
+            context.fill(path, with: .color(ink))
         }
         .background(AeroricColor.canvas)
     }
@@ -582,13 +593,15 @@ private struct MinimapView: View {
     var body: some View {
         let visible = viewport.visibleWorld(in: viewSize)
         let map = CanvasGeometry.minimap(nodes: nodes, visible: visible, size: Self.size)
+        let (region, card, frame) = (AeroricColor.accent.opacity(0.18), AeroricColor.textTertiary.opacity(0.6),
+                                     AeroricColor.accent)
         Canvas { context, _ in
             for node in nodes {
                 let rect = map.toMap(CanvasGeometry.frame(node))
                 context.fill(Path(roundedRect: rect, cornerRadius: 1.5),
-                             with: .color(node.kind == .region ? AeroricColor.accent.opacity(0.18) : AeroricColor.textTertiary.opacity(0.6)))
+                             with: .color(node.kind == .region ? region : card))
             }
-            context.stroke(Path(map.toMap(visible)), with: .color(AeroricColor.accent), lineWidth: 1.5)
+            context.stroke(Path(map.toMap(visible)), with: .color(frame), lineWidth: 1.5)
         }
         .frame(width: Self.size.width, height: Self.size.height)
         .contentShape(Rectangle())

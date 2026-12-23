@@ -40,7 +40,7 @@ final class AppServices {
     let documentStore = DocumentStore()
     /// B2 (2026-10-30): built-in skills; actions attach once the host is up.
     let builtinSkillBook = BuiltinSkillBook()
-    /// H6: the capability packs (Agent 配置 → 能力包).
+    /// H6: the MCP servers and capability packs (扩展).
     let packBook = PackBook()
     /// H8: Agent 配置 → 自动行为.
     let rolloutBook = RolloutBook()
@@ -56,7 +56,8 @@ final class AppServices {
     let databaseStore = DatabaseStore()
     let notebookStore = NotebookStore()
     let syncStore = SyncStore()
-    let extensionStore = ExtensionStore()
+    /// 扩展: the tab in front, and what its Hook and 插件 tabs read.
+    let extensionsBook = ExtensionsBook()
     let remoteStore = RemoteStore(client: nil)
     let maintenanceStore = MaintenanceStore(client: nil)
     /// B1:旧版自定义 Agent 清理(设置 → Agents)。按握手广告的能力决定可用性。
@@ -79,7 +80,7 @@ final class AppServices {
     @ObservationIgnored lazy var memoryStore = MemoryStore(service: HostMemoryService(services: self))
     /// B5.5-1: the project Wiki page.
     @ObservationIgnored lazy var wikiStore = WikiStore(service: HostWikiService(services: self))
-    /// A12: the 定时任务 page.
+    /// A12: the 自动化 page.
     @ObservationIgnored lazy var scheduleStore = ScheduleStore(service: HostScheduleService(services: self))
     /// 2026-11-15 工作安排第一批.
     @ObservationIgnored lazy var todoStore = TodoStore(service: HostTodoService(services: self))
@@ -226,6 +227,8 @@ final class AppServices {
     var buildIdentifier: String {
         #if DEBUG
         let configurationName = "debug"
+        #elseif AERORIC_RELEASE
+        let configurationName = "release"
         #else
         let configurationName = "release-local"
         #endif
@@ -1319,6 +1322,7 @@ extension AppServices: WorkspaceStateProviding {
         guard let connection = attachedConnection else { return }
         builtinSkillBook.actions = HostBuiltinSkillActions(client: BuiltinSkillsClient(connection: connection))
         packBook.attach(client: PacksClient(connection: connection))
+        extensionsBook.attach(client: ExtensionsClient(connection: connection))
         rolloutBook.attach(client: RolloutClient(connection: connection))
         pullReviewBook.attach(client: GitHubClient(connection: connection))
         budgetBook.attach(client: BudgetClient(connection: connection))
@@ -1667,7 +1671,9 @@ extension AppServices: SettingsStateProviding {
             WorkspaceActions.showMainWindow()
             switch page {
             case .memory: self?.requestedSelection = WorkspaceSection.memory.sidebarID
-            case .skills: self?.requestedSelection = WorkspaceSection.extensions.sidebarID
+            case let .extensions(tab):
+                self?.extensionsBook.tab = tab
+                self?.requestedSelection = WorkspaceSection.extensions.sidebarID
             }
         }
     }

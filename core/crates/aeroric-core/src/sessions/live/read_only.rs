@@ -85,7 +85,7 @@ impl LiveStatusSink for ReadOnlyGuard {
 mod tests {
     use super::*;
     use crate::sessions::live::{
-        ConfigChange, DriverError, SessionDriver, SessionState, SharedLog, SlashCommand,
+        Activity, ConfigChange, DriverError, SessionDriver, SessionState, SharedLog, SlashCommand,
     };
     use parking_lot::Mutex;
 
@@ -128,8 +128,8 @@ mod tests {
                 ..SessionState::default()
             }
         }
-        fn idle_since_ms(&self) -> Option<u64> {
-            None
+        fn activity(&self) -> Activity {
+            Activity::Working
         }
         fn suspend(&self) {}
         fn rebind(&self, _generation: u64) {}

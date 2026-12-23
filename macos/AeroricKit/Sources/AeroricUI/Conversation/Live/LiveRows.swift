@@ -289,6 +289,7 @@ struct LiveToolGroup: View {
 struct WorkingLine: View {
     let kind: SpriteKind
     let items: [LiveItem]
+    @Environment(\.colorSchemeContrast) private var contrast
 
     static func words(_ items: [LiveItem]) -> String {
         let running = items.last { if case let .tool(tool) = $0 { return tool.status == .running }; return false }
@@ -302,7 +303,7 @@ struct WorkingLine: View {
             RibbonLoader(size: 30)
             Text("\(kind.name)\(Self.words(items))")
                 .font(.system(size: AeroricType.body, weight: .semibold, design: .rounded))
-                .foregroundStyle(kind.tint.gradient)
+                .foregroundStyle(contrast.isHigh ? AnyShapeStyle(AeroricColor.text) : AnyShapeStyle(kind.tint.gradient))
                 .contentTransition(.opacity)
         }
         .padding(.vertical, AeroricSpace.xs)

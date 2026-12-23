@@ -8,7 +8,7 @@
 
 | 文件 | 职责 |
 |---|---|
-| `uds.rs`、`codec.rs`、`auth.rs` | UDS 监听、JSONL 帧编解码、握手与版本判定 |
+| `uds.rs`、`codec.rs`、`auth.rs` | UDS 监听（`<数据目录>/host.sock`；路径超过 103 字节时放每用户缓存目录，与 Swift 的 `SandboxDataRoot.socketPath` 算同一条）、JSONL 帧编解码、握手与版本判定 |
 | `dispatcher.rs`、`services.rs`、`*_services.rs` | 方法分发；把 core 服务按服务面暴露为 RPC 方法 |
 | `subscriptions.rs` | 事件 topic 订阅 |
 | `executor.rs`、`live.rs`、`session_live_services.rs` | 任务执行与结构化会话的宿主侧接线 |
@@ -21,4 +21,5 @@
 
 - 宿主只做适配：业务判断留在 core。端口实现不得回调 core，持叶子锁期间不取别的锁。
 - 锁竞争要报告给用户，绝不自动 kill 持有者或删锁继续。
-- 新增方法要同时出现在 schema（`export-schema`）、宿主注册与 CLI rpc 三侧，`pnpm native:check protocol` 同红同绿。
+- 新增、改名或删除方法：改宿主的注册和 `aeroric-protocol/src/methods.rs` 里那一行，再跑 `pnpm native:contracts --write`。`pnpm native:check protocol` 把方法表和真装配起来的宿主、生成的契约、CLI、脚本与 Mac 端写到的方法名逐个比对。→ [方法表](../../.agents/notes/implemented/architecture/2026-11-18-contract-surface-backfill.md)
+- App 的宿主提供哪些可选服务，只由 `HostWiring::product`（`dispatcher.rs`）决定；`serve` 和方法表的用例都从它装配。

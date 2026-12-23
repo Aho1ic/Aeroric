@@ -859,7 +859,7 @@ struct HostMemoryService: MemoryService {
     }
 }
 
-/// A12 (2026-11-14): the 定时任务 page's host calls, over `SessionsClient`.
+/// A12 (2026-11-14): the 自动化 page's host calls, over `SessionsClient`.
 @MainActor
 struct HostScheduleService: ScheduleService {
     weak var services: AppServices?

@@ -2,8 +2,9 @@ import AppKit
 import AeroricProtocol
 import SwiftUI
 
-/// A12 (2026-11-14): the 定时任务 page — rules that open a new session in a
-/// project at set times, each with its 运行记录.
+/// A12 (2026-11-14): the 自动化 page — rules that open a new session in a
+/// project at set times or (2026-12-22) when something happens in it, each
+/// with its 运行记录.
 public struct SchedulePage: View {
     @Bindable var store: ScheduleStore
     let projects: [(id: String, name: String)]
@@ -31,7 +32,7 @@ public struct SchedulePage: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: AeroricSpace.m) {
             HStack(spacing: AeroricSpace.m) {
-                Text("到点在项目里开一个新会话，发你写好的提示词。可以先跑一条检查命令，没变化就不唤醒模型。")
+                Text("到点，或者项目里有会话做完、没跑成、有新提交时，开一个新会话，发你写好的提示词。")
                     .font(.system(size: AeroricType.caption))
                     .foregroundStyle(AeroricColor.textTertiary)
                     .lineLimit(2)
@@ -50,8 +51,8 @@ public struct SchedulePage: View {
                 CapsuleErrorLine(error, identifier: "schedule.error") { store.errorText = nil }
             }
             if store.rules.isEmpty {
-                ContentUnavailableView("还没有定时任务", systemImage: "clock.arrow.circlepath",
-                                       description: Text(projects.isEmpty ? "先打开一个项目。" : "比如每天早上看看昨晚有没有新提交、每周五写周报。"))
+                ContentUnavailableView("还没有自动化规则", systemImage: "clock.arrow.circlepath",
+                                       description: Text(projects.isEmpty ? "先打开一个项目。" : "比如每天早上看看昨晚的新提交，或者会话一做完就检查一遍。"))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
@@ -65,14 +66,14 @@ public struct SchedulePage: View {
         .padding(AeroricSpace.l)
         .frame(maxWidth: NativePanelGeometry.mainShell.readingColumnWidth, maxHeight: .infinity, alignment: .topLeading)
         .frame(maxWidth: .infinity)
-        .windowTitle(WindowTitle("定时任务", subtitle: store.rules.isEmpty ? nil : "\(store.rules.count) 条",
+        .windowTitle(WindowTitle("自动化", subtitle: store.rules.isEmpty ? nil : "\(store.rules.count) 条",
                                  systemImage: "clock.arrow.circlepath"))
         .task { await store.reload() }
         .sheet(item: $editing) { rule in
             ScheduleEditorSheet(store: store, rule: rule, projects: projects, agents: agents, targets: targets,
                                 loadTargets: loadTargets) { editing = nil }
         }
-        .confirmationDialog("删除这个定时任务？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+        .confirmationDialog("删除这条规则？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                             presenting: deleting) { rule in
             Button("删除“\(rule.name)”和它的运行记录", role: .destructive) { Task { await store.delete(rule) } }
         }
@@ -96,25 +97,28 @@ public struct SchedulePage: View {
                     .accessibilityIdentifier("schedule.enabled.\(rule.id)")
                 VStack(alignment: .leading, spacing: 2) {
                     Text(rule.name).font(.system(size: AeroricType.body, weight: .medium)).lineLimit(1)
-                    Text([ScheduleText.repeatText(rule.repeatRule), projectName(rule.projectId),
+                    Text([ScheduleText.when(rule), projectName(rule.projectId),
                           ScheduleText.runner(rule, targets: targets(rule.projectId), agentName: agentName(rule.agent)),
                           rule.check == nil ? nil : "先检查", rule.activeHours.map { "仅 " + ScheduleText.hours($0) },
-                          rule.whenBusy == "after" ? "忙时补跑" : nil].compactMap { $0 }.joined(separator: " · "))
+                          rule.whenBusy == "after" && rule.trigger != .newCommit ? "忙时补跑" : nil,
+                          rule.permissionMode == "auto_edit" ? "自动编辑" : nil].compactMap { $0 }.joined(separator: " · "))
                         .font(.system(size: AeroricType.caption))
                         .foregroundStyle(AeroricColor.textSecondary)
                         .lineLimit(1)
                 }
                 Spacer(minLength: AeroricSpace.m)
-                Text(ScheduleText.next(rule))
-                    .font(.system(size: AeroricType.caption))
-                    .foregroundStyle(AeroricColor.textTertiary)
-                    .lineLimit(1)
-                    .fixedSize()
+                if let next = ScheduleText.next(rule) {
+                    Text(next)
+                        .font(.system(size: AeroricType.caption))
+                        .foregroundStyle(AeroricColor.textTertiary)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
                 Button(store.running == rule.id ? "运行中…" : "立即运行") { Task { await store.runNow(rule); expanded.insert(rule.id) } }
                     .buttonStyle(AeroricCapsuleButtonStyle(.ghost, compact: true))
                     .fixedSize()
                     .disabled(store.running != nil)
-                    .help("不等时间，现在按规则跑一次（照样先检查）")
+                    .help(rule.trigger == nil ? "不等时间，现在按规则跑一次（照样先检查）" : "不等有事发生，现在跑一次（照样先检查）")
                     .accessibilityIdentifier("schedule.runNow.\(rule.id)")
                 Menu {
                     Button("编辑…") { editing = rule }
@@ -164,6 +168,8 @@ public struct SchedulePage: View {
                     .font(.system(size: AeroricType.caption))
                     .foregroundStyle(ScheduleText.failed(run) ? AeroricColor.warning : AeroricColor.textSecondary)
                     .lineLimit(1)
+                    .fixedSize()
+                if let event = run.event { cause(event) }
                 if let detail = ScheduleText.detail(run) {
                     Text(detail)
                         .font(AeroricType.mono(AeroricType.caption))
@@ -182,6 +188,37 @@ public struct SchedulePage: View {
             .padding(.leading, AeroricSpace.xl)
             .frame(minHeight: 26)
         }
+    }
+
+    /// What fired a run: one session opens at a click, several are a menu;
+    /// commits are only told.
+    @ViewBuilder private func cause(_ event: LiveScheduleEvent) -> some View {
+        let words = Text(ScheduleText.cause(event))
+            .font(.system(size: AeroricType.caption))
+            .lineLimit(1)
+        Group {
+            if event.sessions.count > 1 {
+                Menu {
+                    ForEach(event.sessions) { session in
+                        Button(session.title) { onOpenTask(session.taskId) }
+                    }
+                } label: {
+                    words
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .foregroundStyle(AeroricColor.accent)
+            } else if let session = event.sessions.first {
+                Button { onOpenTask(session.taskId) } label: { words }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(AeroricColor.accent)
+            } else {
+                words.foregroundStyle(AeroricColor.textSecondary)
+            }
+        }
+        .fixedSize()
+        .help(ScheduleText.causeHelp(event))
+        .accessibilityIdentifier("schedule.run.cause")
     }
 }
 
@@ -211,6 +248,14 @@ struct ScheduleEditorSheet: View {
     @State private var contentHeight: CGFloat = 600
 
     enum Kind: Hashable { case once, daily, weekly, every }
+    /// 按时间, or what has to happen.
+    static var triggers: [CapsuleSlider<LiveScheduleTrigger?>.Segment] {
+        var segments = [CapsuleSlider<LiveScheduleTrigger?>.Segment(value: nil, title: "按时间")]
+        for trigger in LiveScheduleTrigger.allCases {
+            segments.append(.init(value: trigger, title: ScheduleText.trigger(trigger)))
+        }
+        return segments
+    }
     static let intervals = [1, 2, 4, 6, 12, 24]
 
     init(store: ScheduleStore, rule: LiveScheduleRule, projects: [(id: String, name: String)], agents: [AgentChoice],
@@ -233,7 +278,10 @@ struct ScheduleEditorSheet: View {
         _limitHours = State(initialValue: rule.activeHours != nil)
         _hoursStart = State(initialValue: at(rule.activeHours?.start ?? 9 * 60))
         _hoursEnd = State(initialValue: at(rule.activeHours?.end ?? 18 * 60))
-        switch rule.repeatRule {
+        // With a trigger its times say nothing; the controls start as a new
+        // rule's, for a switch back to them.
+        let times: LiveScheduleRepeat = rule.trigger == nil ? rule.repeatRule : .daily(minute: 9 * 60)
+        switch times {
         case let .once(atMs):
             let date = Date(timeIntervalSince1970: Double(atMs) / 1000)
             _kind = State(initialValue: .once)
@@ -270,7 +318,7 @@ struct ScheduleEditorSheet: View {
     /// screen allows.
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(draft.id.isEmpty ? "新建定时任务" : "编辑定时任务")
+            Text(draft.id.isEmpty ? "新建规则" : "编辑规则")
                 .font(.system(size: AeroricType.headline, weight: .semibold))
                 .padding([.horizontal, .top], AeroricSpace.xl)
                 .padding(.bottom, AeroricSpace.m)
@@ -330,26 +378,44 @@ struct ScheduleEditorSheet: View {
                             }
                         }
                     }
-                    section("什么时候", info: SheetInfoButton(title: "什么时候会运行", lines: [
-                        "会话用这个 Agent 的默认权限模式，需要审批时会进“任务 › 要你处理”",
-                        "每条每天最多开 24 个会话",
-                        "错过的时间只补最近一次",
-                        "不在时段里的时间，推迟到下一段开始时补一次",
-                        "“立即运行”不受时段限制",
-                    ], identifier: "schedule.edit.when.info")) {
+                    section("什么时候", info: SheetInfoButton(title: "什么时候会运行", lines: Self.rules(draft.trigger),
+                                                          identifier: "schedule.edit.when.info")) {
                         SheetCard {
-                            line("重复") {
-                                CapsuleSlider(selection: $kind, groupTitle: "重复方式", mode: .titleOnly, segments: [
-                                    .init(value: .once, title: "一次"), .init(value: .daily, title: "每天"),
-                                    .init(value: .weekly, title: "每周"), .init(value: .every, title: "间隔"),
-                                ])
-                                .fixedSize()
+                            CapsuleSlider(selection: Binding(get: { draft.trigger }, set: pick), groupTitle: "什么时候",
+                                          mode: .titleOnly, identifier: "schedule.edit.trigger", fill: true,
+                                          segments: Self.triggers)
+                            if let trigger = draft.trigger {
+                                Text(ScheduleText.explains(trigger))
+                                    .font(.system(size: AeroricType.caption))
+                                    .foregroundStyle(AeroricColor.textSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .accessibilityIdentifier("schedule.edit.trigger.explains")
+                            } else {
+                                line("重复") {
+                                    CapsuleSlider(selection: $kind, groupTitle: "重复方式", mode: .titleOnly, segments: [
+                                        .init(value: .once, title: "一次"), .init(value: .daily, title: "每天"),
+                                        .init(value: .weekly, title: "每周"), .init(value: .every, title: "间隔"),
+                                    ])
+                                    .fixedSize()
+                                }
+                                timeControls
                             }
-                            timeControls
                             Divider().opacity(0.6)
-                            line("还在跑时") {
-                                CapsuleSlider(selection: $draft.whenBusy, groupTitle: "上一次还在跑时", mode: .titleOnly, segments: [
-                                    .init(value: "skip", title: "跳过"), .init(value: "after", title: "结束后补一次"),
+                            // Commits come up while its session is not over only when it
+                            // waits for an answer; they are always kept for later.
+                            if draft.trigger != .newCommit {
+                                line("还在跑时") {
+                                    CapsuleSlider(selection: $draft.whenBusy, groupTitle: "上一次还在跑时", mode: .titleOnly, segments: [
+                                        .init(value: "skip", title: "跳过"), .init(value: "after", title: "结束后补一次"),
+                                    ])
+                                    .fixedSize()
+                                }
+                            }
+                            line("权限") {
+                                CapsuleSlider(selection: Binding(get: { draft.permissionMode ?? "ask" },
+                                                                 set: { draft.permissionMode = $0 == "ask" ? nil : $0 }),
+                                              groupTitle: "会话的权限", mode: .titleOnly, segments: [
+                                    .init(value: "ask", title: "每次询问"), .init(value: "auto_edit", title: "自动编辑"),
                                 ])
                                 .fixedSize()
                             }
@@ -391,6 +457,7 @@ struct ScheduleEditorSheet: View {
                     .buttonStyle(AeroricCapsuleButtonStyle(.tinted))
                     .keyboardShortcut(.cancelAction)
                 Button("保存") {
+                    SteadyTextEditor.finishComposing()
                     Task {
                         store.errorText = nil
                         switch ScheduleText.schema(from: resultSchema) {
@@ -412,6 +479,41 @@ struct ScheduleEditorSheet: View {
         }
         .frame(width: 540)
         .task(id: draft.projectId) { await loadTargets(draft.projectId) }
+    }
+
+    /// 按事件触发: a new rule that waits for events starts with 结束后补一次 —
+    /// skipping loses what happens while it runs, a time comes again.
+    private func pick(_ trigger: LiveScheduleTrigger?) {
+        if draft.id.isEmpty, (draft.trigger == nil) != (trigger == nil) {
+            draft.whenBusy = trigger == nil ? "skip" : "after"
+        }
+        draft.trigger = trigger
+    }
+
+    /// The rules behind ⓘ, for times or for events.
+    static func rules(_ trigger: LiveScheduleTrigger?) -> [String] {
+        let always = [
+            "需要审批时会话停下来，进“任务 › 要你处理”",
+            "“自动编辑”改文件不问，执行命令前问",
+        ]
+        guard let trigger else {
+            return always + [
+                "每条每天最多开 24 个会话",
+                "错过的时间只补最近一次",
+                "不在时段里的时间，推迟到下一段开始时补一次",
+                "“立即运行”不受时段限制",
+            ]
+        }
+        return always + (trigger == .newCommit ? [
+            "自动化开的会话在跑时，提交都不算，你自己的也略过；它等你审批时照算",
+        ] : [
+            "自动化、委派、审查和讨论开的会话不算；交办的待办算",
+            "还有后台命令或子 Agent 在跑的会话，跑完再算，最多等半小时",
+        ]) + [
+            "几件事一起发生，只开一个会话，都告诉它",
+            "不在时段里、额度用完、每天超过 24 个会话时，攒到能跑时一起补一次",
+            "“立即运行”不受时段限制，也不会用掉等着的事",
+        ]
     }
 
     /// The most the middle of the sheet takes: the screen less room for the
@@ -610,6 +712,8 @@ struct ScheduleEditorSheet: View {
         draft.prompt = template.prompt
         check = template.check ?? ""
         if template.check != nil { showsAdvanced = true }
+        draft.permissionMode = template.permissionMode
+        pick(template.trigger)
         switch template.repeatRule {
         case let .once(atMs):
             kind = .once
@@ -674,6 +778,8 @@ struct ScheduleEditorSheet: View {
                 .every(hours: hours, fromMs: UInt64(Date().timeIntervalSince1970 * 1000))
             }
         }
+        // Not offered for commits; what was put off is kept, never skipped.
+        if rule.trigger == .newCommit { rule.whenBusy = "after" }
         let trimmed = check.trimmingCharacters(in: .whitespacesAndNewlines)
         rule.check = trimmed.isEmpty ? nil : trimmed
         rule.activeHours = limitHours ? LiveActiveHours(start: Self.minute(hoursStart), end: Self.minute(hoursEnd)) : nil
@@ -746,7 +852,7 @@ struct WeekdayChip: View {
         Button(action: toggle) {
             Text(title)
                 .font(.system(size: AeroricType.caption, weight: on ? .semibold : .regular))
-                .foregroundStyle(on ? Color.white : AeroricColor.text)
+                .foregroundStyle(on ? AeroricColor.onAccent : AeroricColor.text)
                 .frame(width: 26, height: 26)
                 .background(Circle().fill(on ? AeroricColor.accent : WorkLook.cardFill))
                 .overlay(Circle().strokeBorder(on ? Color.clear : AeroricColor.separator2, lineWidth: 1))
@@ -843,7 +949,7 @@ struct MonthCalendar: View {
             Text("\(calendar.component(.day, from: day))")
                 .font(.system(size: AeroricType.secondary, weight: picked || today ? .semibold : .regular)
                     .monospacedDigit())
-                .foregroundStyle(picked ? Color.white
+                .foregroundStyle(picked ? AeroricColor.onAccent
                     : !allowed ? AeroricColor.textTertiary.opacity(0.6)
                     : today ? AeroricColor.accent : AeroricColor.text)
                 .frame(width: 28, height: 28)

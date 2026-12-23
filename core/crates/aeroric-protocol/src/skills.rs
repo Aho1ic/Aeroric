@@ -1,7 +1,7 @@
 //! C7 (2026-11-20): the skill catalog — every skill a session can be given,
 //! whatever stores it — and what one launch of a session mounted.
 //!
-//! Four sources keep their own storage; each is projected into a
+//! Five sources keep their own storage; each is projected into a
 //! [`SkillDefinition`].
 
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,8 @@ pub enum SkillSource {
     User,
     /// Inside a Claude Code plugin the user installed.
     Plugin,
+    /// A skill or command of a capability pack (H6).
+    Pack,
 }
 
 /// One skill as the catalog shows it.
@@ -64,6 +66,8 @@ pub enum MountReason {
     UserFolder,
     /// From a Claude Code plugin: Claude Code loads it itself.
     Plugin,
+    /// In a capability pack that is on.
+    Pack,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

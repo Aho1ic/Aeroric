@@ -3,7 +3,7 @@
 //! 这个套件要证明三件事，每一件都是"注册了但不可达"或"注册了但坏着"的反例：
 //!
 //! 1. **方法真的在集合里**：`usage.*` 六条与 `diagnostics.list_startup_degradations`
-//!    无论哪种装配都在；`maintenance.*` 九条**只在给了 [`MaintenanceHost`] 时**在，
+//!    无论哪种装配都在；`maintenance.*` **只在给了 [`MaintenanceHost`] 时**在，
 //!    没给就是 method-not-found（§3.1 #8 的反面：不许注册一个会假装工作的空壳）。
 //! 2. **过了真 UDS 与真握手**：不是直接调函数——`HostServices::assemble` 被
 //!    `serve` 装进 socket，客户端走 `handshake` → 请求 → 应答，形状与 CLI 一致。
@@ -254,15 +254,13 @@ async fn the_usage_and_diagnostics_methods_are_registered_without_any_wiring() {
             "{method} 没注册"
         );
     }
-    // 没给维护面端口 ⇒ 九条一个都不在（能力不存在的正确形状）。
+    // 没给维护面端口 ⇒ 一个都不在（能力不存在的正确形状）。
     for method in [
         "maintenance.get_notifications",
         "maintenance.mark_notification_read",
         "maintenance.mark_all_notifications_read",
         "maintenance.get_pending_release_update",
         "maintenance.prepare_release_update",
-        "maintenance.install_release_update",
-        "maintenance.restart_and_install_release_update",
         "maintenance.generate_weekly_report",
     ] {
         assert!(
@@ -471,27 +469,7 @@ async fn the_maintenance_methods_run_the_core_orchestration() {
     };
     assert_eq!(success.result, json!(null));
 
-    // 5. 替换运行中的 app 是 GUI 适配器的活：无头宿主明确拒绝，且带上正确的错误码。
-    for method in [
-        "maintenance.install_release_update",
-        "maintenance.restart_and_install_release_update",
-    ] {
-        let refused = Harness::call(
-            &mut reader,
-            &mut writer,
-            &Harness::request("7", method, json!({"tagName": "v9.9.9"})),
-        )
-        .await;
-        let Frame::Failure(failure) = refused else {
-            panic!("{method} 应被拒绝: {refused:?}");
-        };
-        assert_eq!(
-            failure.error.code,
-            aeroric_protocol::error::ErrorCode::UnsupportedCapability
-        );
-    }
-
-    // 6. 周报：请求体→文件，摘要走端口（core 不 spawn agent）。
+    // 5. 周报：请求体→文件，摘要走端口（core 不 spawn agent）。
     let window = aeroric_core::maintenance::week_window(&Utc8, 1_789_000_000_000, 1, 0);
     let target = harness.data_dir.join("weekly.md");
     let report = Harness::call(

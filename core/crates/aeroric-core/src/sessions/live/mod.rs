@@ -122,6 +122,19 @@ pub enum DriverError {
 
 pub use aeroric_protocol::session_live::{PendingPermission, SessionState};
 
+/// What a session's process is doing now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Activity {
+    /// No process: never started, ended, or released.
+    NotOpen,
+    /// A turn, a background command or a subagent runs.
+    Working,
+    /// Only the user's answer moves it on, since the newest request came:
+    /// nothing else of it runs.
+    Asking(u64),
+    IdleSince(u64),
+}
+
 pub trait SessionDriver: Send + Sync {
     fn family(&self) -> ProtocolFamily;
     /// Open the session without a turn (a resume, or a launch with no prompt);
@@ -134,8 +147,16 @@ pub trait SessionDriver: Send + Sync {
     fn command(&self, command: SlashCommand) -> Result<(), DriverError>;
     fn close(&self) -> Result<(), DriverError>;
     fn snapshot(&self) -> SessionState;
-    /// True when idle long enough to release its process (no turn, no pending approval).
-    fn idle_since_ms(&self) -> Option<u64>;
+    /// A session whose process is gone is `NotOpen`, never `Working`.
+    fn activity(&self) -> Activity;
+    /// Since when its process has nothing to do (no turn, no pending approval)
+    /// and may be released.
+    fn idle_since_ms(&self) -> Option<u64> {
+        match self.activity() {
+            Activity::IdleSince(at) => Some(at),
+            _ => None,
+        }
+    }
     /// Release the process; the next `prompt` resumes the same session transparently.
     fn suspend(&self);
     /// A resume gave the task a new generation; later statuses carry it.

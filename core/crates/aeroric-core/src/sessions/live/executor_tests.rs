@@ -1284,6 +1284,18 @@ async fn per_message_recall_follows_its_mode() {
         Some("消息太短")
     );
     assert_eq!(
+        s.executor.recall_for("t1", "p", message),
+        None,
+        "t1 has it already"
+    );
+    // So has a session whose opening carried it; another one does not.
+    s.executor
+        .memory()
+        .profile_for_session(Some("p"), Some("t2"))
+        .unwrap();
+    assert_eq!(s.executor.recall_for("t2", "p", message), None);
+    assert!(s.executor.recall_for("t3", "p", message).is_some());
+    assert_eq!(
         s.executor.recall_for("t1", "other", message),
         None,
         "memory off there"
@@ -1293,7 +1305,7 @@ async fn per_message_recall_follows_its_mode() {
     assert_eq!(s.executor.recall_for("t1", "p", message), None);
     assert_eq!(
         s.executor.recall().decisions("t1").len(),
-        4,
+        5,
         "off records nothing"
     );
     std::fs::remove_dir_all(&data).ok();

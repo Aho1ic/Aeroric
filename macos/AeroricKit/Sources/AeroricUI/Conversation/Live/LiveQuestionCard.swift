@@ -154,6 +154,7 @@ struct LiveQuestionCard: View {
     }
 
     private func submit() {
+        SteadyTextEditor.finishComposing()
         guard let answer else { return }
         onAnswer(answer, nil, false)
     }

@@ -42,7 +42,7 @@ Status: implemented
 ## Consequences
 
 - 组字期间从外面改输入框（例如选了命令）不会立刻生效；用户选完字后以用户的为准。
-- 画布便签、Agent 能力包里的多行框和单行输入框没换。画布便签还用着 `TextEditor` 的焦点和 Esc 行为，以后再换。
+- 画布便签（[12-09](2026-12-09-review-1209a-findings.md)）和 Agent 能力包的环境变量框也用它。单行和可增高的 `TextField` 实测不丢组字，不换；保存按钮怎样包含还在组的字母，见 [2026-12-22-input-method-remaining-fields](2026-12-22-input-method-remaining-fields.md)。
 
 ## Verification
 

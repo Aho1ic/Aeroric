@@ -27,6 +27,7 @@ pub mod isolated_copy;
 pub mod legacy_cleanup;
 pub mod live_capability;
 pub mod memory;
+pub mod methods;
 pub mod packs;
 pub mod project;
 pub mod review;

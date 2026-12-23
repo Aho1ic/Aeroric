@@ -29,12 +29,13 @@ Status: implemented
 
 ## Decision
 
-**`scripts/native/remote.sh`**，在 MacBook 上运行，有五个子命令：
+**`scripts/native/remote.sh`**，在 MacBook 上运行，有六个子命令：
 
 - `sync`：同步仓库和 `../dbx`；
 - `run`：同步后在远端执行一条命令；
 - `verify`：同步后跑全量验证；
 - `build`：远端打包，成功才把 .app 拷回本机原路径；
+- `release`：远端跑发布脚本或演练，git 查得到的事实写成小文件带过去，见 [macOS 官网版发布](2026-12-22-macos-website-release.md)；
 - `status`：报告远端磁盘余量和产物大小。
 
 远端主机、密钥、目录都由环境变量给出，仓库里不写地址。

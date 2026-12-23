@@ -17,7 +17,10 @@ struct GitSettingsPane: View {
         SettingsCard("提交说明") {
             SettingsRow("提交说明的附加指引",
                         detail: note ?? "在 Git 面板点“生成”写提交说明时，在项目自己的提示后面加上这些要求。例如：用中文写；第一行不超过 50 个字。") {
-                Button(saving ? "正在保存…" : "保存") { Task { await save() } }
+                Button(saving ? "正在保存…" : "保存") {
+                    SteadyTextEditor.finishComposing()
+                    Task { await save() }
+                }
                     .buttonStyle(AeroricCapsuleButtonStyle(.ghost, compact: true))
                     .disabled(client == nil || settings == nil || saving
                               || guidance.trimmingCharacters(in: .whitespacesAndNewlines)

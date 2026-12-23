@@ -22,6 +22,7 @@ public struct CommandPalette: View {
 
     @State private var query = ""
     @State private var selectedCommand: PaletteCommand?
+    @Environment(\.colorSchemeContrast) private var contrast
 
     public init(
         isPresented: Binding<Bool>,
@@ -51,7 +52,7 @@ public struct CommandPalette: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
-            .background(.thinMaterial)
+            .background(ground(.thinMaterial))
             Divider().overlay(AeroricColor.separator2)
             if visible.isEmpty {
                 Text("没有匹配的命令")
@@ -73,7 +74,7 @@ public struct CommandPalette: View {
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
-                .background(.ultraThinMaterial)
+                .background(ground(.ultraThinMaterial))
             }
         }
         .frame(width: 520)
@@ -81,7 +82,8 @@ public struct CommandPalette: View {
         .clipShape(RoundedRectangle(cornerRadius: AeroricRadius.xl, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: AeroricRadius.xl, style: .continuous)
-                .strokeBorder(AeroricColor.separator2.opacity(0.6), lineWidth: 0.5)
+                .strokeBorder(contrast.isHigh ? AeroricColor.separator4 : AeroricColor.separator2.opacity(0.6),
+                              lineWidth: contrast.isHigh ? 1 : 0.5)
         )
         .shadow(color: .black.opacity(0.18), radius: 18, y: 6)
         .onAppear { selectedCommand = nil }
@@ -91,6 +93,11 @@ public struct CommandPalette: View {
                 .hidden()
         )
         .accessibilityIdentifier("command.palette")
+    }
+
+    /// Opaque in high contrast, like the other floating surfaces.
+    private func ground(_ material: Material) -> AnyShapeStyle {
+        contrast.isHigh ? AnyShapeStyle(AeroricColor.layer1) : AnyShapeStyle(material)
     }
 
     private func runSelected() {

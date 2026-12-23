@@ -377,6 +377,7 @@ public struct WikiPage: View {
                 Button("取消") { editing = false }
                     .buttonStyle(AeroricCapsuleButtonStyle(.ghost))
                 Button("保存") {
+                    SteadyTextEditor.finishComposing()
                     editing = false
                     let text = draft
                     Task { await store.save(text) }

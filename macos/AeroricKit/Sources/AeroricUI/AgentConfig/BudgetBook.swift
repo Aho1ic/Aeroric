@@ -105,12 +105,12 @@ public enum BudgetText {
         }
     }
 
-    public static let note = "只算无人值守的工作：定时任务、不是你发起的委派和审查。你自己发的消息不受上限限制。"
+    public static let note = "只算无人值守的工作：自动化、不是你发起的委派和审查。你自己发的消息不受上限限制。"
         + "只在开始新工作前检查，不在回合中途停下；到上限时每天（或每月）只提醒一次。"
 
     /// The sidebar switch's confirmation.
     public static let pauseQuestion = "暂停所有 Agent？"
-    public static let pauseDetail = "正在跑的回合会立刻停下，之后发的消息不收，定时任务到点跳过。随时可以恢复。"
+    public static let pauseDetail = "正在跑的回合会立刻停下，之后发的消息不收，自动化先不开会话。随时可以恢复。"
 }
 
 /// E6: the caps, on top of the 用量与成本 tab: what unattended work spent,

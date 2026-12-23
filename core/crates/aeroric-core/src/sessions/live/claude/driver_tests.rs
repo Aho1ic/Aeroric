@@ -1,5 +1,5 @@
 use super::*;
-use crate::sessions::live::codex::fake::{until, Sink};
+use crate::sessions::live::codex::fake::{asking, until, Sink};
 use crate::sessions::live::update::Replay;
 use std::time::Duration;
 
@@ -481,6 +481,7 @@ async fn a_launcher_refusal_fails_the_task() {
     );
     session.prompt("hi".into()).unwrap();
     wait_status(&sink, TaskStatus::Failed).await;
+    assert_eq!(session.activity(), Activity::NotOpen, "nothing is at work");
     assert!(sink.statuses.lock()[0]
         .1
         .as_deref()
@@ -609,6 +610,7 @@ async fn a_running_background_task_keeps_the_session_from_idling() {
     peer.context_usage().await;
     wait_status(&h.sink, TaskStatus::Done).await;
     assert_eq!(h.session.idle_since_ms(), None, "b1 still runs");
+    assert_eq!(h.session.activity(), Activity::Working);
     h.session.suspend();
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(
@@ -705,6 +707,33 @@ async fn an_exit_between_turns_says_which_background_tasks_ended_with_it() {
         Some(TaskStatus::Done),
         "the task itself did not fail"
     );
+    assert_eq!(h.session.activity(), Activity::NotOpen);
+}
+
+/// Asking is said only when nothing else of the session runs: a subagent
+/// beside the one that asks may go on changing files.
+#[tokio::test]
+async fn a_session_that_asks_is_told_apart_from_one_at_work() {
+    let mut h = start(spec());
+    let peer = running(&mut h).await;
+    assert_eq!(h.session.activity(), Activity::Working);
+    let ask = |id: &str, agent: Option<&str>| {
+        peer.send(json!({"type": "control_request", "request_id": id, "request": {"subtype": "can_use_tool",
+            "tool_name": "Write", "input": {"file_path": "/w/a"}, "agent_id": agent}}));
+    };
+    ask("perm1", None);
+    wait_status(&h.sink, TaskStatus::InputRequired).await;
+    assert!(asking(h.session.activity()));
+    peer.send(json!({"type": "control_cancel_request", "request_id": "perm1"}));
+    wait_status(&h.sink, TaskStatus::Running).await;
+
+    task_started(&peer, "a1", "local_agent");
+    ask("perm2", Some("a1"));
+    wait_status(&h.sink, TaskStatus::InputRequired).await;
+    assert!(asking(h.session.activity()), "a1 itself asks");
+    task_started(&peer, "a2", "local_agent");
+    let session = Arc::clone(&h.session);
+    until("a2 runs", move || session.activity() == Activity::Working).await;
 }
 
 #[tokio::test]
@@ -716,7 +745,7 @@ async fn an_exit_between_turns_without_background_work_stays_quiet() {
     wait_status(&h.sink, TaskStatus::Done).await;
     peer.to_client = None;
     let session = Arc::clone(&h.session);
-    until("gone", move || session.idle_since_ms().is_none()).await;
+    until("gone", move || session.activity() == Activity::NotOpen).await;
     assert!(!h.sink.update_types().contains(&"error".to_string()));
 }
 

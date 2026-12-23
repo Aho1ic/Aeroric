@@ -341,7 +341,6 @@ struct AeroricNativeApp: App {
             .environment(services.skillCatalogBook)
             // B2: built-in skills for the recipe cards and Agent 配置 → 技能.
             .environment(services.builtinSkillBook)
-            .environment(services.packBook)
             .environment(services.rolloutBook)
             .environment(services.budgetBook)
             // Tags on sidebar rows and in their menus (2026-10-29).

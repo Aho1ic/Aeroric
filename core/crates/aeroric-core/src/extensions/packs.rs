@@ -77,7 +77,7 @@ pub fn trusted(pack: &Pack) -> bool {
 }
 
 /// A server's name as every harness can take it, and not Aeroric's own.
-fn server_name_problem(name: &str) -> Option<&'static str> {
+pub(super) fn server_name_problem(name: &str) -> Option<&'static str> {
     if name == crate::sessions::live::context_server::SERVER_NAME {
         return Some("名字和 Aeroric 自己的工具服务器相同");
     }
@@ -144,7 +144,10 @@ pub struct Plan {
     pub items: Vec<PackItem>,
 }
 
-const OFF: &str = "能力包已停用";
+pub(super) const OFF: &str = "能力包已停用";
+/// Why no command is ever an event handler of these two.
+pub(super) const NO_OMP_HOOKS: &str = "OMP 的事件处理是 JS/TS 模块，不接受命令";
+pub(super) const NO_DSH_HOOKS: &str = "DSH 没有事件处理的入口";
 
 fn item(pack: &Pack, kind: PackKind, name: &str, ready: bool, basis: String) -> PackItem {
     PackItem {
@@ -430,7 +433,7 @@ fn plan_roles(data_dir: &Path, packs: &[Pack], target: Target, out: &mut Plan) {
 }
 
 /// Claude's name for an event, or `None` when it has no such event.
-fn claude_event(event: &str) -> Option<&'static str> {
+pub(super) fn claude_event(event: &str) -> Option<&'static str> {
     Some(match event {
         "sessionStart" => "SessionStart",
         "sessionEnd" => "SessionEnd",
@@ -443,6 +446,11 @@ fn claude_event(event: &str) -> Option<&'static str> {
         "notification" => "Notification",
         _ => return None,
     })
+}
+
+/// What Claude's `event` is limited to: a pack's handler takes every tool.
+pub(super) fn claude_matcher(event: &str) -> Option<&'static str> {
+    matches!(event, "PreToolUse" | "PostToolUse").then_some("*")
 }
 
 fn plan_hooks(packs: &[Pack], target: Target, out: &mut Plan) {
@@ -468,10 +476,8 @@ fn plan_hooks(packs: &[Pack], target: Target, out: &mut Plan) {
                     (ProtocolFamily::Codex, _) => Some(
                         "Codex 按会话下发的事件处理还没在真实会话里验证过，先不投影".to_string(),
                     ),
-                    (ProtocolFamily::Omp, _) => {
-                        Some("OMP 的事件处理是 JS/TS 模块，不接受命令".to_string())
-                    }
-                    (ProtocolFamily::Dsh, _) => Some("DSH 没有事件处理的入口".to_string()),
+                    (ProtocolFamily::Omp, _) => Some(NO_OMP_HOOKS.to_string()),
+                    (ProtocolFamily::Dsh, _) => Some(NO_DSH_HOOKS.to_string()),
                 }
             };
             out.items.push(match withheld {
@@ -502,10 +508,9 @@ pub fn claude_hooks(packs: &[Pack]) -> Option<serde_json::Value> {
                 continue;
             }
             let handler = serde_json::json!({"type": "command", "command": hook.command});
-            let group = if matches!(event, "PreToolUse" | "PostToolUse") {
-                serde_json::json!({"matcher": "*", "hooks": [handler]})
-            } else {
-                serde_json::json!({"hooks": [handler]})
+            let group = match claude_matcher(event) {
+                Some(matcher) => serde_json::json!({"matcher": matcher, "hooks": [handler]}),
+                None => serde_json::json!({"hooks": [handler]}),
             };
             events
                 .entry(event)

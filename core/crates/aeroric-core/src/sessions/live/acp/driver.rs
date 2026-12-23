@@ -28,7 +28,7 @@ use crate::sessions::live::update::{
     PermissionSendState, PlanEntry, SessionUpdateKind, ToolKind, TurnEndReason,
 };
 use crate::sessions::live::{
-    answer_not_written, now_ms, ConfigChange, Decision, DriverError, LiveStatusSink,
+    answer_not_written, now_ms, Activity, ConfigChange, Decision, DriverError, LiveStatusSink,
     PendingPermission, SessionDriver, SessionState, SharedLog, SlashCommand,
     ANSWER_ENDED_WITH_CONNECTION, ANSWER_ENDED_WITH_TURN,
 };
@@ -219,6 +219,7 @@ struct Approval {
     /// `(optionId, kind)` as the agent offered them.
     options: Vec<(String, String)>,
     view: PendingPermission,
+    asked_ms: u64,
     /// B1-3 (A2): an answer to it is on its way; a second one is refused.
     claimed: bool,
 }
@@ -458,10 +459,18 @@ impl SessionDriver for AcpSession {
         }
     }
 
-    fn idle_since_ms(&self) -> Option<u64> {
+    fn activity(&self) -> Activity {
         let state = self.state.lock();
-        (state.alive && state.active_turn.is_none() && state.pending.is_empty())
-            .then_some(state.idle_since)
+        let turn = state.active_turn.is_some();
+        if !state.alive && !turn {
+            Activity::NotOpen
+        } else if let Some(at) = state.pending.iter().map(|p| p.asked_ms).max() {
+            Activity::Asking(at)
+        } else if turn {
+            Activity::Working
+        } else {
+            Activity::IdleSince(state.idle_since)
+        }
     }
 
     fn suspend(&self) {
@@ -1096,7 +1105,7 @@ impl Actor {
             self.push(SessionUpdateKind::Notice {
                 level: "error".into(),
                 message: format!(
-                    "{label} 带着能力包的 MCP 服务器 {} 时{}失败（{error}），这次没带它们，会话照常打开；请到“Agent 配置 → 能力包”检查这些服务器的命令",
+                    "{label} 带着能力包的 MCP 服务器 {} 时{}失败（{error}），这次没带它们，会话照常打开；请到“扩展 → MCP 服务器”测试这些服务器",
                     names.join("、"),
                     if resume.is_some() { "恢复会话" } else { "新建会话" },
                 ),
@@ -1466,6 +1475,7 @@ impl Actor {
             request: id,
             options,
             view,
+            asked_ms: now_ms(),
             claimed: false,
         });
         self.status(TaskStatus::InputRequired, None);

@@ -35,7 +35,7 @@ Status: implemented
 - 启动过不止一次时，先写与上一次相比的变化：某技能换了版本、新增、去掉。这样能看出会话中途是否换过技能。
 - 数据由 App 环境里的 `SkillCatalogBook` 提供，打开会话时读一次 `skills.mounted`。
 
-**旧视图不删，只是不再有入口**：`SkillHubView`、`MCPSettingsView`、`HookStatusView`、`PluginManagerView` 留在 `ExtensionViews.swift` 里。各入口的现状写进 `docs/subsystems/macos-app.md` 的"扩展入口的现状"一节。UI 测试里"扩展"一栏期望的标识改为 `skills.catalog`。UI 测试仍暂停，没有运行。
+**旧视图**（`SkillHubView`、`MCPSettingsView`、`HookStatusView`、`PluginManagerView` 和 `ExtensionStore`）当时留着没删；2026-12-22 技能目录成为[扩展页四个标签](2026-12-22-extensions-page-four-tabs.md)之一，它们随之删掉，各标签写在 `docs/subsystems/macos-app.md` 的“扩展页”一节。UI 测试里"扩展"一栏期望的标识改为 `skills.catalog`。UI 测试仍暂停，没有运行。
 
 ## Alternatives considered
 
@@ -44,7 +44,7 @@ Status: implemented
 - `docs/native/command-map*.json` 把它们登记为迁移目标界面，删掉要连带改迁移映射；
 - `ExtensionStore` 的信任判定和 env 掩码有单元测试，将来接 MCP 时还要用。
 
-现在它们没有任何入口，不会被用户点到，现状已写进子系统文档。
+2026-12-22 四个标签都有了真的界面，这两条理由不成立了：迁移映射是冻结的旧清单，不用跟着改；信任判定和掩码在核心层。
 
 **技能目录放进"Agent 配置 → 技能"，与内置技能开关合并。** 最强的理由是技能相关的都在一处。没选：那一页是内置技能的开关和依赖检查，按 Harness 显示；目录要跨四种来源、可选项目、可搜索，塞进去会让开关不好找。"扩展"一栏本来就是为技能留的位置，一直空着。
 

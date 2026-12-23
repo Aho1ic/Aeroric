@@ -684,15 +684,46 @@ fn changed_since_made(copy: &Path) -> bool {
     }
 }
 
+/// Copies the folder `from` with everything in it. A link is followed only
+/// while it stays inside `from`: a pack picked for import may link to
+/// anything on the disk, and its copy is handed to agents.
 pub(crate) fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
+    let root = from
+        .canonicalize()
+        .map_err(|e| format!("cannot read {}: {e}", from.display()))?;
+    copy_inside(&root, from, to, &mut vec![root.clone()])
+}
+
+/// `within`: the real folders being copied, outermost first; a link back to
+/// one of them would copy without end.
+fn copy_inside(
+    root: &Path,
+    from: &Path,
+    to: &Path,
+    within: &mut Vec<PathBuf>,
+) -> Result<(), String> {
     std::fs::create_dir_all(to).map_err(|e| format!("cannot create {}: {e}", to.display()))?;
     let entries =
         std::fs::read_dir(from).map_err(|e| format!("cannot read {}: {e}", from.display()))?;
     for entry in entries.flatten() {
         let source = entry.path();
         let target = to.join(entry.file_name());
-        if source.is_dir() {
-            copy_tree(&source, &target)?;
+        let real = source
+            .canonicalize()
+            .map_err(|e| format!("cannot read {}: {e}", source.display()))?;
+        if !real.starts_with(root) {
+            return Err(format!(
+                "{} 是指向文件夹外面的链接，没有拷贝",
+                source.display()
+            ));
+        }
+        if real.is_dir() {
+            if within.contains(&real) {
+                return Err(format!("{} 链接回了上层文件夹，没有拷贝", source.display()));
+            }
+            within.push(real);
+            copy_inside(root, &source, &target, within)?;
+            within.pop();
         } else {
             std::fs::copy(&source, &target)
                 .map_err(|e| format!("cannot copy {}: {e}", source.display()))?;

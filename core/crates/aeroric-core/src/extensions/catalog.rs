@@ -1,9 +1,9 @@
 //! C7 (2026-11-20): the skill catalog and the record of what each launch
 //! of a session mounted.
 //!
-//! Four sources keep their own storage — the App's built-in bundle, learned
-//! skills (B5-3b), the user's own folders, Claude Code plugins — and are
-//! projected here into [`SkillDefinition`]. [`plan`] is what one launch is
+//! Five sources keep their own storage — the App's built-in bundle, learned
+//! skills (B5-3b), the user's own folders, Claude Code plugins, capability
+//! packs (H6) — and are projected here into [`SkillDefinition`]. [`plan`] is what one launch is
 //! given, by the same rules [`super::builtin_skills::mount`] follows, plus
 //! what the agent reads itself; [`MountLog`] keeps it per task.
 //!
@@ -12,6 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use aeroric_protocol::packs::Pack;
 use aeroric_protocol::skills::{
     MountReason, MountedSkill, SkillDefinition, SkillLaunch, SkillSource,
 };
@@ -19,6 +20,7 @@ use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
 
 use super::builtin_skills::{self as builtin, LearnedIndex};
+use super::packs;
 use crate::storage::launch_log;
 
 /// The harnesses Aeroric gives skills to.
@@ -29,10 +31,14 @@ const SUMMARY_CHARS: usize = 200;
 
 /// A SKILL.md's `description` (front matter) and a short hash of the file.
 fn skill_md(dir: &Path) -> (String, String) {
-    let Ok(bytes) = std::fs::read(dir.join("SKILL.md")) else {
-        return (String::new(), String::new());
-    };
-    let text = String::from_utf8_lossy(&bytes);
+    match std::fs::read(dir.join("SKILL.md")) {
+        Ok(bytes) => described(&bytes),
+        Err(_) => (String::new(), String::new()),
+    }
+}
+
+fn described(bytes: &[u8]) -> (String, String) {
+    let text = String::from_utf8_lossy(bytes);
     let summary = text
         .strip_prefix("---")
         .and_then(|rest| rest.split("\n---").next())
@@ -47,7 +53,7 @@ fn skill_md(dir: &Path) -> (String, String) {
         .chars()
         .take(SUMMARY_CHARS)
         .collect();
-    (summary, short_hash(&bytes))
+    (summary, short_hash(bytes))
 }
 
 fn short_hash(bytes: &[u8]) -> String {
@@ -95,59 +101,127 @@ fn user_skills(harness: &str, cwd: Option<&Path>, home: Option<&Path>) -> Vec<(S
     out
 }
 
-/// Skills inside the Claude Code plugins the user installed:
-/// `(plugin:skill, folder, plugin version)`. Read from Claude Code's own
-/// `installed_plugins.json`; a format it changes reads as none.
-fn plugin_skills(home: Option<&Path>) -> Vec<(String, PathBuf, String)> {
-    let Some(home) = home else { return Vec::new() };
-    let Some(doc) = std::fs::read(home.join(".claude/plugins/installed_plugins.json"))
-        .ok()
-        .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
-    else {
-        return Vec::new();
+/// One copy of a Claude Code plugin on this Mac.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct PluginInstall {
+    /// `name@marketplace`, as Claude Code's settings call it.
+    pub id: String,
+    pub version: String,
+    /// `user`, `project` or `local`.
+    pub scope: String,
+    /// The project it was installed for, when it was for one.
+    pub project: Option<PathBuf>,
+    /// Its folder; none in a record that does not say.
+    pub root: Option<PathBuf>,
+}
+
+impl PluginInstall {
+    pub fn name(&self) -> &str {
+        self.id.split('@').next().unwrap_or(&self.id)
+    }
+}
+
+/// The plugins installed in Claude Code, from the `installed_plugins.json` in
+/// its folder `claude`; none when it never installed one.
+pub(super) fn installed_plugins(claude: &Path) -> Result<Vec<PluginInstall>, String> {
+    let file = claude.join("plugins/installed_plugins.json");
+    let Some(doc) = super::user_config::json(&file)? else {
+        return Ok(Vec::new());
     };
-    let Some(plugins) = doc.get("plugins").and_then(|p| p.as_object()) else {
-        return Vec::new();
-    };
+    let plugins = doc
+        .get("plugins")
+        .and_then(|p| p.as_object())
+        .ok_or_else(|| format!("读不懂 {}：里面没有插件列表", file.display()))?;
     let mut out = Vec::new();
-    for (key, value) in plugins {
-        let plugin = key.split('@').next().unwrap_or(key);
+    for (id, value) in plugins {
         // Version 2 lists installs; version 1 had one.
         let installs: Vec<&serde_json::Value> = match value {
             serde_json::Value::Array(list) => list.iter().collect(),
             other => vec![other],
         };
         for install in installs {
-            let Some(root) = install.get("installPath").and_then(|p| p.as_str()) else {
-                continue;
-            };
-            let version = install
-                .get("version")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-            let Ok(entries) = std::fs::read_dir(Path::new(root).join("skills")) else {
-                continue;
-            };
-            let mut found: Vec<PathBuf> = entries
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| p.join("SKILL.md").is_file())
-                .collect();
-            found.sort();
-            for dir in found {
-                let name = dir.file_name().unwrap_or_default().to_string_lossy();
-                let id = format!("{plugin}:{name}");
-                if !out
-                    .iter()
-                    .any(|(seen, _, _): &(String, PathBuf, String)| *seen == id)
-                {
-                    out.push((id, dir, version.clone()));
-                }
+            let text = |key: &str| install.get(key).and_then(|v| v.as_str());
+            out.push(PluginInstall {
+                id: id.clone(),
+                version: text("version").unwrap_or_default().to_string(),
+                scope: text("scope").unwrap_or("user").to_string(),
+                project: text("projectPath").map(PathBuf::from),
+                root: text("installPath").map(PathBuf::from),
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// The skill folders of the plugin at `root`, by name.
+pub(super) fn plugin_skill_dirs(root: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(root.join("skills")) else {
+        return Vec::new();
+    };
+    let mut found: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.join("SKILL.md").is_file())
+        .collect();
+    found.sort();
+    found
+}
+
+/// Skills inside the Claude Code plugins the user installed:
+/// `(plugin:skill, folder, plugin version)`. A list that cannot be read is
+/// said on the 插件 tab and reads as none here.
+fn plugin_skills(home: Option<&Path>) -> Vec<(String, PathBuf, String)> {
+    let Some(home) = home else { return Vec::new() };
+    let mut out: Vec<(String, PathBuf, String)> = Vec::new();
+    for install in installed_plugins(&home.join(".claude")).unwrap_or_default() {
+        let Some(root) = &install.root else { continue };
+        for dir in plugin_skill_dirs(root) {
+            let name = dir.file_name().unwrap_or_default().to_string_lossy();
+            let id = format!("{}:{name}", install.name());
+            if !out.iter().any(|(seen, _, _)| *seen == id) {
+                out.push((id, dir, install.version.clone()));
             }
         }
     }
     out
+}
+
+/// The packs' skills and commands: the pack, the name, and what it says or
+/// why no session is given it.
+fn pack_skills(data_dir: &Path) -> Vec<(Pack, String, Result<PackSkill, String>)> {
+    let (found, _) = packs::load(data_dir);
+    packs::skills(data_dir, &found)
+        .into_iter()
+        .map(|(pack, _, name, source)| {
+            let says = source.map(|source| match source {
+                packs::SkillSource::Folder(dir) => {
+                    let (summary, hash) = skill_md(&dir);
+                    PackSkill {
+                        summary,
+                        hash,
+                        path: Some(dir),
+                    }
+                }
+                packs::SkillSource::Text(text) => {
+                    let (summary, hash) = described(text.as_bytes());
+                    PackSkill {
+                        summary,
+                        hash,
+                        path: None,
+                    }
+                }
+            });
+            (pack.clone(), name, says)
+        })
+        .collect()
+}
+
+#[derive(Default)]
+struct PackSkill {
+    summary: String,
+    hash: String,
+    /// None for a command, which is written as a skill at launch.
+    path: Option<PathBuf>,
 }
 
 /// Every skill from every source, by name; a name in more than one source
@@ -283,6 +357,35 @@ pub fn catalog(data_dir: &Path, cwd: Option<&Path>, home: Option<&Path>) -> Vec<
             note: None,
         });
     }
+    for (pack, name, says) in pack_skills(data_dir) {
+        let shadowed = user_of(&name);
+        let given = says.is_ok() && shadowed.len() < HARNESSES.len();
+        let note = match &says {
+            Err(why) => Some(why.clone()),
+            Ok(_) if !shadowed.is_empty() => {
+                Some(format!("在 {} 里被你自己的同名技能盖过", names(&shadowed)))
+            }
+            Ok(_) => None,
+        };
+        let says = says.unwrap_or_default();
+        out.push(SkillDefinition {
+            id: name.clone(),
+            name,
+            source: SkillSource::Pack,
+            version: format!("能力包“{}”", pack.name),
+            content_hash: says.hash,
+            path: says.path.map(|dir| dir.display().to_string()),
+            embedded: false,
+            summary: says.summary,
+            harnesses: HARNESSES
+                .iter()
+                .filter(|h| given && !shadowed.contains(h))
+                .map(|h| h.to_string())
+                .collect(),
+            active: given,
+            note,
+        });
+    }
     out.sort_by(|a, b| (&a.id, a.source).cmp(&(&b.id, b.source)));
     out
 }
@@ -302,9 +405,9 @@ fn names(harnesses: &[&str]) -> String {
 }
 
 /// What one launch of `harness` in `cwd` is given: the built-in skills
-/// that are on and not shadowed, the accepted learned skills for `cwd`
-/// (the user's own and built-in names win), the user's own skills, and —
-/// for Claude — the plugins' skills.
+/// that are on and not shadowed, the packs' (the user's own names win), the
+/// accepted learned skills for `cwd` (the user's own, built-in and pack
+/// names win), the user's own skills, and — for Claude — the plugins'.
 pub fn plan(
     data_dir: &Path,
     harness: &str,
@@ -325,6 +428,18 @@ pub fn plan(
                 reason: MountReason::Default,
             })
             .collect();
+    for (pack, name, says) in pack_skills(data_dir) {
+        let Ok(says) = says else { continue };
+        if !user_names.contains(&name) {
+            out.push(MountedSkill {
+                skill_id: name,
+                source: SkillSource::Pack,
+                version: format!("能力包“{}”", pack.name),
+                content_hash: says.hash,
+                reason: MountReason::Pack,
+            });
+        }
+    }
     let taken: BTreeSet<String> = out.iter().map(|m| m.skill_id.clone()).collect();
     for offer in builtin::learned_offers(data_dir, cwd) {
         if user_names.contains(&offer.id) || taken.contains(&offer.id) {
@@ -412,7 +527,7 @@ impl MountLog {
 
     /// A launch of `harness` in `cwd` starts: what it is given is kept.
     /// Never fails the launch: a write that fails is only logged. H1: how
-    /// many of them are Aeroric's own (built-in, learned); `None` with no
+    /// many of them Aeroric gives (built-in, learned, a pack's); `None` with no
     /// data folder.
     pub fn note(
         &self,
@@ -431,7 +546,12 @@ impl MountLog {
         let own = launch
             .skills
             .iter()
-            .filter(|s| matches!(s.source, SkillSource::Builtin | SkillSource::Learned))
+            .filter(|s| {
+                matches!(
+                    s.source,
+                    SkillSource::Builtin | SkillSource::Learned | SkillSource::Pack
+                )
+            })
             .count();
         let path = launch_log::file(&data_dir, FOLDER, task_id);
         if let Err(error) = launch_log::push(&path, launch) {

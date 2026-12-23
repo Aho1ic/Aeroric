@@ -438,25 +438,6 @@ pub fn register_maintenance_services(set: &mut ServiceSet, service: Arc<Maintena
             }),
         );
     }
-    // `maintenance.install_release_update` / `restart_and_install_release_update`：真替换
-    // 正在运行的 app 属于 GUI 适配器（Action 5 的准备与替换分离），无头宿主明确拒绝。
-    for method in [
-        "maintenance.install_release_update",
-        "maintenance.restart_and_install_release_update",
-    ] {
-        set.register(
-            method,
-            Arc::new(move |request: Request, _call| {
-                Box::pin(async move {
-                    failure(
-                        request.id.clone(),
-                        ErrorCode::UnsupportedCapability,
-                        "Replacing the running application is a GUI-adapter action; this host prepares updates and stops there.",
-                    )
-                })
-            }),
-        );
-    }
     {
         let service = Arc::clone(&service);
         set.register(

@@ -2,7 +2,7 @@ import AeroricProtocol
 import Foundation
 import Observation
 
-/// A12 (2026-11-14): what the 定时任务 page asks of the host.
+/// A12 (2026-11-14): what the 自动化 page asks of the host.
 @MainActor
 public protocol ScheduleService {
     func list() async throws -> [LiveScheduleRule]
@@ -35,7 +35,7 @@ public final class ScheduleStore {
         do {
             rules = try await service.list()
         } catch {
-            errorText = "读取定时任务失败：\(Self.describe(error))"
+            errorText = "读取自动化规则失败：\(Self.describe(error))"
         }
     }
 
@@ -91,7 +91,7 @@ public final class ScheduleStore {
     }
 }
 
-/// A12: the words of the 定时任务 page.
+/// A12: the words of the 自动化 page.
 public enum ScheduleText {
     static let weekdayNames = ["一", "二", "三", "四", "五", "六", "日"]
 
@@ -130,6 +130,51 @@ public enum ScheduleText {
         }
     }
 
+    /// 按事件触发: a trigger's name in the editor.
+    public static func trigger(_ trigger: LiveScheduleTrigger) -> String {
+        switch trigger {
+        case .sessionDone: "会话做完"
+        case .sessionFailed: "会话没跑成"
+        case .newCommit: "有新提交"
+        }
+    }
+
+    /// One line under the choice: when exactly it fires.
+    public static func explains(_ trigger: LiveScheduleTrigger) -> String {
+        switch trigger {
+        case .sessionDone: "这个项目的会话正常做完，一分钟内没有新的一轮，就运行。"
+        case .sessionFailed: "这个项目的会话没跑成，也不会再自动重试，就运行。"
+        case .newCommit: "项目当前分支多了提交就运行。切分支、变基、回退不算。"
+        }
+    }
+
+    /// When a rule runs, in its row: the times, or "会话做完时".
+    public static func when(_ rule: LiveScheduleRule) -> String {
+        rule.trigger.map { trigger($0) + "时" } ?? repeatText(rule.repeatRule)
+    }
+
+    /// What fired a run: "“修登录”做完了", "“修登录”等 3 个会话没跑成",
+    /// "main 有 2 个新提交".
+    public static func cause(_ event: LiveScheduleEvent) -> String {
+        if event.kind == .newCommit {
+            return event.commits.map { "\($0.branch) 有 \($0.count) 个新提交" }.joined(separator: "，")
+        }
+        let ended = event.kind == .sessionDone ? "做完了" : "没跑成"
+        let count = event.sessions.count + event.moreSessions
+        guard let title = event.sessions.last?.title else { return "\(count) 个会话\(ended)" }
+        let name = title.count > 16 ? title.prefix(15) + "…" : title
+        return count > 1 ? "“\(name)”等 \(count) 个会话\(ended)" : "“\(name)”\(ended)"
+    }
+
+    /// More of what fired a run, on hover: why each session did not run, or
+    /// the commits by their numbers.
+    public static func causeHelp(_ event: LiveScheduleEvent) -> String {
+        (event.sessions.map { s in s.why.map { "\(s.title)：\($0)" } ?? s.title }
+            + event.commits.map { c in
+                "\(c.branch)：\(c.from.map { $0.prefix(8) + " → " } ?? "")\(c.to.prefix(8))"
+            }).joined(separator: "\n")
+    }
+
     /// "09:00–18:00".
     public static func hours(_ hours: LiveActiveHours) -> String {
         "\(clock(hours.start))–\(clock(hours.end))"
@@ -139,8 +184,20 @@ public enum ScheduleText {
         Date(timeIntervalSince1970: Double(ms) / 1000).formatted(.dateTime.month().day().hour().minute())
     }
 
-    public static func next(_ rule: LiveScheduleRule) -> String {
+    /// When it runs next. A rule that waits for something to happen has no
+    /// time: only a run put off says one.
+    public static func next(_ rule: LiveScheduleRule) -> String? {
         guard rule.enabled else { return "已停用" }
+        if rule.trigger != nil {
+            let until = rule.nextMs.map(date) ?? ""
+            return switch rule.heldBy {
+            case "quotaOut": "额度用完 · \(until) 后补跑"
+            case "outsideHours": "不在活跃时段 · \(until) 补跑"
+            case "limited": "今天到上限了 · \(until) 补跑"
+            case "queued": "上一次还在跑 · 结束后补跑"
+            default: nil
+            }
+        }
         if let retry = rule.quotaRetryMs { return "额度用完 · \(date(retry)) 后补跑" }
         if let retry = rule.hoursRetryMs { return "不在活跃时段 · \(date(retry)) 补跑" }
         if rule.busyPending { return "上一次还在跑 · 结束后补跑" }
@@ -155,7 +212,7 @@ public enum ScheduleText {
         case "busy": "上一次还在跑，跳过"
         case "queued": "上一次还在跑，结束后补跑"
         case "outsideHours": "不在活跃时段，推迟"
-        case "limited": "到了每天上限，跳过"
+        case "limited": run.retryMs == nil ? "到了每天上限，跳过" : "到了每天上限，第二天补跑"
         case "quotaOut": run.manual ? "Codex 额度用完，没开会话" : "Codex 额度用完，重置后补跑"
         default: "失败"
         }

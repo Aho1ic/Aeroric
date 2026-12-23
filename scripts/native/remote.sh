@@ -6,7 +6,10 @@
 #   scripts/native/remote.sh run <命令>  同步后，在远端仓库根目录跑一条 shell 命令
 #   scripts/native/remote.sh verify      同步后跑全量验证，打印摘要（日志留在远端 logs/）；
 #                                        任何一步没过，最后一行写“没通过”，以 1 退出
-#   scripts/native/remote.sh build       同步后远端 pnpm native:build，成功才把 .app 拷回本机
+#   scripts/native/remote.sh build       同步后远端 pnpm native:build，成功才把 .app 拷回本机，
+#                                        用本机的 Apple Development 证书重签（没有就保留原签名）
+#   scripts/native/remote.sh release <参数>  同步后，在远端跑 release.mjs（发布或 --rehearse 演练）；
+#                                        产物留在远端的 .artifacts/native/dist/
 #   scripts/native/remote.sh status      远端磁盘余量与各产物目录大小
 #
 # 远端由环境变量给出，不写进仓库：
@@ -107,7 +110,7 @@ EOF
 report() {
   cat <<'EOF'
 echo "--- 远端磁盘：$(df -h ~ | tail -1 | awk '{print "剩 " $4 "，已用 " $5}')（测试的临时目录在退出时清理）"
-for d in core/target ../checks-target .artifacts macos/AeroricKit/.build; do
+for d in core/target ../checks-target .artifacts macos/AeroricKit/.build "$(getconf DARWIN_USER_CACHE_DIR)aeroric-release"; do
   [ -d "$d" ] && echo "    $d $(du -sh "$d" | cut -f1)"
 done
 EOF
@@ -182,6 +185,8 @@ node scripts/native/digest.mjs --check 2>&1 | tail -1; step $? digest
 pnpm -s verify-notes 2>&1 | tail -2; step $? notes
 pnpm -s verify-docs 2>&1 | tail -1; step $? docs
 node --test scripts/native/verify-docs.test.mjs > "$log/docs-test.log" 2>&1; r=$?; echo "docs-test rc=$r"; step $r docs-test
+node --test scripts/native/resign-app.test.mjs > "$log/resign-test.log" 2>&1; r=$?; echo "resign-test rc=$r"; step $r resign-test
+node --test scripts/native/{bundle,notices,release}.test.mjs > "$log/release-test.log" 2>&1; r=$?; echo "release-test rc=$r"; step $r release-test
 echo "日志：$log"
 bad=$(cat "$log/bad")
 EOF
@@ -213,16 +218,44 @@ case "$cmd" in
   build)
     sync
     { prelude; echo 'pnpm native:build; rc=$?'; report; echo 'exit $rc'; } | remote bash -s
-    # 只有远端打包成功才拷回来；本机的旧 .app 整个换掉。
-    mkdir -p "$repo/$(dirname "$app_rel")"
-    rsync -a --delete -e "ssh $ssh_opts" "$host:$dir/Aeroric/$app_rel/" "$repo/$app_rel/"
+    # 只有远端打包成功才拷回来。先拷到暂存目录，在副本上重签、校验，都过了才整个换上去：
+    # 中途断了、签名没成，正在用的那份一点没动。远端原样的那份留着，下次只传有变化的。
+    incoming="$repo/.artifacts/native/incoming"
+    mkdir -p "$incoming/remote" "$repo/$(dirname "$app_rel")"
+    rsync -az --delete -e "ssh $ssh_opts" "$host:$dir/Aeroric/$app_rel/" "$incoming/remote/Aeroric.app/"
+    rm -rf "$incoming/signed" "$incoming/previous"
+    mkdir -p "$incoming/signed" "$incoming/previous"
+    cp -Rc "$incoming/remote/Aeroric.app" "$incoming/signed/"
+    if ! { /bin/bash "$repo/scripts/native/resign-app.sh" "$incoming/signed/Aeroric.app" \
+      && bash "$repo/scripts/native/verify-bundle.sh" "$incoming/signed/Aeroric.app"; }; then
+      echo "没有换上新包，本机的 $app_rel 没有动" >&2
+      exit 1
+    fi
+    if [ -d "$repo/$app_rel" ]; then mv "$repo/$app_rel" "$incoming/previous/"; fi
+    mv "$incoming/signed/Aeroric.app" "$repo/$app_rel"
+    rm -rf "$incoming/signed" "$incoming/previous"
     echo "已拷回 $repo/$app_rel"
+    ;;
+  release)
+    # 远端的 dbx 没有 git（同步时不带），提交、构建号、dbx 的版本在本机核对好，
+    # 写成一个小文件带过去；和同步的是同一刻的代码。
+    facts="$(mktemp)"
+    node "$repo/scripts/native/release.mjs" --write-facts "$facts"
+    sync
+    rsync -a -e "ssh $ssh_opts" "$facts" "$host:$dir/release-facts.json"
+    rm -f "$facts"
+    # 本机设的发布变量带过去：都是名字和路径，不是密钥。
+    forward=""
+    for name in AERORIC_RELEASE_IDENTITY AERORIC_RELEASE_TEAM_ID AERORIC_RELEASE_KEYCHAIN AERORIC_NOTARY_PROFILE AERORIC_NOTARY_KEYCHAIN; do
+      [ -n "${!name:-}" ] && forward="$forward export $name=$(printf %q "${!name}");"
+    done
+    { prelude; echo "$forward"; echo "node scripts/native/release.mjs --facts ~/$dir/release-facts.json $*; rc=\$?"; report; echo 'exit $rc'; } | remote bash -s
     ;;
   status)
     { echo "cd ~/$dir/Aeroric 2>/dev/null || exit 0"; report; } | remote bash -s
     ;;
   *)
-    sed -n '2,20p' "$0" >&2
+    sed -n '2,22p' "$0" >&2
     exit 2
     ;;
 esac

@@ -76,7 +76,7 @@ Status: implemented
   - `handleDeviceRevoked` 清空项目、任务、选择、消息、文件、git 列表、控制结果和适配器能力；删掉没用的旧函数；
   - 控制按钮只列 `offeredControls`；审批和控制失败显示在横幅里。
   - 客户端方法名和宿主对齐，依赖远程面接线，见 [远程面方案](../../proposed/architecture/2026-11-18-production-remote-surface.md)。
-- **B4-3 / B5-1**：按用户决定只写方案：[远程面](../../proposed/architecture/2026-11-18-production-remote-surface.md)、[契约对账](../../proposed/architecture/2026-11-18-contract-surface-backfill.md)。
+- **B4-3 / B5-1**：按用户决定只写方案：[远程面](../../proposed/architecture/2026-11-18-production-remote-surface.md)、[契约对账](../architecture/2026-11-18-contract-surface-backfill.md)（2026-12-22 改成由 Rust 方法表生成，已落地）。
 - **B5-2**：
   - 用户选了方案 B：宿主生产启动时注入 omp 托管 home 为 `<data-dir>/agent-homes/omp`，未注入时仍是旧根；
   - 两个数据根的全量统一另立项。见 [两个数据根](../architecture/2026-11-18-two-data-roots.md)。

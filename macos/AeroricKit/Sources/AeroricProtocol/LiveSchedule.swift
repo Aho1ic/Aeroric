@@ -1,6 +1,6 @@
 import Foundation
 
-/// A12 (2026-11-14): when a 定时任务 fires. Times of day are minutes after
+/// A12 (2026-11-14): when a rule fires at set times. Times of day are minutes after
 /// local midnight; weekdays are 1 (Monday) … 7 (Sunday).
 public enum LiveScheduleRepeat: Equatable, Sendable {
     case once(atMs: UInt64)
@@ -35,6 +35,77 @@ public enum LiveScheduleRepeat: Equatable, Sendable {
     }
 }
 
+/// 2026-12-22 按事件触发: what has to happen in the rule's project for it to
+/// fire. A kind this build does not know hides the rule rather than letting a
+/// save turn it into something else.
+public enum LiveScheduleTrigger: String, Equatable, Sendable, CaseIterable {
+    case sessionDone, sessionFailed, newCommit
+}
+
+/// 按事件触发: what fired a run — sessions that ended, or commits.
+public struct LiveScheduleEvent: Equatable, Sendable {
+    public struct Session: Equatable, Sendable, Identifiable {
+        public var taskId: String
+        public var title: String
+        /// 会话没跑成: why.
+        public var why: String?
+        public var id: String { taskId }
+
+        public init(taskId: String, title: String, why: String? = nil) {
+            self.taskId = taskId
+            self.title = title
+            self.why = why
+        }
+    }
+
+    public struct Commits: Equatable, Sendable {
+        public var branch: String
+        /// nil: the branch had no commit before.
+        public var from: String?
+        public var to: String
+        public var count: Int
+
+        public init(branch: String, from: String?, to: String, count: Int) {
+            self.branch = branch
+            self.from = from
+            self.to = to
+            self.count = count
+        }
+    }
+
+    public var kind: LiveScheduleTrigger
+    /// The latest ones, oldest first; `moreSessions` counts the rest.
+    public var sessions: [Session]
+    public var moreSessions: Int
+    /// One stretch per branch.
+    public var commits: [Commits]
+
+    public init(kind: LiveScheduleTrigger, sessions: [Session] = [], moreSessions: Int = 0, commits: [Commits] = []) {
+        self.kind = kind
+        self.sessions = sessions
+        self.moreSessions = moreSessions
+        self.commits = commits
+    }
+
+    public static func decode(_ value: JSONValue?) -> LiveScheduleEvent? {
+        guard let f = value?.objectValue,
+              let kind = f["kind"]?.stringValue.flatMap(LiveScheduleTrigger.init(rawValue:)) else { return nil }
+        let number = { (v: JSONValue?) in v?.numberText.flatMap { Int($0) } ?? 0 }
+        return LiveScheduleEvent(
+            kind: kind,
+            sessions: (f["sessions"]?.arrayValue ?? []).compactMap { row in
+                guard let s = row.objectValue, let id = s["taskId"]?.stringValue else { return nil }
+                return Session(taskId: id, title: s["title"]?.stringValue ?? "", why: s["why"]?.stringValue)
+            },
+            moreSessions: number(f["moreSessions"]),
+            commits: (f["commits"]?.arrayValue ?? []).compactMap { row in
+                guard let c = row.objectValue, let branch = c["branch"]?.stringValue,
+                      let to = c["to"]?.stringValue else { return nil }
+                return Commits(branch: branch, from: c["from"]?.stringValue, to: to, count: number(c["count"]))
+            })
+    }
+}
+
 /// 2026-11-14 活跃时段: minutes after local midnight; an end before the
 /// start crosses midnight.
 public struct LiveActiveHours: Equatable, Sendable {
@@ -55,8 +126,12 @@ public struct LiveScheduleRule: Equatable, Sendable, Identifiable {
     /// 2026-11-22: an Agent configuration of the project's catalog
     /// (`agent-config:<id>`); nil runs the Agent's own login.
     public var configurationId: String?
+    /// 2026-12-22: `ask` (nil) or `auto_edit`; the host refuses the rest.
+    public var permissionMode: String?
     public var prompt: String
     public var repeatRule: LiveScheduleRepeat
+    /// 按事件触发: fires on this, and `repeatRule` says nothing.
+    public var trigger: LiveScheduleTrigger?
     /// §3.8: a shell command run in the project first; exit 0 wakes the model.
     public var check: String?
     public var enabled: Bool
@@ -70,6 +145,9 @@ public struct LiveScheduleRule: Equatable, Sendable, Identifiable {
     /// Read only: put off by the hours to this time; a busy session holds one.
     public var hoursRetryMs: UInt64?
     public var busyPending = false
+    /// Read only, for a rule with a trigger: events wait for one run, for
+    /// this reason (a run's `outcome`) and until `nextMs` when it is known.
+    public var heldBy: String?
     /// E16 (2026-11-21): the JSON structure the session's last reply must
     /// give its result in; nil asks for none.
     public var resultSchema: JSONValue?
@@ -93,6 +171,8 @@ public struct LiveScheduleRule: Equatable, Sendable, Identifiable {
     public static func decode(_ value: JSONValue) -> LiveScheduleRule? {
         guard let f = value.objectValue, let id = f["id"]?.stringValue,
               let repeatRule = LiveScheduleRepeat.decode(f["repeat"]) else { return nil }
+        let trigger = f["trigger"]?.objectValue?["kind"]?.stringValue
+        guard trigger == nil || trigger.flatMap(LiveScheduleTrigger.init(rawValue:)) != nil else { return nil }
         return LiveScheduleRule(id: id, name: f["name"]?.stringValue ?? "", projectId: f["projectId"]?.stringValue ?? "",
                                 agent: f["agent"]?.stringValue ?? "", model: f["model"]?.stringValue,
                                 prompt: f["prompt"]?.stringValue ?? "", repeatRule: repeatRule,
@@ -101,6 +181,7 @@ public struct LiveScheduleRule: Equatable, Sendable, Identifiable {
                                 quotaRetryMs: f["quotaRetryMs"]?.numberText.flatMap { UInt64($0) })
             .with { rule in
                 rule.configurationId = f["configurationId"]?.stringValue
+                rule.permissionMode = f["permissionMode"]?.stringValue
                 rule.whenBusy = f["whenBusy"]?.stringValue ?? "skip"
                 if let h = f["activeHours"]?.objectValue,
                    let start = h["startMinute"]?.numberText.flatMap({ Int($0) }),
@@ -109,6 +190,8 @@ public struct LiveScheduleRule: Equatable, Sendable, Identifiable {
                 }
                 rule.hoursRetryMs = f["hoursRetryMs"]?.numberText.flatMap { UInt64($0) }
                 rule.busyPending = f["busyPending"]?.boolValue ?? false
+                rule.trigger = trigger.flatMap(LiveScheduleTrigger.init(rawValue:))
+                rule.heldBy = f["events"]?.objectValue?["putOff"]?.objectValue?["reason"]?.stringValue
                 rule.resultSchema = f["resultSchema"].flatMap { $0.isNull ? nil : $0 }
             }
     }
@@ -116,10 +199,13 @@ public struct LiveScheduleRule: Equatable, Sendable, Identifiable {
     public var json: JSONValue {
         var f: [String: JSONValue] = [
             "id": .string(id), "name": .string(name), "projectId": .string(projectId), "agent": .string(agent),
-            "prompt": .string(prompt), "repeat": repeatRule.json, "enabled": .bool(enabled),
+            "prompt": .string(prompt), "repeat": (trigger == nil ? repeatRule : .once(atMs: 0)).json,
+            "enabled": .bool(enabled),
         ]
+        if let trigger { f["trigger"] = .object(["kind": .string(trigger.rawValue)]) }
         if let model { f["model"] = .string(model) }
         if let configurationId { f["configurationId"] = .string(configurationId) }
+        if let permissionMode { f["permissionMode"] = .string(permissionMode) }
         if let check, !check.trimmingCharacters(in: .whitespaces).isEmpty { f["check"] = .string(check) }
         if whenBusy == "after" { f["whenBusy"] = .string("after") }
         if let resultSchema { f["resultSchema"] = resultSchema }
@@ -148,6 +234,10 @@ public struct LiveScheduleRun: Equatable, Sendable, Identifiable {
     public var detail: String?
     public var catchUp: Bool
     public var manual: Bool
+    /// 按事件触发: what fired it.
+    public var event: LiveScheduleEvent?
+    /// Put off: when it is caught up.
+    public var retryMs: UInt64?
     /// E16: asked for a structured result; `result` when it fit,
     /// `resultError` (the run failed) when it did not or never came.
     public var resultExpected = false
@@ -174,6 +264,8 @@ public struct LiveScheduleRun: Equatable, Sendable, Identifiable {
                                   atMs: number("atMs"), outcome: f["outcome"]?.stringValue ?? "failed",
                                   taskId: f["taskId"]?.stringValue, detail: f["detail"]?.stringValue,
                                   catchUp: f["catchUp"]?.boolValue ?? false, manual: f["manual"]?.boolValue ?? false)
+        run.event = LiveScheduleEvent.decode(f["event"])
+        run.retryMs = f["retryMs"]?.numberText.flatMap { UInt64($0) }
         run.resultExpected = f["resultExpected"]?.boolValue ?? false
         run.result = f["result"].flatMap { $0.isNull ? nil : $0 }
         run.resultError = f["resultError"]?.stringValue

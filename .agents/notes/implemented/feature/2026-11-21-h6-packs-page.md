@@ -27,10 +27,11 @@ Status: implemented
 
 **核心层的管理操作**（`extensions/pack_store.rs`），写入都是 0600 的 `pack.json`，因为服务器的环境变量里常有密钥：
 
-- `overview`：每个包，加上它在六种去处的计划结果。六种去处是 Claude、Claude 走预设、Codex、Codex 走预设、OMP、DSH，用的就是启动时那个 `plan`，页面看到的和会话拿到的是同一个结论。环境变量里像密钥的值（键名含 key、token、secret、password）掩码后返回。
+- `overview`：每个包，加上它在六种去处的计划结果。六种去处是 Claude、Claude 走预设、Codex、Codex 走预设、OMP、DSH，用的就是启动时那个 `plan`，页面看到的和会话拿到的是同一个结论。参数和环境变量里的密钥掩码后返回；待确认的包只掩名字就是密钥的变量，见[扩展页四个标签](2026-12-22-extensions-page-four-tabs.md)的“密钥怎么藏”。
 - `save_server`：在 Aeroric 里加的 MCP 服务器自成一个包。
   - id 等于服务器名，来源记为 `local`/`aeroric`，算已确认（用户自己写的）；
-  - 保存时，值为掩码的环境变量保留原值；
+  - 保存时，掩码换回原值，对不上的报错；
+  - 带 `replace` 才改已有的那个，新增时撞名（不分大小写）拒绝；
   - 已有同名包、但不是这里加的，拒绝；
   - 改的时候保留它的启用状态。
 - `import`：把一个含 `pack.json` 的文件夹复制进来。
@@ -42,7 +43,7 @@ Status: implemented
 
 **宿主接口** `packs.list`、`packs.saveServer`、`packs.import`、`packs.setEnabled`、`packs.setConfirmed`、`packs.remove`，都是对上面的薄包装。`import` 只接受存在的绝对路径。
 
-**页面**：Agent 配置 → 能力包（`CapabilityPacksPane`、`PackBook`）。
+**页面**：扩展 → 插件，单个服务器在扩展 → MCP 服务器（`PluginsTab`、`ServersTab`、`PackBook`）。页面的布局由[扩展页四个标签](2026-12-22-extensions-page-four-tabs.md)（2026-12-22）接管，下面是能力包本身的操作：
 
 - 每个包一张卡片：名字、“来源已确认 / 待确认来源”、内容数量、来源。
 - 卡片上的操作：
@@ -57,7 +58,7 @@ Status: implemented
 
 **OMP 的同名服务器不另做去重。** 按上游的规则，Aeroric 写进受管目录的服务器优先级最高，会盖过从其他 Harness 导入的同名服务器（以及命令相同、名字不同的那个）；只有项目里 `.omp/mcp.json` 的同名服务器能盖过它。计划里 OMP 一栏的去处写明了这一点。
 
-**P8-01 的 `MCPSettingsView`、`ExtensionStore` 留着没删。** 它们和这一步无关，删不删另议；能力包页不复用它们，因为它们的数据形状（按 Harness 分的技能列表、Hook 脚本）和能力包不一致。
+**P8-01 的 `MCPSettingsView`、`ExtensionStore` 不复用。** 它们的数据形状（按 Harness 分的技能列表、Hook 脚本）和能力包不一致；2026-12-22 随扩展页四个标签删掉。
 
 ## Alternatives considered
 
@@ -65,7 +66,7 @@ Status: implemented
 
 **OMP 启动时读用户其他 Harness 的配置，主动删掉或改名同名的服务器。** 最强的理由是彻底消除重复。没选：
 
-- 要读用户的 `~/.claude.json` 等文件，碰了不属于 Aeroric 的配置；
+- 启动会话时要读用户的 `~/.claude.json` 等文件，碰了不属于 Aeroric 的配置（用户自己点“从 Claude / Codex 带进来”时才读，见[扩展页四个标签](2026-12-22-extensions-page-four-tabs.md)）；
 - OMP 自己的优先级已经让 Aeroric 的胜出，再做一遍只会和上游的规则打架。
 
 **接着用 P8-01 的扩展页。** 没选：那几个视图从没接到核心层，数据形状也对不上。改它们，比单独做一页还要多改。
@@ -80,7 +81,6 @@ Status: implemented
   - 只能添加本地命令（stdio）的服务器，HTTP 服务器没有接；
   - 导入只从本机文件夹，没有市场，也没有签名校验；
   - 包里的技能、角色、命令、事件处理不能在页面上编辑，要改源文件夹里的文件再重新导入，或者直接改 `<数据目录>/packs/<id>/`；
-  - P8-01 的旧扩展视图仍在代码里，没有页面用；
   - 页面未目检，已记进路线图 §8 待目检清单；真实 Harness 里加的服务器能否用上，NOT RUN。
 - **验证**（在 Mac mini 上跑）：
   - 核心层：

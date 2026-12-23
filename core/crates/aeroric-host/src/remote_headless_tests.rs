@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use aeroric_core::sessions::live::receipts::PermissionReceipts;
 use aeroric_core::sessions::live::{
-    ConfigChange, Decision, DriverError, LiveStatusSink, SessionDriver, SessionState, SlashCommand,
+    Activity, ConfigChange, Decision, DriverError, LiveStatusSink, SessionDriver, SessionState,
+    SlashCommand,
 };
 use aeroric_protocol::session_live::{PermissionSendState, SessionUpdate, SessionUpdateKind};
 use aeroric_protocol::task::{ProtocolFamily, TaskStatus};
@@ -96,8 +97,8 @@ impl SessionDriver for Fake {
     fn snapshot(&self) -> SessionState {
         SessionState::default()
     }
-    fn idle_since_ms(&self) -> Option<u64> {
-        None
+    fn activity(&self) -> Activity {
+        Activity::Working
     }
     fn suspend(&self) {}
     fn rebind(&self, _: u64) {}

@@ -145,7 +145,7 @@ pub fn schema() -> serde_json::Value {
     json!({
         "$schema":"https://json-schema.org/draft/2020-12/schema",
         "title":"aeroric-native-legacy-agent-cleanup-v1", "capability":CAPABILITY,
-        "source":"aeroric-protocol/src/legacy_cleanup.rs + docs/native/command-map.json nativeServices",
+        "source":"aeroric-protocol/src/legacy_cleanup.rs",
         "hostLocal":"Not forwarded by the remote plane.",
         "methods":{
             PLAN_METHOD:{"mutating":false,"params":{"type":"object","additionalProperties":false,"properties":{}},

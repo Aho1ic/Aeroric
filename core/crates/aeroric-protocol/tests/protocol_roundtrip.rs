@@ -10,11 +10,11 @@ use std::path::PathBuf;
 
 use aeroric_protocol::{
     built_in_agents, decode_line, detail_allowed_keys, error_codes, handshake_allows_peer,
-    permission_modes, protocol_families, task_intent_ops, task_intent_ops_of, task_intents,
-    task_statuses, AgentId, BytesBase64, ContentBlock, ErrorCode, Frame, FrameError, GapReason,
-    PermissionMode, ProtocolFamily, Quantity, Request, RpcError, SessionOwner, SessionPage,
-    SessionSource, Success, TaskSnapshot, TaskStatus, TerminalGap, TerminalLease, TerminalOutput,
-    PROTOCOL_VERSION,
+    methods::METHODS, permission_modes, protocol_families, task_intent_ops, task_intent_ops_of,
+    task_intents, task_statuses, AgentId, BytesBase64, ContentBlock, ErrorCode, Frame, FrameError,
+    GapReason, PermissionMode, ProtocolFamily, Quantity, Request, RpcError, SessionOwner,
+    SessionPage, SessionSource, Success, TaskSnapshot, TaskStatus, TerminalGap, TerminalLease,
+    TerminalOutput, PROTOCOL_VERSION,
 };
 use serde_json::{json, Value};
 
@@ -64,7 +64,7 @@ fn success_and_failure_frames_decode_into_the_typed_envelope() {
     let case = fixture("success.json");
     let request: Request = serde_json::from_value(case["request"].clone()).unwrap();
     assert_eq!(
-        request.method, "terminal.run_task",
+        request.method, "task.run",
         "a fixture must name a method the published surface actually has"
     );
     assert_eq!(
@@ -489,108 +489,6 @@ fn the_committed_schema_agrees_with_the_rust_vocabularies() {
         "the replay window is a protocol promise, so it belongs in the artifact"
     );
 
-    let methods = contract("methods.schema.json");
-    assert_eq!(
-        methods["count"],
-        json!(532),
-        "ADR-006: the surface is 641 minus 109 twins (save_project_tasks retired with the \
-         snapshot writer, wiring §12)"
-    );
-    assert_eq!(
-        methods["count"].as_u64().unwrap(),
-        methods["methods"].as_array().unwrap().len() as u64,
-        "`count` must equal the array it advertises"
-    );
-    assert_eq!(
-        methods["readCount"].as_u64().unwrap() + methods["mutatingCount"].as_u64().unwrap(),
-        methods["count"].as_u64().unwrap(),
-        "every method must be classified exactly once"
-    );
-    let names: Vec<&str> = methods["methods"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|m| m["name"].as_str().unwrap())
-        .collect();
-    let mut sorted = names.clone();
-    sorted.sort_unstable();
-    sorted.dedup();
-    assert_eq!(sorted.len(), names.len(), "two methods share a wire name");
-    assert!(
-        !names.iter().any(|n| n.contains('/')),
-        "ADR-002 forbids a slash in a wire name"
-    );
-    assert_eq!(methods["capabilityGatedCount"], json!(21));
-
-    // G16 provenance: the surface must state how each name was earned, and the
-    // numbers must add up to the surface they describe.
-    let provenance = &methods["surfaceProvenance"];
-    let groups = ["caller-literal", "stated-evidence", "uncalled-no-evidence"];
-    let total: usize = groups
-        .iter()
-        .map(|group| provenance[*group].as_u64().unwrap() as usize)
-        .sum();
-    assert_eq!(
-        total,
-        methods["count"].as_u64().unwrap() as usize,
-        "the provenance groups must partition the published surface"
-    );
-    assert_eq!(provenance["stated-evidence"], json!(83));
-    assert_eq!(
-        provenance["uncalled-no-evidence"],
-        json!(0),
-        "Q10 closed this group: a name with neither a caller nor a stated reason may not ride in"
-    );
-    assert_eq!(provenance["requiresTriageDecision"], json!(59));
-    assert_eq!(provenance["prefixDerivedAliases"], json!(109));
-    let flagged: Vec<&Value> = methods["methods"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|m| m["requiresTriageDecision"] == json!(true))
-        .collect();
-    assert_eq!(flagged.len(), 59);
-    assert!(
-        flagged
-            .iter()
-            .all(|m| m["promotion"] != json!("caller-literal")),
-        "a name with a literal caller is not owed a decision"
-    );
-    // ADR-006: the twins left the method surface. An alias must point at a published
-    // method, and its mapping may only read `proven` when nothing about the
-    // arguments had to be guessed — otherwise the host has to refuse it, because a
-    // silently renamed or newly-optional argument is a payload the parent command
-    // never accepted.
-    let aliases = methods["twinAliases"].as_array().unwrap();
-    assert_eq!(aliases.len(), 109, "provenance says 109 aliases");
-    for alias in aliases {
-        let legacy = alias["legacyCommand"].as_str().unwrap();
-        let target = alias["method"].as_str().unwrap();
-        assert!(
-            names.contains(&target),
-            "{legacy} aliases {target}, which is not published"
-        );
-        let proven = alias["paramMapping"] == json!("proven");
-        let empty_diff = alias["paramDiff"].as_array().is_some_and(Vec::is_empty);
-        assert_eq!(
-            proven, empty_diff,
-            "{legacy}: mapping status and diff disagree"
-        );
-        assert!(
-            ["ssh", "wsl"].contains(&alias["targetKind"].as_str().unwrap_or("")),
-            "{legacy} has no target kind"
-        );
-    }
-    let summary = &methods["aliasSummary"];
-    assert_eq!(summary["total"], json!(109));
-    assert_eq!(summary["proven"], json!(77));
-    assert_eq!(summary["pending"], json!(32));
-    assert_eq!(
-        summary["pendingBlocksHost"],
-        json!(true),
-        "a pending alias must not be accepted by a host"
-    );
-
     // ADR-007: the v1 topic plane must cover the legacy channels exactly once, and a
     // row may not look "decided" before the task that owns it has decided.
     let topics = contract("event-topics.schema.json");
@@ -719,6 +617,48 @@ fn the_committed_schema_agrees_with_the_rust_vocabularies() {
     assert_eq!(
         events["count"].as_u64().unwrap(),
         events["events"].as_array().unwrap().len() as u64
+    );
+}
+
+/// The published method list is `methods.rs`, row for row, and every file it
+/// points at really describes that method.
+#[test]
+fn the_published_methods_are_the_table() {
+    let published = contract("methods.schema.json");
+    let rows = list(&published, "methods");
+    assert_eq!(published["count"], json!(rows.len()));
+    let listed: Vec<(&str, &str)> = rows
+        .iter()
+        .map(|row| {
+            (
+                row["name"].as_str().unwrap(),
+                row["offered"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    let table: Vec<(&str, &str)> = METHODS
+        .iter()
+        .map(|(name, offer)| (*name, offer.as_str()))
+        .collect();
+    assert_eq!(
+        listed, table,
+        "run `pnpm native:contracts --write` after a change to methods.rs"
+    );
+
+    let mut described = 0usize;
+    for row in &rows {
+        if let Some(file) = row["schema"].as_str() {
+            let name = row["name"].as_str().unwrap();
+            assert!(
+                contract(file)["methods"].get(name).is_some(),
+                "{file} does not describe {name}"
+            );
+            described += 1;
+        }
+    }
+    assert!(
+        described >= 15,
+        "only {described} methods name a schema file"
     );
 }
 

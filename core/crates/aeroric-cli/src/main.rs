@@ -526,21 +526,19 @@ async fn serve(data_dir: &Path, ready_fd: Option<i32>) -> i32 {
                     live: Some(Arc::clone(&structured)),
                     host_services: Arc::clone(&host_services_cell),
                 });
-            // P8-04 刀三：用量族与降级账总在；维护面端口**不给**——通知抓取与
-            // "替换正在运行的 app"是桌面宿主的能力，无头宿主注册一个空壳只会让
-            // 客户端以为能力存在（见 `HostWiring::maintenance`）。
-            let wiring = aeroric_host::dispatcher::HostWiring {
-                agent_config_external_home: Some(agent_config_external_home),
-                live: Some(Arc::clone(&structured)),
-                keep_awake: Some(Arc::new(aeroric_host::keep_awake::CaffeinateAssertion)),
-                quota_sampler: true,
-                remote: Some(aeroric_host::dispatcher::RemotePlaneInjection {
+            // Which services this host offers is decided in `HostWiring::product`,
+            // which the method-table test builds too.
+            let wiring = aeroric_host::dispatcher::HostWiring::product(
+                agent_config_external_home,
+                Arc::clone(&structured),
+                aeroric_host::dispatcher::RemotePlaneInjection {
                     state: Arc::clone(&remote_state),
                     handle: Arc::clone(&remote_handle),
-                }),
-                approvals: Some(Arc::clone(&approvals_for_remote)),
-                ..Default::default()
-            };
+                },
+                Arc::clone(&approvals_for_remote),
+                Arc::new(aeroric_host::keep_awake::CaffeinateAssertion),
+                true,
+            );
             let services = HostServices::with_tasks_and_wiring(
                 Arc::clone(&started.token),
                 log,

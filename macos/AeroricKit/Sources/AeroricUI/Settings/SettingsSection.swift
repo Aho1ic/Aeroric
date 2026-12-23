@@ -74,7 +74,8 @@ public protocol SettingsStateProviding: AnyObject {
 
 /// Main-window pages a settings row can send the person to.
 public enum SettingsMainPage: Sendable {
-    case memory, skills
+    case memory
+    case extensions(ExtensionsTab)
 }
 
 public extension SettingsStateProviding {

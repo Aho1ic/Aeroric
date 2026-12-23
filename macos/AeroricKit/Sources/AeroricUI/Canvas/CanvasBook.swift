@@ -97,7 +97,7 @@ public final class CanvasBook {
         node.boardId = boardID
         do {
             let saved = try await client.upsert(node)
-            nodes.append(saved)
+            if self.boardID == boardID { nodes.append(saved) }
             return saved
         } catch {
             lastError = String(describing: error)
@@ -105,17 +105,28 @@ public final class CanvasBook {
         }
     }
 
-    /// Replace a node's content/title/colour (optimistic).
+    /// Replace a node's content/title/colour (optimistic). 2026-12-22: also
+    /// on a board that is not open: a note's edit ends as another board takes
+    /// its place, and its text was dropped.
     public func update(_ node: CanvasClient.Node) async {
-        guard let client, let index = nodes.firstIndex(where: { $0.id == node.id }) else { return }
-        let previous = nodes[index]
-        nodes[index] = node
+        guard let client else { return }
+        let previous = nodes.first { $0.id == node.id }
+        let elsewhere = node.boardId != boardID && boards.contains { $0.id == node.boardId }
+        // Neither listed nor on another board: it was deleted.
+        guard previous != nil || elsewhere else { return }
+        replace(node)
         do {
-            nodes[index] = try await client.upsert(node)
+            replace(try await client.upsert(node))
         } catch {
-            if let i = nodes.firstIndex(where: { $0.id == node.id }) { nodes[i] = previous }
+            if let previous { replace(previous) }
             lastError = String(describing: error)
         }
+    }
+
+    /// Looked up each time: another board may be open once the host answers.
+    private func replace(_ node: CanvasClient.Node) {
+        guard let index = nodes.firstIndex(where: { $0.id == node.id }) else { return }
+        nodes[index] = node
     }
 
     /// Batch move/resize (optimistic, all-or-nothing on the host).
@@ -126,7 +137,7 @@ public final class CanvasBook {
         do {
             try await client.move(boardId: boardID, moves)
         } catch {
-            nodes = previous
+            if self.boardID == boardID { nodes = previous }
             lastError = String(describing: error)
         }
     }
@@ -138,7 +149,7 @@ public final class CanvasBook {
         do {
             try await client.delete(boardId: boardID, ids: Array(ids))
         } catch {
-            nodes = previous
+            if self.boardID == boardID { nodes = previous }
             lastError = String(describing: error)
         }
     }

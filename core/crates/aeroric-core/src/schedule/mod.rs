@@ -11,7 +11,7 @@
 //!   `CheckFailed`. Each of these still marks the time handled, so a rule
 //!   never piles up.
 //! - Opening the session is the host's (`ScheduleEnv::start`): the same path
-//!   as the 新会话 button, with the Agent's default permission mode.
+//!   as the 新会话 button, in the rule's permission mode (每次询问 by default).
 //! - 配额感知调度 (2026-11-14): when the built-in Codex's subscription is used
 //!   up (`ScheduleEnv::quota`), the run is `QuotaOut` and the rule is caught
 //!   up once just after the reset (`quota_retry_ms`); times that come due
@@ -21,21 +21,36 @@
 //!   `active_hours` a time outside them is `OutsideHours` and caught up once
 //!   at the hours' next start. Either way the times in between merge into
 //!   that one run, as for the quota. 立即运行 ignores the hours.
+//! - 按事件触发 (2026-12-22): a rule with a trigger fires on what [`events`]
+//!   finds in its project, never at a time. How far it looked is saved before
+//!   the session is opened: a host that dies in between misses that run, and
+//!   never opens it twice. What the hours, the quota, a busy session
+//!   (`WhenBusy::After`) or the daily limit put off is kept on the rule and
+//!   merges into one catch-up. 立即运行 neither uses events nor uses them up.
 
 pub mod calendar;
 pub mod check;
+pub mod events;
 pub mod result;
 
+use std::cell::{OnceCell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use aeroric_protocol::schedule::{
-    ActiveHours, Repeat, RunOutcome, ScheduleRule, ScheduleRun, WhenBusy, CATCH_UP_AFTER_MS,
-    CHECK_TIMEOUT_MS, DAILY_MAX, QUOTA_RETRY_AFTER_MS, RUNS_KEPT,
+    ActiveHours, EventCursor, PutOff, Repeat, RunOutcome, ScheduleEvent, ScheduleRule, ScheduleRun,
+    TriggerKind, WhenBusy, CATCH_UP_AFTER_MS, CHECK_TIMEOUT_MS, DAILY_MAX, PERMISSION_MODES,
+    QUOTA_RETRY_AFTER_MS, RUNS_KEPT,
 };
 use chrono::{Datelike, TimeZone, Timelike};
 
 use crate::metrics::quota_pace::QuotaState;
+pub use crate::sessions::live::Activity;
+use crate::sessions::transcript_stats::TurnStat;
+use crate::storage::Record;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
@@ -43,6 +58,10 @@ use serde::{Deserialize, Serialize};
 pub trait ScheduleEnv {
     /// A local project's folder (`None`: gone, or remote).
     fn project_dir(&self, project_id: &str) -> Option<PathBuf>;
+    /// Every local project with its folder.
+    fn projects(&self) -> Vec<(String, PathBuf)> {
+        Vec::new()
+    }
     /// The session is still running a turn or waiting on the user.
     fn busy(&self, task_id: &str) -> bool;
     /// Open a new session for the rule with this prompt; its task id.
@@ -56,6 +75,22 @@ pub trait ScheduleEnv {
     fn latest_reply(&self, _task_id: &str) -> Option<String> {
         None
     }
+    /// The project's task records; `None` when they cannot be read now.
+    fn records(&self, _project_id: &str) -> Option<Vec<Record>> {
+        None
+    }
+    /// A session's turns from its transcript, graded, oldest first.
+    fn turns(&self, _record: &Record) -> Vec<TurnStat> {
+        Vec::new()
+    }
+    /// The host would retry this session's failed turn by itself: 自动继续 is
+    /// on and nobody is watching the session.
+    fn retries(&self, _record: &Record) -> bool {
+        false
+    }
+    fn activity(&self, _task_id: &str) -> Activity {
+        Activity::NotOpen
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -66,10 +101,14 @@ struct Document {
     runs: Vec<ScheduleRun>,
 }
 
+/// The file is read, changed and written whole under this. Every caller
+/// opens its own [`Schedules`], so the lock goes by the path; it is never held
+/// while a rule runs, which takes long and comes back here for its notes.
+static FILES: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = LazyLock::new(Default::default);
+
 pub struct Schedules {
     path: PathBuf,
-    /// One tick or manual run at a time; the file is read and written whole.
-    lock: Mutex<()>,
+    lock: Arc<Mutex<()>>,
 }
 
 fn new_id(prefix: &str) -> String {
@@ -79,16 +118,21 @@ fn new_id(prefix: &str) -> String {
     )
 }
 
-/// What the session is told: the rule's prompt, and what a passing
-/// pre-check printed.
-pub fn prompt_for(rule: &ScheduleRule, output: Option<&str>) -> String {
-    let base = match (rule.check.as_deref(), output.map(str::trim)) {
-        (Some(command), Some(out)) if !out.is_empty() => format!(
-            "{}\n\n前置检查 `{command}` 的输出：\n```\n{out}\n```",
-            rule.prompt.trim()
-        ),
-        _ => rule.prompt.trim().to_string(),
-    };
+/// What the session is told: the rule's prompt, what fired it
+/// ([`events::context`]), and what a passing pre-check printed.
+pub fn prompt_for(rule: &ScheduleRule, event: Option<&str>, output: Option<&str>) -> String {
+    let mut base = rule.prompt.trim().to_string();
+    if let Some(event) = event {
+        base.push_str(&format!("\n\n{event}"));
+    }
+    if let (Some(command), Some(out)) = (rule.check.as_deref(), output.map(str::trim)) {
+        if !out.is_empty() {
+            base.push_str(&format!(
+                "\n\n前置检查 `{command}` 的输出：\n{}",
+                events::fenced(out)
+            ));
+        }
+    }
     // E16: where the result goes and what it must fit.
     match &rule.result_schema {
         Some(schema) => format!("{base}{}", result::instruction(schema)),
@@ -100,13 +144,18 @@ pub fn prompt_for(rule: &ScheduleRule, output: Option<&str>) -> String {
 /// Agent and times that can happen.
 pub fn validate(rule: &ScheduleRule) -> Result<(), String> {
     if rule.name.trim().is_empty() {
-        return Err("给定时任务起个名字".into());
+        return Err("给这条规则起个名字".into());
     }
     if rule.prompt.trim().is_empty() {
-        return Err("写上到点要发的提示词".into());
+        return Err("写上要 Agent 做什么".into());
     }
     if rule.project_id.trim().is_empty() || rule.agent.trim().is_empty() {
         return Err("选一个项目和 Agent".into());
+    }
+    if let Some(mode) = &rule.permission_mode {
+        if !PERMISSION_MODES.contains(&mode.as_str()) {
+            return Err("自动开的会话，权限只能是“每次询问”或“自动编辑”".into());
+        }
     }
     if let Some(schema) = &rule.result_schema {
         result::check_schema(schema)?;
@@ -117,6 +166,7 @@ pub fn validate(rule: &ScheduleRule) -> Result<(), String> {
         }
     }
     match &rule.repeat {
+        _ if rule.trigger.is_some() => Ok(()),
         Repeat::Daily { minute } | Repeat::Weekly { minute, .. } if *minute >= 24 * 60 => {
             Err("时间不对".into())
         }
@@ -134,17 +184,27 @@ pub fn validate(rule: &ScheduleRule) -> Result<(), String> {
 
 impl Schedules {
     pub fn open(data_dir: &Path) -> Self {
-        Self {
-            path: data_dir.join("schedules.json"),
-            lock: Mutex::new(()),
-        }
+        let path = data_dir.join("schedules.json");
+        let lock = Arc::clone(FILES.lock().entry(path.clone()).or_default());
+        Self { path, lock }
     }
 
-    fn load(&self) -> Document {
-        std::fs::read_to_string(&self.path)
-            .ok()
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_default()
+    /// No file is no rules. One that cannot be read is an error, never "no
+    /// rules": the next save writes the file whole and would drop them all
+    /// (a file from a newer build, or a disk error).
+    fn load(&self) -> Result<Document, String> {
+        let unreadable = |why: String| {
+            format!(
+                "自动化规则的文件读不出来，没有动它：{}（{why}）",
+                self.path.display()
+            )
+        };
+        let raw = match std::fs::read_to_string(&self.path) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Document::default()),
+            Err(e) => return Err(unreadable(e.to_string())),
+        };
+        serde_json::from_str(&raw).map_err(|e| unreadable(e.to_string()))
     }
 
     fn save(&self, doc: &Document) -> Result<(), String> {
@@ -157,15 +217,34 @@ impl Schedules {
         std::fs::rename(&tmp, &self.path).map_err(|e| e.to_string())
     }
 
+    fn read(&self) -> Result<Document, String> {
+        let _guard = self.lock.lock();
+        self.load()
+    }
+
+    /// One change to the file as it is now.
+    fn edit<T>(&self, change: impl FnOnce(&mut Document) -> T) -> Result<T, String> {
+        let _guard = self.lock.lock();
+        let mut doc = self.load()?;
+        let out = change(&mut doc);
+        self.save(&doc)?;
+        Ok(out)
+    }
+
     /// Every rule, with when it fires next (a rule put off by the quota
     /// fires next at its catch-up: the times before it merge into it). A
     /// time outside the active hours is put off to their next start, so that
     /// start is the next time (目检 2026-11-15: the list said 05:21 for a rule
-    /// that only runs 05:25–06:25).
-    pub fn list<Tz: TimeZone>(&self, tz: &Tz, now_ms: u64) -> Vec<ScheduleRule> {
-        let _guard = self.lock.lock();
-        let mut rules = self.load().rules;
+    /// that only runs 05:25–06:25). A rule with a trigger has no next time but
+    /// a put-off run's.
+    pub fn list<Tz: TimeZone>(&self, tz: &Tz, now_ms: u64) -> Result<Vec<ScheduleRule>, String> {
+        let mut rules = self.read()?.rules;
         for rule in &mut rules {
+            if rule.trigger.is_some() {
+                let put_off = rule.events.as_ref().and_then(|e| e.put_off.as_ref());
+                rule.next_ms = put_off.and_then(|p| p.retry_ms).filter(|_| rule.enabled);
+                continue;
+            }
             let hours = rule.active_hours;
             rule.next_ms = rule
                 .enabled
@@ -183,15 +262,56 @@ impl Schedules {
                 .flatten();
         }
         rules.sort_by_key(|r| (!r.enabled, r.next_ms.unwrap_or(u64::MAX)));
-        rules
+        Ok(rules)
     }
 
     /// Add a rule (no id) or replace one. Saving counts as handling every
     /// time up to now: a rule made at 10:05 for 10:00 waits for tomorrow.
-    pub fn save_rule(&self, mut rule: ScheduleRule, now_ms: u64) -> Result<ScheduleRule, String> {
+    pub fn save_rule(&self, rule: ScheduleRule, now_ms: u64) -> Result<ScheduleRule, String> {
+        self.save_rule_in(rule, None, now_ms)
+    }
+
+    /// [`Self::save_rule`] with the project's folder (`None`: gone, or
+    /// remote). It is the same for events: a new, changed or switched-on rule
+    /// starts from what the project looks like now.
+    pub fn save_rule_in(
+        &self,
+        mut rule: ScheduleRule,
+        dir: Option<&Path>,
+        now_ms: u64,
+    ) -> Result<ScheduleRule, String> {
         validate(&rule)?;
+        rule.events = None;
+        if let Some(trigger) = rule.trigger {
+            rule.repeat = Repeat::Once { at_ms: 0 };
+            // What can never be seen is refused; switching it off always works.
+            if dir.is_none() && rule.enabled {
+                return Err("这个项目不在本机，看不到里面发生的事".into());
+            }
+            let mut cursor = EventCursor {
+                seen_ms: now_ms,
+                since_ms: now_ms,
+                ..EventCursor::default()
+            };
+            if trigger.kind == TriggerKind::NewCommit {
+                // The page offers no choice here: commits come up again only
+                // while its session waits for an answer, maybe for hours.
+                rule.when_busy = WhenBusy::After;
+                match dir.map(events::head) {
+                    Some(events::Head::On { branch, commit }) => {
+                        cursor.branch = Some(branch);
+                        cursor.head = commit;
+                    }
+                    Some(events::Head::Unreadable) if rule.enabled => {
+                        return Err("这个项目不是 Git 仓库，或者读不出来，看不到新提交".into())
+                    }
+                    _ => {}
+                }
+            }
+            rule.events = Some(cursor);
+        }
         let _guard = self.lock.lock();
-        let mut doc = self.load();
+        let mut doc = self.load()?;
         rule.name = rule.name.trim().to_string();
         rule.check = rule.check.filter(|c| !c.trim().is_empty());
         rule.updated_ms = now_ms;
@@ -222,7 +342,7 @@ impl Schedules {
     /// Remove a rule and its runs; `false` when there was none.
     pub fn delete(&self, id: &str) -> Result<bool, String> {
         let _guard = self.lock.lock();
-        let mut doc = self.load();
+        let mut doc = self.load()?;
         let before = doc.rules.len();
         doc.rules.retain(|r| r.id != id);
         if doc.rules.len() == before {
@@ -234,38 +354,36 @@ impl Schedules {
     }
 
     /// A rule's runs, newest first.
-    pub fn runs(&self, rule_id: &str) -> Vec<ScheduleRun> {
-        let _guard = self.lock.lock();
+    pub fn runs(&self, rule_id: &str) -> Result<Vec<ScheduleRun>, String> {
         let mut runs: Vec<ScheduleRun> = self
-            .load()
+            .read()?
             .runs
             .into_iter()
             .filter(|r| r.rule_id == rule_id)
             .collect();
         runs.sort_by_key(|run| std::cmp::Reverse(run.at_ms));
-        runs
+        Ok(runs)
     }
 
     /// E17: every rule's runs, for the read-only health scan.
-    pub fn all_runs(&self) -> Vec<ScheduleRun> {
-        let _guard = self.lock.lock();
-        self.load().runs
+    pub fn all_runs(&self) -> Result<Vec<ScheduleRun>, String> {
+        Ok(self.read()?.runs)
     }
 
     /// A rule opened this session.
     pub fn knows_task(&self, task_id: &str) -> bool {
-        let _guard = self.lock.lock();
-        self.load()
-            .runs
-            .iter()
-            .any(|r| r.outcome == RunOutcome::Started && r.task_id.as_deref() == Some(task_id))
+        self.read().is_ok_and(|doc| {
+            doc.runs
+                .iter()
+                .any(|r| r.outcome == RunOutcome::Started && r.task_id.as_deref() == Some(task_id))
+        })
     }
 
     /// Add a line to the run that opened `task_id` (e.g. what a host restart
     /// did to its session).
     pub fn note_task(&self, task_id: &str, note: &str) {
         let _guard = self.lock.lock();
-        let mut doc = self.load();
+        let Ok(mut doc) = self.load() else { return };
         let Some(run) = doc
             .runs
             .iter_mut()
@@ -280,45 +398,71 @@ impl Schedules {
         let _ = self.save(&doc);
     }
 
-    /// Fire every enabled rule that came due since it was last handled.
-    /// Returns the runs made.
+    /// Fire every enabled rule that came due, or whose events happened, since
+    /// it was last handled. Returns the runs made.
     pub fn tick<Tz: TimeZone>(
         &self,
         tz: &Tz,
         env: &dyn ScheduleEnv,
         now_ms: u64,
     ) -> Vec<ScheduleRun> {
-        let _guard = self.lock.lock();
-        let mut doc = self.load();
+        // The page says why (`list`); nothing fires on rules nobody can read.
+        let Ok(doc) = self.read() else {
+            return Vec::new();
+        };
+        self.judge_results(&doc, env);
+        // Every rule looks before any runs: the session one opens would hide
+        // the same commit from the next.
+        let scene = Scene::new(env, &doc, now_ms);
+        let looked: Vec<(&ScheduleRule, Option<Look>)> = doc
+            .rules
+            .iter()
+            .filter(|r| r.enabled)
+            .map(|r| (r, self.look(&scene, r)))
+            .collect();
         let mut made = Vec::new();
-        let mut changed = judge_results(&mut doc, env);
-        for i in 0..doc.rules.len() {
-            let rule = doc.rules[i].clone();
-            if !rule.enabled {
-                continue;
-            }
-            let since = rule.last_due_ms.unwrap_or(rule.updated_ms);
-            let due = calendar::latest_due(tz, &rule.repeat, since, now_ms);
-            // Put off (the quota, the hours) or waiting on a busy session: a
-            // newer time merges into the one catch-up.
-            let held = rule.quota_retry_ms.or(rule.hours_retry_ms);
-            let waiting = held.is_some_and(|retry| retry > now_ms)
-                || (rule.busy_pending
-                    && last_task(&doc.runs, &rule.id).is_some_and(|task| env.busy(&task)));
-            if waiting {
-                if due.is_some() {
-                    doc.rules[i].last_due_ms = due;
-                    changed = true;
-                }
-                continue;
-            }
-            // The catch-up stands for the latest time put off.
-            let pending = held.is_some() || rule.busy_pending;
-            let Some(due) = due.or(pending.then_some(since)) else {
+        for (seen, look) in looked {
+            // As it is now: the rules before it may have run for a while.
+            let Ok(doc) = self.read() else { break };
+            let same = |r: &&ScheduleRule| r.id == seen.id && r.updated_ms == seen.updated_ms;
+            let Some(rule) = doc.rules.iter().find(same) else {
                 continue;
             };
-            let run = fire(tz, env, &rule, &doc.runs, due, now_ms, false);
-            let saved = &mut doc.rules[i];
+            made.extend(match look {
+                Some(look) => self.tick_events(tz, env, &doc, rule, look, now_ms),
+                None => self.tick_times(tz, env, &doc, rule, now_ms),
+            });
+        }
+        made
+    }
+
+    fn tick_times<Tz: TimeZone>(
+        &self,
+        tz: &Tz,
+        env: &dyn ScheduleEnv,
+        doc: &Document,
+        rule: &ScheduleRule,
+        now_ms: u64,
+    ) -> Option<ScheduleRun> {
+        let since = rule.last_due_ms.unwrap_or(rule.updated_ms);
+        let due = calendar::latest_due(tz, &rule.repeat, since, now_ms);
+        // Put off (the quota, the hours) or waiting on a busy session: a
+        // newer time merges into the one catch-up.
+        let held = rule.quota_retry_ms.or(rule.hours_retry_ms);
+        let waiting = held.is_some_and(|retry| retry > now_ms)
+            || (rule.busy_pending
+                && last_task(&doc.runs, &rule.id).is_some_and(|task| env.busy(&task)));
+        if waiting {
+            if due.is_some() {
+                self.change_rule(rule, |saved| saved.last_due_ms = due);
+            }
+            return None;
+        }
+        // The catch-up stands for the latest time put off.
+        let pending = held.is_some() || rule.busy_pending;
+        let due = due.or(pending.then_some(since))?;
+        let run = fire(tz, env, rule, &doc.runs, due, now_ms, Why::Time);
+        self.keep_run(rule, &run, now_ms, |saved| {
             saved.last_due_ms = Some(due);
             saved.quota_retry_ms = run.retry_ms.filter(|_| run.outcome == RunOutcome::QuotaOut);
             saved.hours_retry_ms = run
@@ -326,22 +470,173 @@ impl Schedules {
                 .filter(|_| run.outcome == RunOutcome::OutsideHours);
             saved.busy_pending = run.outcome == RunOutcome::Queued;
             let put_off = run.retry_ms.is_some() || saved.busy_pending;
-            if matches!(rule.repeat, Repeat::Once { .. }) && !put_off {
+            if matches!(saved.repeat, Repeat::Once { .. }) && !put_off {
                 saved.enabled = false;
             }
+        });
+        Some(run)
+    }
+
+    fn tick_events<Tz: TimeZone>(
+        &self,
+        tz: &Tz,
+        env: &dyn ScheduleEnv,
+        doc: &Document,
+        rule: &ScheduleRule,
+        look: Look,
+        now_ms: u64,
+    ) -> Option<ScheduleRun> {
+        let Look {
+            mut cursor,
+            found,
+            changed,
+        } = look;
+        let held = cursor.put_off.take();
+        let waiting = held.as_ref().is_some_and(|p| {
+            p.retry_ms.is_some_and(|retry| retry > now_ms)
+                || (p.reason == RunOutcome::Queued
+                    && last_task(&doc.runs, &rule.id).is_some_and(|task| env.busy(&task)))
+        });
+        let since = held.as_ref().map_or(now_ms, |p| p.since_ms);
+        let terms = held.as_ref().map(|p| (p.reason, p.retry_ms));
+        let Some(event) = events::merge(held.map(|p| p.event), found) else {
+            if changed {
+                self.change_rule(rule, |saved| saved.events = Some(cursor));
+            }
+            return None;
+        };
+        let put_off = |event, reason, retry_ms| PutOff {
+            event,
+            reason,
+            since_ms: since,
+            retry_ms,
+        };
+        if let (true, Some((reason, retry_ms))) = (waiting, terms) {
+            if changed {
+                cursor.put_off = Some(put_off(event, reason, retry_ms));
+                self.change_rule(rule, |saved| saved.events = Some(cursor));
+            }
+            return None;
+        }
+        // Saved as handled before anything is opened; what cannot be saved is
+        // not opened, and is looked at again.
+        if !self.change_rule(rule, |saved| saved.events = Some(cursor)) {
+            return None;
+        }
+        let run = fire(tz, env, rule, &doc.runs, since, now_ms, Why::Event(&event));
+        let held = matches!(
+            run.outcome,
+            RunOutcome::QuotaOut
+                | RunOutcome::OutsideHours
+                | RunOutcome::Limited
+                | RunOutcome::Queued
+        )
+        .then(|| put_off(event, run.outcome, run.retry_ms));
+        self.keep_run(rule, &run, now_ms, |saved| {
+            if let Some(cursor) = &mut saved.events {
+                cursor.put_off = held;
+            }
+        });
+        Some(run)
+    }
+
+    /// What happened in the project of a rule with a trigger since it last
+    /// looked; `None` for a rule that goes by time.
+    fn look(&self, scene: &Scene, rule: &ScheduleRule) -> Option<Look> {
+        let kind = rule.trigger?.kind;
+        let now_ms = scene.now_ms;
+        let mut look = Look {
+            // Without a cursor (a file edited by hand) it starts from now.
+            changed: rule.events.is_none(),
+            cursor: rule.events.clone().unwrap_or(EventCursor {
+                seen_ms: now_ms,
+                since_ms: now_ms,
+                ..EventCursor::default()
+            }),
+            found: None,
+        };
+        // A project that is gone or remote stays where it was looked at.
+        let project_id = rule.project_id.as_str();
+        let cursor = &mut look.cursor;
+        if kind == TriggerKind::NewCommit {
+            let Some((dir, head)) = scene.heads.get(project_id) else {
+                return Some(look);
+            };
+            let mut ids = vec![project_id.to_string()];
+            ids.extend(scene.sharing(project_id, dir));
+            let read: Option<Vec<_>> = ids.iter().map(|id| scene.records(id)).collect();
+            let Some(records) = read else {
+                return Some(look);
+            };
+            let projects: Vec<events::Project> = ids
+                .iter()
+                .zip(&records)
+                .map(|(id, records)| scene.project(id, records, &scene.opened))
+                .collect();
+            let (range, moved) =
+                events::commits(scene.env, cursor, head.clone(), dir, &projects, now_ms);
+            look.changed |= moved;
+            look.found = events::event(kind, Vec::new(), range);
+            return Some(look);
+        }
+        let records = scene
+            .env
+            .project_dir(project_id)
+            .and_then(|_| scene.records(project_id));
+        let Some(records) = records else {
+            return Some(look);
+        };
+        let mut ours = scene.opened.clone();
+        let ended = events::any_ended(cursor, &records, now_ms);
+        if let Some(data_dir) = self.path.parent().filter(|_| ended) {
+            // A PR review's session has no mark on its record.
+            let reviews = crate::github::review::list(data_dir, project_id);
+            ours.extend(reviews.into_iter().map(|r| r.task_id));
+        }
+        let project = scene.project(project_id, &records, &ours);
+        let (sessions, moved) = events::sessions(scene.env, cursor, kind, &project);
+        look.changed |= moved;
+        look.found = events::event(kind, sessions, None);
+        Some(look)
+    }
+
+    /// Change a rule on disk, unless it was deleted or saved anew since
+    /// `rule` was read: a save starts it over. `false` when nothing was saved.
+    fn change_rule(&self, rule: &ScheduleRule, change: impl FnOnce(&mut ScheduleRule)) -> bool {
+        self.edit(|doc| {
+            let saved = doc
+                .rules
+                .iter_mut()
+                .find(|r| r.id == rule.id && r.updated_ms == rule.updated_ms);
+            saved.map(change).is_some()
+        })
+        .unwrap_or(false)
+    }
+
+    /// Keep a run, and what it did to its rule (as [`Self::change_rule`]).
+    fn keep_run(
+        &self,
+        rule: &ScheduleRule,
+        run: &ScheduleRun,
+        now_ms: u64,
+        change: impl FnOnce(&mut ScheduleRule),
+    ) {
+        let _ = self.edit(|doc| {
+            if let Some(saved) = doc
+                .rules
+                .iter_mut()
+                .find(|r| r.id == rule.id && r.updated_ms == rule.updated_ms)
+            {
+                change(saved);
+            }
             doc.runs.push(run.clone());
-            made.push(run);
-            changed = true;
-        }
-        if changed {
-            trim(&mut doc.runs);
-            let _ = self.save(&doc);
-        }
-        made
+            trim(&mut doc.runs, now_ms);
+        });
     }
 
     /// 立即运行: fire one rule now, whatever its times say (it still checks
-    /// busy, the daily limit and the pre-check).
+    /// busy, the daily limit and the pre-check). A rule with a trigger runs
+    /// without an event, and keeps those it has yet to handle.
     pub fn run_now<Tz: TimeZone>(
         &self,
         tz: &Tz,
@@ -349,59 +644,179 @@ impl Schedules {
         id: &str,
         now_ms: u64,
     ) -> Result<ScheduleRun, String> {
-        let _guard = self.lock.lock();
-        let mut doc = self.load();
+        let doc = self.read()?;
         let rule = doc
             .rules
             .iter()
             .find(|r| r.id == id)
-            .cloned()
-            .ok_or("没有这个定时任务")?;
-        let run = fire(tz, env, &rule, &doc.runs, now_ms, now_ms, true);
-        // A session opened by hand does what a pending catch-up would.
-        if run.outcome == RunOutcome::Started {
-            if let Some(r) = doc.rules.iter_mut().find(|r| r.id == id) {
-                r.quota_retry_ms = None;
+            .ok_or("没有这条规则")?;
+        let run = fire(tz, env, rule, &doc.runs, now_ms, now_ms, Why::Hand);
+        self.edit(|doc| {
+            // A session opened by hand does what a pending catch-up would.
+            if run.outcome == RunOutcome::Started {
+                if let Some(r) = doc.rules.iter_mut().find(|r| r.id == id) {
+                    r.quota_retry_ms = None;
+                }
             }
-        }
-        doc.runs.push(run.clone());
-        trim(&mut doc.runs);
-        self.save(&doc)?;
+            doc.runs.push(run.clone());
+            trim(&mut doc.runs, now_ms);
+        })?;
         Ok(run)
+    }
+
+    /// E16: judge the structured results of sessions that have ended, once
+    /// each, against their rule's structure as it is now (a rule whose
+    /// structure was removed asks for none).
+    fn judge_results(&self, doc: &Document, env: &dyn ScheduleEnv) {
+        let mut judged: Vec<ScheduleRun> = Vec::new();
+        for run in &doc.runs {
+            if !run.result_expected || run.result.is_some() || run.result_error.is_some() {
+                continue;
+            }
+            let Some(task) = run.task_id.as_deref().filter(|t| !env.busy(t)) else {
+                continue;
+            };
+            let schema = doc
+                .rules
+                .iter()
+                .find(|r| r.id == run.rule_id)
+                .and_then(|r| r.result_schema.as_ref());
+            let mut run = run.clone();
+            match schema.map(|s| result::judge(s, env.latest_reply(task).as_deref())) {
+                None => run.result_expected = false,
+                Some(Ok(value)) => run.result = Some(value),
+                Some(Err(why)) => run.result_error = Some(why),
+            }
+            judged.push(run);
+        }
+        if judged.is_empty() {
+            return;
+        }
+        let _ = self.edit(|doc| {
+            for run in judged {
+                if let Some(saved) = doc.runs.iter_mut().find(|r| r.id == run.id) {
+                    saved.result_expected = run.result_expected;
+                    saved.result = run.result;
+                    saved.result_error = run.result_error;
+                }
+            }
+        });
     }
 }
 
-/// E16: judge the structured results of sessions that have ended, once
-/// each, against their rule's structure as it is now (a rule whose
-/// structure was removed asks for none). `true` when a run changed.
-fn judge_results(doc: &mut Document, env: &dyn ScheduleEnv) -> bool {
-    let mut changed = false;
-    for run in doc.runs.iter_mut() {
-        if !run.result_expected || run.result.is_some() || run.result_error.is_some() {
-            continue;
-        }
-        let Some(task) = run.task_id.clone() else {
-            continue;
+/// What one tick reads of the projects, each thing once.
+struct Scene<'a> {
+    env: &'a dyn ScheduleEnv,
+    doc: &'a Document,
+    now_ms: u64,
+    /// The folder and branch of each project with a 有新提交 rule. Read first:
+    /// a session a rule opens before the records are read has committed
+    /// nothing in them.
+    heads: HashMap<&'a str, (PathBuf, events::Head)>,
+    records: RefCell<HashMap<String, Option<Rc<Vec<Record>>>>>,
+    /// The repository of each local project that is in one.
+    repositories: OnceCell<Vec<(String, (u64, u64))>>,
+    /// The sessions the kept runs opened.
+    opened: HashSet<String>,
+}
+
+impl<'a> Scene<'a> {
+    fn new(env: &'a dyn ScheduleEnv, doc: &'a Document, now_ms: u64) -> Self {
+        let on_commit = |r: &&ScheduleRule| {
+            r.enabled && r.trigger.map(|t| t.kind) == Some(TriggerKind::NewCommit)
         };
-        if env.busy(&task) {
-            continue;
+        let mut heads = HashMap::new();
+        for rule in doc.rules.iter().filter(on_commit) {
+            let id = rule.project_id.as_str();
+            if let (false, Some(dir)) = (heads.contains_key(id), env.project_dir(id)) {
+                let head = events::head(&dir);
+                heads.insert(id, (dir, head));
+            }
         }
-        let schema = doc
-            .rules
-            .iter()
-            .find(|r| r.id == run.rule_id)
-            .and_then(|r| r.result_schema.clone());
-        changed = true;
-        let Some(schema) = schema else {
-            run.result_expected = false;
-            continue;
-        };
-        match result::judge(&schema, env.latest_reply(&task).as_deref()) {
-            Ok(value) => run.result = Some(value),
-            Err(why) => run.result_error = Some(why),
+        let started = doc.runs.iter().filter(|r| r.outcome == RunOutcome::Started);
+        Scene {
+            env,
+            doc,
+            now_ms,
+            heads,
+            records: RefCell::default(),
+            repositories: OnceCell::new(),
+            opened: started.filter_map(|r| r.task_id.clone()).collect(),
         }
     }
-    changed
+
+    fn records(&self, project_id: &str) -> Option<Rc<Vec<Record>>> {
+        if let Some(read) = self.records.borrow().get(project_id) {
+            return read.clone();
+        }
+        let read = self.env.records(project_id).map(Rc::new);
+        let mut kept = self.records.borrow_mut();
+        kept.insert(project_id.to_string(), read.clone());
+        read
+    }
+
+    /// The other projects in the repository `dir` is in: one of its folders
+    /// opened as a project of its own, or the same folder written differently.
+    fn sharing(&self, project_id: &str, dir: &Path) -> Vec<String> {
+        let all = self.repositories.get_or_init(|| {
+            let projects = self.env.projects().into_iter();
+            projects
+                .filter_map(|(id, dir)| Some((id, events::repository(&dir)?)))
+                .collect()
+        });
+        let Some(own) = events::repository(dir) else {
+            return Vec::new();
+        };
+        all.iter()
+            .filter(|(id, at)| id != project_id && *at == own)
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    fn project<'b>(
+        &self,
+        id: &str,
+        records: &'b [Record],
+        ours: &'b HashSet<String>,
+    ) -> events::Project<'b> {
+        let here: HashSet<&str> = self
+            .doc
+            .rules
+            .iter()
+            .filter(|r| r.project_id == id)
+            .map(|r| r.id.as_str())
+            .collect();
+        let opened = self.doc.runs.iter().filter(|r| {
+            r.outcome == RunOutcome::Started
+                && r.task_id.is_some()
+                && here.contains(r.rule_id.as_str())
+        });
+        events::Project {
+            records,
+            ours,
+            last_opened_ms: opened.map(|r| r.at_ms).max(),
+            now_ms: self.now_ms,
+        }
+    }
+}
+
+/// What a rule with a trigger found, and how far it has looked now.
+struct Look {
+    cursor: EventCursor,
+    found: Option<ScheduleEvent>,
+    /// The cursor moved in a way worth saving.
+    changed: bool,
+}
+
+const HOUR_MS: u64 = 60 * 60 * 1000;
+
+/// What makes a rule run.
+#[derive(Clone, Copy)]
+enum Why<'a> {
+    Time,
+    Event(&'a ScheduleEvent),
+    /// 立即运行.
+    Hand,
 }
 
 /// The session the rule opened last (or found busy).
@@ -431,13 +846,17 @@ fn clock<Tz: TimeZone>(tz: &Tz, ms: u64, now_ms: u64) -> String {
     }
 }
 
-fn trim(runs: &mut Vec<ScheduleRun>) {
+/// Keep each rule's latest runs, and every session it opened in the last day:
+/// the daily limit counts them, and events can make many runs that open none.
+fn trim(runs: &mut Vec<ScheduleRun>, now_ms: u64) {
+    const DAY_MS: u64 = 25 * 60 * 60 * 1000;
     runs.sort_by_key(|run| std::cmp::Reverse(run.at_ms));
-    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut seen: HashMap<String, usize> = HashMap::new();
     runs.retain(|r| {
         let n = seen.entry(r.rule_id.clone()).or_default();
         *n += 1;
         *n <= RUNS_KEPT
+            || (r.outcome == RunOutcome::Started && now_ms.saturating_sub(r.at_ms) < DAY_MS)
     });
 }
 
@@ -448,8 +867,9 @@ fn fire<Tz: TimeZone>(
     runs: &[ScheduleRun],
     due_ms: u64,
     now_ms: u64,
-    manual: bool,
+    why: Why,
 ) -> ScheduleRun {
+    let manual = matches!(why, Why::Hand);
     let mut run = ScheduleRun {
         id: new_id("srun"),
         rule_id: rule.id.clone(),
@@ -460,6 +880,10 @@ fn fire<Tz: TimeZone>(
         detail: None,
         catch_up: !manual && now_ms.saturating_sub(due_ms) > CATCH_UP_AFTER_MS,
         manual,
+        event: match why {
+            Why::Event(event) => Some(event.clone()),
+            _ => None,
+        },
         retry_ms: None,
         result_expected: false,
         result: None,
@@ -472,6 +896,10 @@ fn fire<Tz: TimeZone>(
     {
         run.outcome = RunOutcome::OutsideHours;
         run.retry_ms = calendar::next_hours_start(tz, &hours, now_ms);
+        if run.event.is_some() {
+            // Never without a time: the events would come up at every tick.
+            run.retry_ms = run.retry_ms.or(Some(now_ms + HOUR_MS));
+        }
         run.detail = Some(match run.retry_ms {
             Some(at) => format!(
                 "不在活跃时段 {}，推迟到 {} 补跑",
@@ -500,6 +928,10 @@ fn fire<Tz: TimeZone>(
     if started_today >= DAILY_MAX {
         run.outcome = RunOutcome::Limited;
         run.detail = Some(format!("今天已经开了 {DAILY_MAX} 个会话"));
+        if run.event.is_some() {
+            let midnight = Repeat::Daily { minute: 0 };
+            run.retry_ms = calendar::next_after(tz, &midnight, now_ms).or(Some(now_ms + HOUR_MS));
+        }
         return run;
     }
     let mut fast = None;
@@ -534,7 +966,17 @@ fn fire<Tz: TimeZone>(
         run.detail = (!result.output.is_empty()).then(|| result.output.clone());
         output = Some(result.output);
     }
-    match env.start(rule, &prompt_for(rule, output.as_deref())) {
+    let told = match why {
+        Why::Event(event) => {
+            let dir = env.project_dir(&rule.project_id);
+            Some(events::context(env, event, dir.as_deref()))
+        }
+        Why::Hand if rule.trigger.is_some() => {
+            Some("这次是用户手动运行的，没有触发它的事。".to_string())
+        }
+        _ => None,
+    };
+    match env.start(rule, &prompt_for(rule, told.as_deref(), output.as_deref())) {
         Ok(task) => {
             run.outcome = RunOutcome::Started;
             run.task_id = Some(task);
@@ -625,7 +1067,10 @@ mod tests {
             model: None,
             configuration_id: None,
             prompt: "看看昨晚的新提交".into(),
+            permission_mode: None,
             repeat,
+            trigger: None,
+            events: None,
             check: check.map(str::to_string),
             when_busy: WhenBusy::Skip,
             active_hours: None,
@@ -645,6 +1090,61 @@ mod tests {
         Schedules::open(
             &std::env::temp_dir().join(format!("aeroric-sched-{}", uuid::Uuid::new_v4())),
         )
+    }
+
+    /// 2026-12-22: a rule may let its sessions edit files; nothing beyond.
+    #[test]
+    fn a_rule_picks_from_the_modes_fit_for_nobody_watching() {
+        let s = store();
+        for (mode, fine) in [
+            (None, true),
+            (Some("ask"), true),
+            (Some("auto_edit"), true),
+            (Some("full_access"), false),
+            (Some("plan"), false),
+        ] {
+            let mut wanted = rule(Repeat::Daily { minute: 60 }, None);
+            wanted.permission_mode = mode.map(str::to_string);
+            let saved = s.save_rule(wanted, at(18, 10, 0));
+            assert_eq!(saved.is_ok(), fine, "{mode:?}");
+            if let Ok(saved) = saved {
+                assert_eq!(saved.permission_mode.as_deref(), mode);
+            }
+        }
+    }
+
+    /// 2026-12-22: a file nobody can read (written by a newer build, damaged)
+    /// is said to be so and left byte for byte as it is; before, the next
+    /// save wrote "no rules" over it.
+    #[test]
+    fn an_unreadable_file_is_never_written_over() {
+        let s = store();
+        let env = fake();
+        let now = at(18, 10, 0);
+        let kept = s
+            .save_rule(rule(Repeat::Daily { minute: 9 * 60 }, None), now)
+            .unwrap();
+        let raw = std::fs::read_to_string(&s.path).unwrap();
+        let newer = raw.replace("\"daily\"", "\"onEvent\"");
+        assert_ne!(raw, newer, "the rule names its kind");
+        std::fs::write(&s.path, &newer).unwrap();
+
+        let why = s.list(&tz(), now).unwrap_err();
+        assert!(why.contains("schedules.json"), "{why}");
+        assert!(s.runs(&kept.id).is_err() && s.all_runs().is_err());
+        assert!(s
+            .save_rule(rule(Repeat::Daily { minute: 60 }, None), now)
+            .is_err());
+        assert!(s.delete(&kept.id).is_err());
+        assert!(s.run_now(&tz(), &env, &kept.id, now).is_err());
+        s.note_task("task-1", "x");
+        assert!(!s.knows_task("task-1"));
+        assert!(s.tick(&tz(), &env, at(20, 10, 0)).is_empty());
+        assert!(env.started.borrow().is_empty());
+        assert_eq!(std::fs::read_to_string(&s.path).unwrap(), newer);
+
+        std::fs::write(&s.path, &raw).unwrap();
+        assert_eq!(s.list(&tz(), now).unwrap()[0].id, kept.id);
     }
 
     /// E16: a rule asking for a structured result says so in the prompt;
@@ -669,22 +1169,29 @@ mod tests {
         env.busy.borrow_mut().insert("task-1".into());
         *env.reply.borrow_mut() = Some("```json\n{\"ok\": true}\n```".into());
         s.tick(&tz(), &env, now + 1000);
-        assert_eq!(s.runs(&id)[0].result, None, "still running: not judged");
+        assert_eq!(
+            s.runs(&id).unwrap()[0].result,
+            None,
+            "still running: not judged"
+        );
 
         env.busy.borrow_mut().clear();
         s.tick(&tz(), &env, now + 2000);
-        assert_eq!(s.runs(&id)[0].result, Some(serde_json::json!({"ok": true})));
+        assert_eq!(
+            s.runs(&id).unwrap()[0].result,
+            Some(serde_json::json!({"ok": true}))
+        );
         *env.reply.borrow_mut() = Some("一切正常".into());
         s.tick(&tz(), &env, now + 3000);
         assert_eq!(
-            s.runs(&id)[0].result,
+            s.runs(&id).unwrap()[0].result,
             Some(serde_json::json!({"ok": true})),
             "judged once"
         );
 
         s.run_now(&tz(), &env, &id, now + 4000).unwrap();
         s.tick(&tz(), &env, now + 5000);
-        let failed = &s.runs(&id)[0];
+        let failed = &s.runs(&id).unwrap()[0];
         assert_eq!(failed.result, None);
         assert!(failed
             .result_error
@@ -703,7 +1210,10 @@ mod tests {
             s.tick(&tz(), &env, at(16, 12, 0)).is_empty(),
             "made after today's 9:00"
         );
-        assert_eq!(s.list(&tz(), at(16, 12, 0))[0].next_ms, Some(at(17, 9, 0)));
+        assert_eq!(
+            s.list(&tz(), at(16, 12, 0)).unwrap()[0].next_ms,
+            Some(at(17, 9, 0))
+        );
 
         let runs = s.tick(&tz(), &env, at(17, 9, 0));
         assert_eq!(runs.len(), 1);
@@ -725,7 +1235,7 @@ mod tests {
             s.tick(&tz(), &env, at(20, 15, 1)).is_empty(),
             "a busy time is still handled"
         );
-        assert_eq!(s.runs(&saved.id).len(), 2);
+        assert_eq!(s.runs(&saved.id).unwrap().len(), 2);
         assert_eq!(env.started.borrow().len(), 1);
     }
 
@@ -768,6 +1278,7 @@ mod tests {
             .contains("前置检查 `echo abc123 修复登录` 的输出：\n```\nabc123 修复登录\n```"));
         let once = s
             .list(&tz(), at(16, 3, 0))
+            .unwrap()
             .into_iter()
             .find(|r| r.name == "有新提交就看")
             .unwrap();
@@ -781,6 +1292,7 @@ mod tests {
         s.note_task("task-1", "被 Aeroric 重启打断，已自动继续");
         let noted = s
             .runs(&started[0].rule_id)
+            .unwrap()
             .into_iter()
             .find(|r| r.task_id.as_deref() == Some("task-1"))
             .unwrap();
@@ -789,7 +1301,7 @@ mod tests {
             .unwrap()
             .ends_with("abc123 修复登录\n被 Aeroric 重启打断，已自动继续"));
         assert!(s.delete(&quiet.id).unwrap());
-        assert!(s.runs(&quiet.id).is_empty());
+        assert!(s.runs(&quiet.id).unwrap().is_empty());
         assert!(!s.delete(&quiet.id).unwrap());
     }
 
@@ -820,7 +1332,10 @@ mod tests {
         );
         let retry = at(16, 12, 31);
         assert_eq!(runs[0].retry_ms, Some(retry));
-        assert_eq!(s.list(&tz(), at(16, 10, 1))[0].next_ms, Some(retry));
+        assert_eq!(
+            s.list(&tz(), at(16, 10, 1)).unwrap()[0].next_ms,
+            Some(retry)
+        );
         // 11:00 and 12:00 merge into the catch-up: no runs.
         assert!(s.tick(&tz(), &env, at(16, 11, 0)).is_empty());
         assert!(s.tick(&tz(), &env, at(16, 12, 0)).is_empty());
@@ -843,7 +1358,10 @@ mod tests {
             s.tick(&tz(), &env, retry + 1000).is_empty(),
             "caught up once"
         );
-        assert_eq!(s.list(&tz(), retry)[0].next_ms, Some(at(16, 13, 0)));
+        assert_eq!(
+            s.list(&tz(), retry).unwrap()[0].next_ms,
+            Some(at(16, 13, 0))
+        );
 
         // By hand: not put off, the reset is named; a session opened by hand
         // clears a pending catch-up.
@@ -870,7 +1388,10 @@ mod tests {
                 .outcome,
             RunOutcome::Started
         );
-        assert_eq!(s.list(&tz(), at(16, 21, 6))[0].next_ms, Some(at(16, 22, 0)));
+        assert_eq!(
+            s.list(&tz(), at(16, 21, 6)).unwrap()[0].next_ms,
+            Some(at(16, 22, 0))
+        );
 
         // A one-off put off stays on until its catch-up.
         let once = s
@@ -890,6 +1411,7 @@ mod tests {
         s.tick(&tz(), &env, at(18, 9, 0));
         let find = |now| {
             s.list(&tz(), now)
+                .unwrap()
                 .into_iter()
                 .find(|x| x.id == once.id)
                 .unwrap()
@@ -926,7 +1448,7 @@ mod tests {
         );
         // Still busy at 12:00: held, not a second record.
         assert!(s.tick(&tz(), &env, at(16, 12, 0)).is_empty());
-        assert!(s.list(&tz(), at(16, 12, 1))[0].busy_pending);
+        assert!(s.list(&tz(), at(16, 12, 1)).unwrap()[0].busy_pending);
         env.busy.borrow_mut().clear();
         let caught = s.tick(&tz(), &env, at(16, 12, 10));
         assert_eq!(
@@ -934,7 +1456,7 @@ mod tests {
             (RunOutcome::Started, at(16, 12, 0), true)
         );
         assert!(s.tick(&tz(), &env, at(16, 12, 11)).is_empty(), "once");
-        assert!(!s.list(&tz(), at(16, 12, 12))[0].busy_pending);
+        assert!(!s.list(&tz(), at(16, 12, 12)).unwrap()[0].busy_pending);
         assert_eq!(env.started.borrow().len(), 2);
     }
 
@@ -949,7 +1471,7 @@ mod tests {
         });
         let r = s.save_rule(r, at(16, 18, 30)).unwrap();
         assert_eq!(
-            s.list(&tz(), at(16, 18, 31))[0].next_ms,
+            s.list(&tz(), at(16, 18, 31)).unwrap()[0].next_ms,
             Some(at(17, 9, 0)),
             "the next hour is outside the hours: their start"
         );
@@ -959,7 +1481,10 @@ mod tests {
             out[0].detail.as_deref(),
             Some("不在活跃时段 09:00–18:00，推迟到 11月17日 09:00 补跑")
         );
-        assert_eq!(s.list(&tz(), at(16, 19, 1))[0].next_ms, Some(at(17, 9, 0)));
+        assert_eq!(
+            s.list(&tz(), at(16, 19, 1)).unwrap()[0].next_ms,
+            Some(at(17, 9, 0))
+        );
         for h in [20, 23] {
             assert!(s.tick(&tz(), &env, at(16, h, 0)).is_empty());
         }

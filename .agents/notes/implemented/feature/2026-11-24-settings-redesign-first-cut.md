@@ -66,7 +66,7 @@ Status: implemented
 
 这些各自是一次宿主改动，下一步分别做。
 
-**外观里的对比度和配色预设。** 没做：要给 `AeroricColor` 的每个颜色加高对比度和自定义的取值，是一次设计系统层面的改动，单独做。
+**外观里的对比度和配色预设。** 没做：要给 `AeroricColor` 的每个颜色加高对比度和自定义的取值，是一次设计系统层面的改动，单独做（2026-12-22 做了，见[外观：对比度和一套中性配色](2026-12-22-appearance-contrast-and-presets.md)）。
 
 **搜索直接扫视图里的文字。** 没选：SwiftUI 拿不到别的视图里渲染出来的文字。用一张索引，再用测试盯住常用词。
 
@@ -78,7 +78,7 @@ Status: implemented
   - 有了通知开关和快捷键列表。
 - **局限：**
   - 索引要和行一起维护，新加一行要记得登记，否则搜不到；
-  - 对比度、配色预设、存储、远程写文件开关、Git 和工作副本设置还没做；
+  - 这一版没有的几项各自单独做了：[存储](2026-11-24-settings-storage-page.md)、[远程写文件开关](2026-11-24-remote-file-writes-switch.md)、[Git 和工作副本](2026-11-24-settings-git-and-worktrees.md)、[对比度和配色](2026-12-22-appearance-contrast-and-presets.md)；
   - 界面没有目检，所有设置页的样子都变了，要整体看一遍。
 - **验证：**
   - Swift 新增 `SettingsRedesignTests` 4 个测试：

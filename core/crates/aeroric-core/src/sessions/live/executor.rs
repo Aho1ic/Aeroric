@@ -709,20 +709,16 @@ impl StructuredExecutor {
         let Some(data_dir) = self.recall.rollout().data_dir() else {
             return;
         };
-        let asked: std::collections::HashSet<String> =
-            super::recall::keywords(message).into_iter().collect();
         for (name, description) in crate::extensions::builtin_skills::learned_described(&data_dir) {
             let id = rollout::skill_id(&name);
             if rollout::tier_in(&data_dir, &id) != Tier::Candidate {
                 continue;
             }
-            let shared = super::recall::keywords(&description)
-                .into_iter()
-                .filter(|k| asked.contains(k))
-                .count();
-            self.recall
-                .rollout()
-                .note(&id, shared >= super::recall::MIN_SHARED);
+            self.recall.rollout().note(
+                &id,
+                super::recall::RULE,
+                super::recall::calls_for(message, &description),
+            );
         }
     }
 
@@ -742,7 +738,7 @@ impl StructuredExecutor {
 
     /// H4 (2026-11-21): what to put in front of the user's `message` in
     /// `project_id`, if anything; every decision is recorded, whatever the
-    /// mode but off. Local only: full-text memory and Wiki titles.
+    /// mode but off. Local only: the memories' words and Wiki titles.
     pub fn recall_for(&self, task_id: &str, project_id: &str, message: &str) -> Option<String> {
         use super::recall::{self, RecallDecision, RecallMode};
         let skipped = recall::skip(message);
@@ -757,12 +753,7 @@ impl StructuredExecutor {
             Vec::new()
         } else {
             let memories: Vec<_> = if self.memory.project_enabled(project_id) {
-                self.memory
-                    .matches(project_id, &recall::query(message), 30)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|(_, item)| item)
-                    .collect()
+                self.memory.recallable(project_id).unwrap_or_default()
             } else {
                 Vec::new()
             };
@@ -771,12 +762,14 @@ impl StructuredExecutor {
             } else {
                 Vec::new()
             };
-            recall::hits(message, &memories, &pages)
+            let mut known = self.recall.shown(task_id, mode);
+            known.extend(self.memory.known_to(task_id).unwrap_or_default());
+            recall::hits(message, &memories, &known, &pages)
         };
         if skipped.is_none() {
             self.recall
                 .rollout()
-                .note(super::rollout::RECALL, !hits.is_empty());
+                .note(super::rollout::RECALL, recall::RULE, !hits.is_empty());
         }
         let attached = matches!(mode, RecallMode::On | RecallMode::Described) && !hits.is_empty();
         // M2: a memory's text in front of the message is a use of it; a

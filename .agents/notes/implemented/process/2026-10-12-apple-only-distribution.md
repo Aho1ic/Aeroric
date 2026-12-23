@@ -23,4 +23,4 @@ Aeroric 曾是 Tauri 跨平台桌面端 + React Native 移动端。产品转为 
 ## Consequences
 
 - **收益**：Mac 端保留完整本地能力；平台面收窄，协议里的 WSL 能力在 macOS 上恒报不支持。
-- **代价与已知上限**：官网版首发前仍需补齐 Hardened Runtime、主 App entitlements、Developer ID 签名与公证脚本，并去掉 UDS 回退到 `/tmp` 的路径；当前本机只有 Apple Development 证书。若将来确需 MAS 版，应拆出沙盒内可用的子集，而不是放宽本地闭环底线。
+- **代价与已知上限**：官网版的构建、签名、公证脚本和首发前还要定的事见 [macOS 官网版发布](2026-12-22-macos-website-release.md)；还没有 Developer ID Application 证书。若将来确需 MAS 版，应拆出沙盒内可用的子集，而不是放宽本地闭环底线。

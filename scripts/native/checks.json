@@ -22,6 +22,7 @@
       "agent-work-graph-core-rust@agent-work-graph": 10,
       "cli-headless-rust@cli": 6,
       "cli-unit-rust@cli": 4,
+      "codex-contract-diff-unit@skeleton": 5,
       "conda-cli-rust@cutover": 4,
       "conda-discovery-rust@infrastructure": 4,
       "conda-policy-rust@infrastructure": 7,
@@ -71,7 +72,7 @@
       "event-replay-rust@host": 3,
       "executor-pty-rust@host": 3,
       "extensions-contract-rust@extensions": 7,
-      "extensions-ui-unit@extensions": 5,
+      "extensions-ui-unit@extensions": 24,
       "external-protocols-core-rust@external-protocols": 13,
       "external-protocols-macos-swift@external-protocols": 13,
       "file-history-rust@editor": 7,
@@ -155,6 +156,8 @@
       "project-list-host-rust@cutover": 3,
       "project-tasks-host-rust@cutover": 3,
       "projects-core-rust@projects": 16,
+      "protocol-method-table-host@protocol": 2,
+      "protocol-method-names-swift@protocol": 3,
       "protocol-rust@protocol": 50,
       "protocol-swift-golden@protocol": 20,
       "provider-services-contract-rust@provider-services": 7,
@@ -489,6 +492,41 @@
           "timeoutMs": 900000
         },
         {
+          "name": "protocol-method-table-host",
+          "kind": "test",
+          "parse": "rust",
+          "argv": [
+            "cargo",
+            "test",
+            "--manifest-path",
+            "core/Cargo.toml",
+            "--locked",
+            "-p",
+            "aeroric-host",
+            "--test",
+            "method_table"
+          ],
+          "minCases": 2,
+          "$note": "方法表（aeroric-protocol/src/methods.rs）和真装配起来的宿主逐个名字比对，两个方向都比：一次用 App 里 serve 的装配，一次给齐全部端口。CLI 和脚本里写的方法名由 protocol-rust 的 client_names 查。",
+          "timeoutMs": 900000
+        },
+        {
+          "name": "protocol-method-names-swift",
+          "kind": "test",
+          "parse": "swift",
+          "argv": [
+            "swift",
+            "test",
+            "--package-path",
+            "macos/AeroricKit",
+            "--filter",
+            "ClientMethodNamesTests"
+          ],
+          "minCases": 3,
+          "$note": "Mac 端写到的方法名都在 contracts/native/v1/methods.schema.json 里；App 自己的宿主不提供的那几个要和用例里的名单一致。",
+          "timeoutMs": 900000
+        },
+        {
           "name": "contracts-free-of-local-state",
           "kind": "absent",
           "argv": [
@@ -510,7 +548,7 @@
               "rg",
               "-q",
               "--no-ignore",
-              "\"legacyCommand\"",
+              "\"offered\"",
               "contracts/native/v1/methods.schema.json"
             ],
             [
@@ -3096,11 +3134,11 @@
             "--package-path",
             "macos/AeroricKit",
             "--filter",
-            "ExtensionStoreTests"
+            "ExtensionsPageTests"
           ],
           "parse": "swift",
-          "minCases": 5,
-          "$note": "P8-01 ExtensionStoreTests 5 例：信任判定与 core 同语义、掩码 env 不进明文字段、重启提示显式清除、hook 扩展名守卫、安装提议清账。",
+          "minCases": 24,
+          "$note": "2026-12-22 扩展页四个标签：记住标签、测试与取消、迟到的答复不算数、带进来的预览与添加、不占用别的服务器的名字、Hook 与插件的读取、各处文字。接替 P8-01 的 ExtensionStoreTests（5 例），它测的视图从未接入，已随视图删除。",
           "timeoutMs": 900000
         }
       ]

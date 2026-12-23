@@ -34,6 +34,9 @@ public struct SteadyTextEditor: NSViewRepresentable {
     /// `/aeroric:tdd`…), shown in one colour. Display only: the text is
     /// unchanged.
     var builtins: Set<String>
+    /// Read as this view is made, so the page around it makes it again when
+    /// the look changes.
+    let look = AeroricPalette.shared.look
     @Environment(\.isEnabled) private var isEnabled
 
     public init(text: Binding<String>, fontSize: CGFloat = 13, monospaced: Bool = false, isEditable: Bool = true,
@@ -57,9 +60,10 @@ public struct SteadyTextEditor: NSViewRepresentable {
         self.builtins = builtins
     }
 
-    /// Keep what is being composed as typed, before the text is read to send.
-    @MainActor public static func finishComposing() {
-        guard let view = NSApp?.keyWindow?.firstResponder as? SteadyTextView, view.hasMarkedText() else { return }
+    /// Keep what is being composed as typed, before the text is read to send
+    /// or save. The binding has the letters when this returns.
+    @MainActor public static func finishComposing(in window: NSWindow? = NSApp?.keyWindow) {
+        guard let view = window?.firstResponder as? SteadyTextView, view.hasMarkedText() else { return }
         view.inputContext?.discardMarkedText()
         view.unmarkText()
     }
@@ -87,7 +91,6 @@ public struct SteadyTextEditor: NSViewRepresentable {
         view.isAutomaticDashSubstitutionEnabled = UserDefaults.standard.bool(forKey: "NSAutomaticDashSubstitutionEnabled")
         view.delegate = context.coordinator
         view.string = text
-        view.textColor = NSColor(AeroricColor.text)
         view.onDisplay = { [weak coordinator = context.coordinator] in coordinator?.displayed($0) }
         view.onFocus = { [weak coordinator = context.coordinator] in coordinator?.parent.onFocus($0) }
         view.onLines = { [weak coordinator = context.coordinator] in coordinator?.parent.onLines($0) }
@@ -127,6 +130,8 @@ public struct SteadyTextEditor: NSViewRepresentable {
             let editable = isEditable && isEnabled
             if view.isEditable != editable { view.isEditable = editable }
         }
+        view.look = look
+        view.showLook()
         if view.builtins != builtins {
             view.builtins = builtins
             view.paintBuiltins()
@@ -210,6 +215,7 @@ final class SteadyTextView: NSTextView {
         super.unmarkText()
         onDisplay(string)
         reportLines()
+        showLook()
         paintBuiltins()
     }
 
@@ -217,14 +223,25 @@ final class SteadyTextView: NSTextView {
         super.didChangeText()
         onDisplay(string)
         reportLines()
+        showLook()
+        paintBuiltins()
+    }
+
+    /// The look the text should have, and the one it was last given.
+    var look: PaletteLook?
+    private var shownLook: PaletteLook?
+
+    /// Colours the text for `look`, once. Never while composing, which a
+    /// restyle would end: then the end of the composition does it.
+    func showLook() {
+        guard let look, look != shownLook, !hasMarkedText() else { return }
+        shownLook = look
+        textColor = NSColor(AeroricColor.text)
         paintBuiltins()
     }
 
     var builtins: Set<String> = []
-    static let builtinInk = NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor(srgbRed: 0.70, green: 0.62, blue: 1, alpha: 1) : NSColor(srgbRed: 0.48, green: 0.35, blue: 0.92, alpha: 1)
-    }
+    static var builtinInk: NSColor { NSColor(AeroricPalette.shared.color(.builtinInk)) }
 
     /// Where the built-in words are: `$` or `/` followed by a skill name's
     /// characters (letters, digits, `-`, `_`, `:`), not glued to a word
