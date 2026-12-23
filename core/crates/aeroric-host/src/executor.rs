@@ -1121,6 +1121,7 @@ impl TaskExecutor for CliPtyExecutor {
                     let _ = aeroric_core::extensions::builtin_skills::mount(
                         self.context.paths.data_dir(),
                         "dsh",
+                        Some(&request.project_id),
                         Some(std::path::Path::new(path)),
                         aeroric_core::extensions::builtin_skills::Mount::Home(&dsh_home),
                     )

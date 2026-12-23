@@ -89,6 +89,11 @@ pub(super) fn parse(text: &str) -> Result<Pack, String> {
         }
         format!("第 {} 行第 {} 列附近写得不对", e.line(), e.column())
     })?;
+    // Every reply about packs has their settings in it.
+    let settings = pack.hooks.iter().flat_map(|hook| hook.claude.values());
+    if !settings.into_iter().all(pack_hooks::numbers_fit) {
+        return Err("Hook 的设置里有一个数带了指数，或者太长".into());
+    }
     let installed = |version: &String| {
         let mut digits = version.bytes();
         version.len() == VERSION_DIGITS && digits.all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
@@ -158,10 +163,15 @@ pub fn runs_digest(pack: &Pack) -> String {
             headers
         ])
     });
-    let hooks = pack
-        .hooks
-        .iter()
-        .map(|hook| json!([hook.event, hook.matcher, hook.command, hook.timeout_secs]));
+    let hooks = pack.hooks.iter().map(|hook| {
+        let mut runs = json!([hook.event, hook.matcher, hook.command, hook.timeout_secs]);
+        // Only where there are any: what was confirmed before there could be
+        // settings has the digest it had.
+        if let (false, Some(runs)) = (hook.claude.is_empty(), runs.as_array_mut()) {
+            runs.push(json!(hook.claude));
+        }
+        runs
+    });
     let runs = json!([servers.collect::<Vec<_>>(), hooks.collect::<Vec<_>>()]);
     format!("{:x}", Sha256::digest(runs.to_string()))
 }
@@ -180,29 +190,78 @@ pub struct Target<'a> {
     pub project: Option<&'a str>,
 }
 
-/// Who reads the place that a pack's skills, commands and roles are put in. Its
-/// servers and event handlers are always one session's.
+/// Where a session has its skills, commands and roles from. Its servers and
+/// event handlers are always its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope<'a> {
-    /// The sessions of several projects: the folder of an Agent configuration,
-    /// of OMP or of DSH. A pack limited to some projects stays out of it.
-    Shared,
-    /// One session, of this project.
+    /// Only a folder that the sessions of several projects read: what is limited
+    /// to some projects stays out of it, for this reason.
+    Shared(&'static str),
+    /// A place of its own: a direct Claude or Codex session of this project.
     Session(Option<&'a str>),
+    /// Both: a session of this project in a home Aeroric manages. What is for
+    /// every project is in that home, what is limited to its own is beside it.
+    Managed(Option<&'a str>),
 }
 
 impl<'a> Scope<'a> {
-    /// Who reads the folders a session of `project` has its skills and roles
-    /// put in. Only a direct Claude or Codex session has its own.
-    pub fn of(family: ProtocolFamily, managed: bool, project: Option<&'a str>) -> Self {
-        match (family, managed) {
-            (ProtocolFamily::Claude | ProtocolFamily::Codex, false) => Self::Session(project),
-            _ => Self::Shared,
+    /// The project whose limited packs and own learned skills are given.
+    pub fn project(self) -> Option<&'a str> {
+        match self {
+            Self::Shared(_) => None,
+            Self::Session(project) | Self::Managed(project) => project,
         }
     }
 }
 
-/// Why nothing of `pack` is put in a place read by `scope`.
+const DSH_READS_THE_TOP: &str =
+    "DSH 只读仓库最上层的 .agents/skills，这个项目是仓库里的子文件夹；放到上层，别的项目也会读到";
+const ALL_READ_THE_USERS: &str =
+    "这个项目就是你的个人文件夹，放进它的 .agents/skills，所有项目都会读到";
+const READ_FROM_INSIDE: &str = "这个项目里还有别的项目，放进它的 .agents/skills，那个项目也会读到";
+const OMP_ROLES_ARE_SHARED: &str = "OMP 只从几个项目共用的目录读角色，只给部分项目的不放进去";
+
+/// The projects Aeroric has: the id and the folder of each.
+pub(super) fn project_dirs(data_dir: &Path) -> Vec<(String, PathBuf)> {
+    let read = crate::storage::compat::read_array(&data_dir.join("projects.json"));
+    let projects = read.ok().and_then(|read| read.found()).unwrap_or_default();
+    let dir = |project: &crate::storage::compat::Record| {
+        let path = project.str_field("path")?;
+        Some((project.id()?.to_string(), PathBuf::from(path)))
+    };
+    projects.iter().filter_map(dir).collect()
+}
+
+/// Why a skill for the project in `dir` alone is not copied into its
+/// `.agents/skills` for `family`: other projects' sessions would read it there.
+/// Codex, OMP and DSH all have the one in `home`, the user's own folder, for
+/// every project. In a repository Codex and OMP read those of all folders from
+/// the session's up to the top, DSH the top one's alone (`findProjectRoot` in its
+/// skill-filesystem).
+pub(super) fn read_by_others(
+    family: ProtocolFamily,
+    dir: &Path,
+    home: Option<&Path>,
+    projects: &[(String, PathBuf)],
+) -> Option<&'static str> {
+    let holds_git = |at: &Path| at.join(".git").exists();
+    let from_inside = |(_, other): &(String, PathBuf)| {
+        let mut up_to_here = other.ancestors().take_while(|at| *at != dir);
+        other != dir && other.starts_with(dir) && !up_to_here.any(holds_git)
+    };
+    if family == ProtocolFamily::Claude {
+        None
+    } else if home == Some(dir) {
+        Some(ALL_READ_THE_USERS)
+    } else if projects.iter().any(from_inside) {
+        Some(READ_FROM_INSIDE)
+    } else {
+        let above = !holds_git(dir) && dir.ancestors().any(holds_git);
+        (family == ProtocolFamily::Dsh && above).then_some(DSH_READS_THE_TOP)
+    }
+}
+
+/// Why nothing of `pack` is given to a session of `scope`.
 pub(super) fn closed(pack: &Pack, scope: Scope) -> Option<&'static str> {
     if !pack.enabled {
         return Some(OFF);
@@ -219,9 +278,9 @@ pub(super) fn closed(pack: &Pack, scope: Scope) -> Option<&'static str> {
     let projects = pack.projects.as_ref()?;
     match scope {
         _ if projects.is_empty() => Some("没有选中任何项目，谁都不给"),
-        Scope::Shared => Some("这个目录由几个项目的会话共用，只给部分项目的不放进去"),
-        Scope::Session(None) => Some(ALL_REMOVED),
-        Scope::Session(Some(project)) => {
+        Scope::Shared(why) => Some(why),
+        Scope::Session(None) | Scope::Managed(None) => Some(ALL_REMOVED),
+        Scope::Session(Some(project)) | Scope::Managed(Some(project)) => {
             let chosen = projects.iter().any(|id| id == project);
             (!chosen).then_some("只给选中的项目，不包括这个项目")
         }
@@ -255,9 +314,25 @@ pub(super) fn harness(family: ProtocolFamily) -> &'static str {
 }
 
 impl<'a> Target<'a> {
-    /// Who reads the folders this launch puts skills and roles in.
-    fn scope(self) -> Scope<'a> {
-        Scope::of(self.family, self.managed, self.project)
+    /// Where this launch has its skills from.
+    pub fn scope(self, data_dir: &Path) -> Scope<'a> {
+        self.scope_for(data_dir, crate::settings::home_dir().as_deref())
+    }
+
+    /// [`Self::scope`] for the user whose own folder is `home`.
+    pub(super) fn scope_for(self, data_dir: &Path, home: Option<&Path>) -> Scope<'a> {
+        let direct = matches!(self.family, ProtocolFamily::Claude | ProtocolFamily::Codex);
+        if direct && !self.managed {
+            return Scope::Session(self.project);
+        }
+        let projects = project_dirs(data_dir);
+        let own = projects
+            .iter()
+            .find(|(id, _)| Some(id.as_str()) == self.project);
+        match own.and_then(|(_, dir)| read_by_others(self.family, dir, home, &projects)) {
+            Some(why) => Scope::Shared(why),
+            None => Scope::Managed(self.project),
+        }
     }
 
     /// Where an MCP server goes for this harness.
@@ -275,14 +350,13 @@ impl<'a> Target<'a> {
         }
     }
 
-    /// Where a skill (or a command, given as a skill) goes.
-    fn skill_place(self, name: &str) -> String {
-        match (self.family, self.managed) {
-            (ProtocolFamily::Claude, false) => {
-                format!("放进会话插件的 skills/（用 /aeroric:{name}）")
-            }
-            (ProtocolFamily::Codex, false) => "复制到项目的 .agents/skills（带标记）".into(),
-            _ => "放进受管目录的 skills/".into(),
+    /// Where a skill (or a command, given as a skill) goes: a managed home, but
+    /// for one that is `limited` to some projects.
+    fn skill_place(self, name: &str, limited: bool) -> String {
+        match self.family {
+            _ if self.managed && !limited => "放进受管目录的 skills/".into(),
+            ProtocolFamily::Claude => format!("放进会话插件的 skills/（用 /aeroric:{name}）"),
+            _ => "复制到项目的 .agents/skills（带标记）".into(),
         }
     }
 }
@@ -328,7 +402,7 @@ pub(super) fn item(
 pub fn plan(data_dir: &Path, packs: &[Pack], target: Target, names: &BTreeSet<String>) -> Plan {
     let mut out = Plan::default();
     plan_servers(packs, target, names, &mut out);
-    for (pack, kind, name, skill) in skills(data_dir, packs, target.scope()) {
+    for (pack, kind, name, skill) in skills(data_dir, packs, target.scope(data_dir)) {
         let withheld = match skill {
             Err(why) => Some(why),
             Ok(_) if target.remote => Some("远端会话不投影这台 Mac 上的技能".into()),
@@ -337,7 +411,7 @@ pub fn plan(data_dir: &Path, packs: &[Pack], target: Target, names: &BTreeSet<St
         out.items.push(match withheld {
             Some(why) => item(pack, kind, &name, false, why),
             None => {
-                let place = target.skill_place(&name);
+                let place = target.skill_place(&name, pack.projects.is_some());
                 let given = match kind {
                     PackKind::Command => format!("作为技能{place}"),
                     _ => place,
@@ -470,21 +544,39 @@ pub enum SkillSource {
     Text(String),
 }
 
-/// The skills and commands of all packs, in order, each with where it comes
-/// from or why it is not offered in a place read by `scope`. A name is offered
-/// once: a built-in skill keeps its name, an earlier pack keeps one it took.
+/// `packs` in the order they take a name. What is in a home comes first: that
+/// one stays there for the other projects, and would be the second of its name
+/// beside a limited one.
+fn in_turn<'a>(packs: &'a [Pack], scope: Scope<'a>) -> impl Iterator<Item = &'a Pack> {
+    let last = move |pack: &&Pack| matches!(scope, Scope::Managed(_)) && pack.projects.is_some();
+    let first = packs.iter().filter(move |pack| !last(pack));
+    first.chain(packs.iter().filter(last))
+}
+
+/// The skills and commands of all packs, those of one in its order, each with
+/// where it comes from or why a session of `scope` is not offered it. A name is
+/// offered once: a built-in skill keeps its name, an earlier pack keeps one it
+/// took ([`in_turn`]).
 pub fn skills<'a>(
     data_dir: &Path,
     packs: &'a [Pack],
-    scope: Scope,
+    scope: Scope<'a>,
 ) -> Vec<(&'a Pack, PackKind, String, Result<SkillSource, String>)> {
     let builtin: Vec<String> = super::builtin_skills::catalog()
         .into_iter()
         .map(|s| s.id)
         .collect();
+    // The learned skills in a home, which a limited one goes beside.
+    let learned: Vec<String> = match scope {
+        Scope::Managed(_) => super::builtin_skills::learned_offers(data_dir, Scope::Managed(None))
+            .into_iter()
+            .map(|offer| offer.id)
+            .collect(),
+        _ => Vec::new(),
+    };
     let mut taken: Vec<(String, String)> = Vec::new();
     let mut out = Vec::new();
-    for pack in packs {
+    for pack in in_turn(packs, scope) {
         let entries = pack
             .skills
             .iter()
@@ -524,6 +616,8 @@ pub fn skills<'a>(
                 Err("和 Aeroric 的内置技能同名，用内置的".to_string())
             } else if let Some((_, by)) = taken.iter().find(|(n, _)| *n == name) {
                 Err(format!("同名技能已由“{by}”提供"))
+            } else if pack.projects.is_some() && learned.contains(&name) {
+                Err("和给所有项目的学到的技能同名，用那一个".to_string())
             } else {
                 source
             };
@@ -583,18 +677,21 @@ pub fn materialize(
         id: name.to_string(),
         dir: target,
         version: format!("pack-{hash}"),
+        limited: false,
     })
 }
 
-/// The skills the packs offer in a place read by `scope`; one that cannot be
-/// placed is logged and left out.
+/// The skills the packs offer a session of `scope`; one that cannot be placed is
+/// logged and left out.
 pub fn skill_offers(data_dir: &Path, scope: Scope) -> Vec<super::builtin_skills::Offer> {
     let (packs, _) = load(data_dir);
     skills(data_dir, &packs, scope)
         .into_iter()
         .filter_map(|(pack, _, name, source)| {
             let source = source.ok()?;
+            let limited = pack.projects.is_some();
             materialize(data_dir, &pack.id, &name, &source)
+                .map(|offer| super::builtin_skills::Offer { limited, ..offer })
                 .map_err(|why| {
                     eprintln!("[aeroric] pack skill {}/{name} not placed: {why}", pack.id)
                 })
@@ -604,16 +701,16 @@ pub fn skill_offers(data_dir: &Path, scope: Scope) -> Vec<super::builtin_skills:
 }
 
 /// The packs' roles that join the role library for the harnesses' own
-/// subagents in a place read by `scope`: those whose id the library (or an
+/// subagents in a session of `scope`: those whose id the library (or an
 /// earlier pack) does not have yet.
-pub fn roles(
-    packs: &[Pack],
+pub fn roles<'a>(
+    packs: &'a [Pack],
     library: &[Role],
-    scope: Scope,
-) -> Vec<(String, Role, Result<(), String>)> {
+    scope: Scope<'a>,
+) -> Vec<(&'a Pack, Role, Result<(), String>)> {
     let mut taken: Vec<String> = library.iter().map(|r| r.id.clone()).collect();
     let mut out = Vec::new();
-    for pack in packs {
+    for pack in in_turn(packs, scope) {
         for role in &pack.roles {
             let state = if let Some(why) = closed(pack, scope) {
                 Err(why.to_string())
@@ -623,7 +720,7 @@ pub fn roles(
                 taken.push(role.id.clone());
                 Ok(())
             };
-            out.push((pack.id.clone(), role.clone(), state));
+            out.push((pack, role.clone(), state));
         }
     }
     out
@@ -632,13 +729,15 @@ pub fn roles(
 fn plan_roles(data_dir: &Path, packs: &[Pack], target: Target, out: &mut Plan) {
     let library =
         crate::sessions::live::delegation::roles::list(Some(&data_dir.join("delegations")));
-    for (pack_id, role, state) in roles(packs, &library, target.scope()) {
-        let pack = packs
-            .iter()
-            .find(|p| p.id == pack_id)
-            .expect("the role's pack");
+    let scope = match target.family {
+        ProtocolFamily::Claude => target.scope(data_dir),
+        ProtocolFamily::Omp => Scope::Shared(OMP_ROLES_ARE_SHARED),
+        // They take none, whatever the project.
+        ProtocolFamily::Codex | ProtocolFamily::Dsh => Scope::Session(target.project),
+    };
+    for (pack, role, state) in roles(packs, &library, scope) {
         let target_of = match target.family {
-            ProtocolFamily::Claude if target.managed => {
+            ProtocolFamily::Claude if target.managed && pack.projects.is_none() => {
                 Some(super::native_roles::Target::ClaudeHome)
             }
             ProtocolFamily::Claude => Some(super::native_roles::Target::ClaudePlugin),

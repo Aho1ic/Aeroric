@@ -208,6 +208,7 @@ struct PluginsTab: View {
                                         .foregroundStyle(AeroricColor.textSecondary)
                                 }
                                 PanelCode(text: HookText.plain(hook.command, of: pack))
+                                ClaudeSettings(lines: HookText.settings(hook.claude))
                             }
                             .padding(.leading, 24)
                         }
@@ -355,9 +356,13 @@ struct PackItems: Identifiable, Equatable {
                     order.append(key)
                     found[key] = (item.kind, item.name, [])
                 }
-                // Two hooks at one moment are one here, with one answer.
-                guard found[key]?.places.contains(where: { $0.place == place.place }) == false else { continue }
-                found[key]?.places.append((place: place.place, ready: item.ready, why: PackText.basis(item, of: view.pack)))
+                let answer = (place: place.place, ready: item.ready, why: PackText.basis(item, of: view.pack))
+                // Two hooks at one moment are one here, given when one of them is.
+                if let at = found[key]?.places.firstIndex(where: { $0.place == place.place }) {
+                    if answer.ready { found[key]?.places[at] = answer }
+                } else {
+                    found[key]?.places.append(answer)
+                }
             }
         }
         return order.compactMap { key in

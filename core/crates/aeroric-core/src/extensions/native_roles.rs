@@ -13,6 +13,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use aeroric_protocol::delegation::{AgentChoice, Role, Workspace};
+use aeroric_protocol::packs::Pack;
 use aeroric_protocol::tools::{ToolScope, AERORIC_TOOLS};
 
 use super::packs::Scope;
@@ -199,16 +200,36 @@ pub fn write(dir: &Path, target: Target, roles: &[Role]) -> Result<Vec<String>, 
 /// with H6's capability packs' roles whose id it does not have yet, those that
 /// are open to `scope`.
 pub fn library(data_dir: &Path, scope: Scope) -> Vec<Role> {
-    let mut roles =
-        crate::sessions::live::delegation::roles::list(Some(&data_dir.join("delegations")));
-    let (packs, _) = super::packs::load(data_dir);
-    let extra: Vec<Role> = super::packs::roles(&packs, &roles, scope)
-        .into_iter()
-        .filter(|(_, _, state)| state.is_ok())
-        .map(|(_, role, _)| role)
-        .collect();
+    let mut roles = kept(data_dir);
+    let extra = of_packs(data_dir, scope, &roles, |_| true);
     roles.extend(extra);
     roles
+}
+
+/// The roles of the packs limited to `project`, which a session of it has beside
+/// a home that has [`library`]'s for every project.
+pub fn limited(data_dir: &Path, project: Option<&str>) -> Vec<Role> {
+    of_packs(data_dir, Scope::Managed(project), &kept(data_dir), |pack| {
+        pack.projects.is_some()
+    })
+}
+
+fn kept(data_dir: &Path) -> Vec<Role> {
+    crate::sessions::live::delegation::roles::list(Some(&data_dir.join("delegations")))
+}
+
+fn of_packs(
+    data_dir: &Path,
+    scope: Scope,
+    library: &[Role],
+    wanted: impl Fn(&Pack) -> bool,
+) -> Vec<Role> {
+    let (packs, _) = super::packs::load(data_dir);
+    super::packs::roles(&packs, library, scope)
+        .into_iter()
+        .filter(|(pack, _, state)| state.is_ok() && wanted(pack))
+        .map(|(_, role, _)| role)
+        .collect()
 }
 
 #[cfg(test)]

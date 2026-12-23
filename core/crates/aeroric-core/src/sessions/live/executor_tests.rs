@@ -1,5 +1,6 @@
 use super::*;
 use crate::context::{MemorySecrets, SecretKey};
+use crate::extensions::packs::Scope;
 use crate::sessions::live::codex::fake::{launched, launcher, until, Peer, Sink};
 use crate::tasks::{PermissionMode, TaskStatus};
 use serde_json::json;
@@ -1379,13 +1380,15 @@ async fn recall_and_learned_skills_follow_their_tiers() {
         .recall_for("t1", "p", "帮我把 README 的标题改短一点");
     let would = tiers.feature(&skill);
     assert_eq!((would.checked, would.would), (2, 1));
-    assert!(s.executor.default_skills("t1").is_empty());
+    let launch = Route::Codex(ServerKey::Config("c".into()));
+    let named = || s.executor.default_skills(launch.target("p"));
+    assert!(named().is_empty());
 
     // At 默认生效 it is named in the opening's pointers.
     tiers.set(&skill, Tier::Default, 5).unwrap();
-    assert_eq!(s.executor.default_skills("t1"), ["dbx-pin"]);
+    assert_eq!(named(), ["dbx-pin"]);
     tiers.revert(&skill).unwrap();
-    assert!(s.executor.default_skills("t1").is_empty(), "退回 to 候选");
+    assert!(named().is_empty(), "退回 to 候选");
     std::fs::remove_dir_all(&data).ok();
 }
 
@@ -1793,92 +1796,44 @@ async fn omp_is_not_given_a_header_that_names_its_variable() {
     std::fs::remove_dir_all(&data).ok();
 }
 
-/// A direct Codex session leaves copies of a limited pack's skills in the
-/// project. The other harnesses that read that folder no longer find them once
-/// the pack is for other projects.
-#[tokio::test]
-async fn copies_of_a_pack_taken_from_the_project_are_gone_before_a_launch() {
-    use crate::extensions::builtin_skills;
-    let (data, secrets) = two_packs();
-    let pack = data.join("packs/skills");
-    std::fs::create_dir_all(pack.join("skills/triage")).unwrap();
-    std::fs::write(
-        pack.join("skills/triage/SKILL.md"),
-        "---\nname: triage\n---\n",
-    )
-    .unwrap();
-    let limit = |project: &str| {
-        let manifest = json!({"id": "skills", "name": "skills", "projects": [project],
-            "skills": ["triage"]});
-        std::fs::write(pack.join("pack.json"), manifest.to_string()).unwrap();
-    };
-    let own = Own::default();
-    for place in PLACES {
-        let cwd = data.join(uuid::Uuid::new_v4().to_string());
-        std::fs::create_dir_all(&cwd).unwrap();
-        limit("p1");
-        let direct = builtin_skills::Mount::CodexProject {
-            project: Some("p1"),
-        };
-        builtin_skills::mount(&data, "codex", Some(&cwd), direct).unwrap();
-        let copies = builtin_skills::project_copies(&cwd);
-        assert!(copies.contains("triage"));
-
-        launch_at(place, &data, Arc::clone(&secrets), &own, "p1", &cwd).await;
-        assert_eq!(builtin_skills::project_copies(&cwd), copies, "{place:?}");
-
-        limit("p2");
-        launch_at(place, &data, Arc::clone(&secrets), &own, "p1", &cwd).await;
-        let mut left = copies.clone();
-        // Claude does not read the folder.
-        if place.0 != ProtocolFamily::Claude {
-            left.remove("triage");
-        }
-        assert_eq!(builtin_skills::project_copies(&cwd), left, "{place:?}");
-    }
-    std::fs::remove_dir_all(&data).ok();
-}
-
-/// Whose skills a launch is kept with: only a direct Claude or Codex session
-/// has a place of its own, whatever its project.
+/// Where a launch has its skills from: only a direct Claude or Codex session has
+/// a place of its own for all of them, whatever its project.
 #[test]
-fn only_a_direct_claude_or_codex_has_its_projects_skills() {
+fn only_a_direct_claude_or_codex_has_all_its_skills_to_itself() {
     let (agent, config) = ("x".to_string(), Some("c".to_string()));
-    let own = Scope::Session(Some("p1"));
-    for (route, scope) in [
-        (Route::Codex(ServerKey::Agent(agent.clone())), own),
-        (Route::Codex(ServerKey::Config("c".into())), Scope::Shared),
-        (
-            Route::Claude(ClaudeKey {
-                agent: agent.clone(),
-                config: None,
-            }),
-            own,
-        ),
-        (
-            Route::Claude(ClaudeKey {
-                agent: agent.clone(),
-                config,
-            }),
-            Scope::Shared,
-        ),
+    let claude = |config| {
+        Route::Claude(ClaudeKey {
+            agent: agent.clone(),
+            config,
+        })
+    };
+    let routes = [
+        (Route::Codex(ServerKey::Agent(agent.clone())), true),
+        (Route::Codex(ServerKey::Config("c".into())), false),
+        (claude(None), true),
+        (claude(config), false),
         (
             Route::Omp(OmpKey {
                 agent: agent.clone(),
                 config: None,
             }),
-            Scope::Shared,
+            false,
         ),
         (
             Route::Acp(AcpKey {
                 family: ProtocolFamily::Dsh,
-                agent,
+                agent: agent.clone(),
                 config: None,
             }),
-            Scope::Shared,
+            false,
         ),
-    ] {
-        let said = Scope::of(route.family(), route.managed_home(), Some("p1"));
-        assert_eq!(said, scope, "{route:?}");
+    ];
+    let data = std::env::temp_dir().join("aeroric-no-such-folder");
+    for (route, alone) in routes {
+        let scope = match alone {
+            true => Scope::Session(Some("p1")),
+            false => Scope::Managed(Some("p1")),
+        };
+        assert_eq!(route.target("p1").scope(&data), scope, "{route:?}");
     }
 }

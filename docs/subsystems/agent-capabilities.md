@@ -89,7 +89,7 @@ Aeroric 的 Context 工具（记忆、Wiki、黑板、委派、计划提议、�
 | Harness | 系统层 | 工具 | 技能 | 事件 | 子代理 | 命令行 |
 |---|---|---|---|---|---|---|
 | Claude Code | 有：`--append-system-prompt` | 有 | 有：会话插件或受管 home | 有：能力包和自己添加的 Hook，见 §7 | 有：`Task`、`Agent` 工具与 `task_*` 事件 | 不挂：已有工具 |
-| Codex | 有：`thread/start` 的 `developerInstructions` | 有 | 有：项目 `.agents/skills` 下带标记的副本 | 有：会话的 `config.hooks`，见 §7 | 有：`subAgentActivity`、`collabAgentToolCall` | 不挂：已有工具 |
+| Codex | 有：`thread/start` 的 `developerInstructions` | 有 | 有：直连是项目 `.agents/skills` 下带标记的副本，走配置是受管 home | 有：会话的 `config.hooks`，见 §7 | 有：`subAgentActivity`、`collabAgentToolCall` | 不挂：已有工具 |
 | OMP | 有：`--append-system-prompt`，内容在会话自己的 0600 临时文件里，进程退出时删除 | 有 | 有：受管 home | 没有：上游可按次传 `--hook`，未传（H4） | 有：启动时订阅子代理事件 | 不挂：已有工具 |
 | DSH | 没有：DSH 的 ACP 没有声明 `systemPrompt` | 有 | 有：受管配置目录 | 没有：没有能从外部配置的 Hook | 没有：ACP 不发子代理事件 | 不挂：已有工具 |
 
@@ -215,18 +215,19 @@ Aeroric 的 Context 工具（记忆、Wiki、黑板、委派、计划提议、�
 | 内容 | Claude 直连 | Claude 走配置 | Codex 直连 | Codex 走配置 | OMP | DSH |
 |---|---|---|---|---|---|---|
 | 技能 | 会话插件 `skills/` | 受管目录 `skills/` | 项目 `.agents/skills` 的带标记副本 | 受管目录 `skills/` | 受管目录 `skills/` | 受管目录 `skills/` |
-| 命令 | 作为技能，同上（Claude 里用 `/aeroric:<名字>`） | 同左 | 同左 | 同左 | 同左 | 同左 |
-| 角色 | 插件 `agents/`（`aeroric:<id>`） | 受管目录 `agents/`（`aeroric-<id>`） | 不投影 | 不投影 | 受管目录 `agents/`（`aeroric-<id>`） | 不投影 |
-| 事件处理（Hook） | 插件 `hooks/hooks.json` | 只放 Hook 的插件文件夹（`--plugin-dir`） | 会话的 `config.hooks`，带信任哈希 | 同左 | 不投影 | 不投影 |
+| 只给部分项目的技能 | 同上 | 会话插件 `skills/` | 同上 | 项目 `.agents/skills` 的带标记副本 | 同左 | 同左 |
+| 命令 | 作为技能，同上（会话插件里的用 `/aeroric:<名字>`） | 同左 | 同左 | 同左 | 同左 | 同左 |
+| 角色 | 插件 `agents/`（`aeroric:<id>`） | 受管目录 `agents/`（`aeroric-<id>`）；只给部分项目的同直连 | 不投影 | 不投影 | 受管目录 `agents/`（`aeroric-<id>`） | 不投影 |
+| 事件处理（Hook） | 插件 `hooks/hooks.json` | 同左 | 会话的 `config.hooks`，带信任哈希 | 同左 | 不投影 | 不投影 |
 
 - 技能先按内容复制进 Aeroric 的技能仓库（`builtin-skills/packs/<包>/<名字>-<内容摘要>/`），再像内置技能一样链接或复制过去。这样旧的链接能认出是 Aeroric 的并清掉，内容改了就换一个文件夹。命令写成一个 `SKILL.md`，同样处理。
 - 同名时的先后：你自己的技能优先；内置技能的名字包不能占；两个包重名，先到先得。
 - 角色并进原生子代理用的角色库，规则同 H5：id 和角色库重名的不进，要换 Harness、要隔离副本、带验收或预算的不投影。包里的角色只作为原生子代理，不进 `delegate` 的角色库。
 - 事件处理（`extensions/pack_hooks.rs`）随进程或会话给，不进共用的目录，所以只给选中项目的包也能给走配置的会话。
-  - Codex 不认可的不会跑，也不说：启动后用 `hooks/list` 核对，没被认可的在会话里写明。从不发 `bypass_hook_trust`。
+  - 写了只有 Claude 认识的设置的（`if`、`asyncRewake`），原样给 Claude，不给 Codex。给之前先查值：有一个它不认，整份 `hooks.json` 都可能不收。Codex 不认可的不会跑，也不说：启动后用 `hooks/list` 核对，没被认可的在会话里写明。从不发 `bypass_hook_trust`。
   - 没跑成或拦下了什么，会话里提示一次（`hook_notices.rs`），用户自己的 Hook 也算。
   - OMP 的事件处理是 JS/TS 模块，不接受命令；DSH 没有入口。
-- 远端会话什么都不投。只给选中项目的包，技能、命令、角色只投给直连的 Claude 和 Codex：其余的目录由几个项目的会话共用。
+- 远端会话什么都不投。受管目录由几个项目的会话共用，只放给所有项目的。只给部分项目的（包，和属于一个项目的沉淀技能）放在它旁边，见上表；同名时受管目录里的优先。放了别的项目也会读到时不给，写明原因：项目是个人文件夹或里面还有别的项目（Codex 走配置、OMP、DSH），项目是仓库的子文件夹（DSH）。OMP 只从共用的目录读角色，只给部分项目的不投。由 `packs::Target::scope` 判断。
 
 **OMP 里同名的服务器谁生效。** OMP 会自己读用户其他 Harness 的 MCP 配置（Claude、Cursor、Windsurf、Gemini 等），按来源优先级去重：名字相同，或命令和参数相同，都只留优先级高的那个（上游 `capability/index.ts`；`discovery/*.ts` 的 `PRIORITY`，v18.12.0 起未变）。包的服务器由 `-e` 给，优先级 90：盖过从其他 Harness 导入的（80 及以下），让位给受管目录和项目 `.omp/mcp.json` 的同名服务器（100）。
 

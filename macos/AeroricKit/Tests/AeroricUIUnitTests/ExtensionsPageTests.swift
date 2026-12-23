@@ -765,6 +765,68 @@ final class ExtensionsPageTests: XCTestCase {
         XCTAssertEqual(commands.map(\.with), [["KEY=••••••••", "NODE_OPTIONS=--require ./x.js"], []], "a variable can run a file too")
     }
 
+    /// The settings only Claude knows are part of what is agreed to: each on a
+    /// line of its own, known or not, with nothing in it that could pass for
+    /// another line or stay unseen.
+    func testSettingsOnlyClaudeKnowsAreShownAsWritten() {
+        let hook = LivePackHook(event: "postToolUse", command: "check.sh", claude: [
+            "if": .string("Bash(git *)"), "asyncRewake": .bool(true), "holdsTools": .bool(false),
+            "rewakeMessage": .string("a \"b\" \\n\nif: \"Bash(ls)\"\u{202E}"),
+            "new": .object(["b": .array([.number("1"), .null]), "a": .string("\"\u{301}")]),
+        ])
+        let lines = ["asyncRewake: true", "holdsTools: false", "if: \"Bash(git *)\"",
+                     "new: {\"a\": \"\\\"\u{301}\", \"b\": [1, null]}",
+                     "rewakeMessage: \"a \\\"b\\\" \\\\n\\u{A}if: \\\"Bash(ls)\\\"\\u{202E}\""]
+        XCTAssertEqual(HookText.settings(hook.claude), lines)
+        XCTAssertEqual(HookText.settings(["x": .string(String(repeating: "长", count: 1300))])[0].count, 1305, "never cut")
+        let pack = LivePack(id: "t", name: "t", hooks: [hook, LivePackHook(event: "stop", command: "x")])
+        XCTAssertEqual(PackText.reaches(pack).map(\.settings), [lines, []])
+        XCTAssertEqual(PackText.reaches(pack).map(\.with), [[], []], "beside the command, which could write such a line itself")
+    }
+
+    /// One command at one moment, with a condition for Claude and without: what
+    /// Codex says is of the second, and each stands with its own settings.
+    func testAConditionKeepsTwoMomentsApart() {
+        func hook(_ codex: String) -> LiveHook {
+            LiveHook(event: "PostToolUse", matcher: "Bash", command: "check.sh",
+                     runs: [LiveHookRun(place: "Claude", runs: true), LiveHookRun(place: "Codex", runs: false, why: codex)])
+        }
+        let limited: [String: JSONValue] = ["if": .string("Bash(git *)")]
+        let pack = LivePack(id: "p", name: "p", hooks: [
+            LivePackHook(event: "postToolUse", command: "check.sh", matcher: "Bash", claude: limited),
+            LivePackHook(event: "postToolUse", command: "check.sh", matcher: "Bash"),
+        ])
+        let groups = [
+            LiveHookGroup(source: "pack", title: "p", pack: "p", hooks: [hook("写了只有 Claude 认识的设置 if"), hook("另有一行")]),
+            LiveHookGroup(source: "pack", harness: "codex", title: "p", pack: "p", hooks: [
+                LiveHook(event: "PostToolUse", matcher: "Bash", command: "check.sh",
+                         runs: [LiveHookRun(place: "Claude", runs: false), LiveHookRun(place: "Codex", runs: true)]),
+            ]),
+        ]
+        let line = HookLine.lines(groups, packs: [pack])[0]
+        XCTAssertEqual(line.stops.map(\.claude), [limited, [:]])
+        XCTAssertEqual(line.stops.map { $0.runs.map(\.runs) }, [[true, false], [true, true]])
+        XCTAssertEqual(line.answers.map(\.stops.count), [1, 1])
+        // Two conditions with one answer are still two.
+        var both = pack
+        both.hooks[1].claude = ["if": .string("Bash(gh *)")]
+        let apart = HookLine.lines([LiveHookGroup(source: "pack", title: "p", pack: "p", hooks: [hook("x"), hook("x")])], packs: [both])[0]
+        XCTAssertEqual(apart.answers.count, 2)
+        // A list of another version of the pack says nothing of this one's.
+        both.hooks.removeFirst()
+        both.hooks[0].event = "stop"
+        XCTAssertEqual(HookLine.lines(groups, packs: [both])[0].stops[0].claude, [:])
+
+        // In the plugin's panel a moment is reached when one of its hooks is.
+        func place(_ name: String, _ ready: [Bool]) -> LivePackPlace {
+            LivePackPlace(place: name, items: ready.map { LivePackItem(kind: "hook", name: "postToolUse", ready: $0, basis: "\($0)") })
+        }
+        let items = PackItems.of(LivePackView(pack: pack, trusted: true, places: [place("Claude", [true, true]), place("Codex", [false, true]),
+                                                                                  place("OMP", [false, false])]))
+        XCTAssertEqual(items.count, 1)
+        XCTAssertEqual(items[0].marks.map(\.ready), [true, true, false])
+    }
+
     func testHookWords() {
         XCTAssertEqual(HookText.event("PreToolUse"), "工具运行前")
         XCTAssertEqual(HookText.event("sessionStart"), "会话开始", "a pack writes it another way")

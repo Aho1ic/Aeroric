@@ -21,9 +21,10 @@ public struct SkillCard: Equatable, Identifiable, Sendable {
         var cards: [SkillCard] = []
         var at: [String: Int] = [:]
         for skill in skills {
-            // Without a hash nothing says that two are the same.
+            // Without a hash nothing says that two are the same, and a limited
+            // one is called another way.
             let key = skill.contentHash.isEmpty ? "\(skill.id)#\(skill.version)#\(at.count)"
-                : "\(skill.source)#\(skill.skillId)#\(skill.contentHash)"
+                : "\(skill.source)#\(skill.skillId)#\(skill.contentHash)" + (skill.limited ? "#limited" : "")
             if let index = at[key] {
                 cards[index].add(skill)
             } else {
@@ -57,13 +58,14 @@ public struct SkillCard: Equatable, Identifiable, Sendable {
             by[text, default: []].append(title)
         }
         // Aeroric gives a direct Claude its own skills in a plugin, and a
-        // session of an Agent configuration in its folder.
+        // session of an Agent configuration those limited to some projects; the
+        // others are in its folder.
         let own = ["builtin", "learned", "pack"].contains(skill.source)
         for harness in harnesses {
             let title = SkillText.harness(harness)
             if harness == "claude", own {
                 add(harness, "直连的 Claude", direct: true)
-                add(harness, "Claude 预设", direct: false)
+                add(harness, "Claude 预设", direct: skill.limited)
             } else {
                 add(harness, title, direct: false)
             }

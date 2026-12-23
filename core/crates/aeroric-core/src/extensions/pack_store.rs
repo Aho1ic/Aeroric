@@ -497,6 +497,7 @@ pub fn save_hook(data_dir: &Path, hook: OwnHook, registered: &[String]) -> Resul
         event,
         command: command.clone(),
         timeout_secs: Some(seconds),
+        ..PackHook::default()
     });
     let mut pack = Pack {
         id: String::new(),
@@ -683,6 +684,12 @@ pub fn import(data_dir: &Path, secrets: &dyn SecretStore, folder: &Path) -> Resu
                 server.name,
                 packs::MANIFEST
             ));
+        }
+    }
+    for hook in &pack.hooks {
+        if let Some(why) = pack_hooks::settings_problem(&hook.claude) {
+            let event = secret_text::cut(&hook.event, 64);
+            return Err(format!("Hook {event} 不能用：{why}"));
         }
     }
     pack.source = PackSource {

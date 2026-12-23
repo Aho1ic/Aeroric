@@ -924,19 +924,35 @@ impl Reader<'_> {
             }
             None => return Err("没有写类型".into()),
         }
-        // Each of the others changes when it runs or what its answer does. These
-        // do not: `powershell` is for Windows, `bash` is what a Mac uses in any
-        // case, and Claude Code reads `once` in a skill's header alone.
-        let harmless = |key: &str, value: &Value| match key {
-            "type" | "command" | "args" | "timeout" | "statusMessage" => true,
-            "powershell" | "once" => true,
+        // A pack has a place for the first. The next change nothing here:
+        // `powershell` is for Windows, `bash` is what a Mac uses in any case,
+        // Claude Code reads `once` in a skill's header alone, and the last are
+        // as if they were not written. Every other setting can change when it
+        // runs or what its answer does, and goes to Claude as it is.
+        let known = |key: &str, value: &Value| match key {
+            "type" | "command" | "args" | "timeout" => true,
+            "statusMessage" | "powershell" | "once" => true,
             "shell" => value == "bash",
-            _ => !set(Some(value)),
+            "if" => value == "",
+            "async" | "asyncRewake" => *value == false,
+            _ => false,
         };
-        let other = handler.iter().find(|(key, value)| !harmless(key, value));
-        if let Some((key, _)) = other {
-            let key = super::secret_text::cut(key, 40);
-            return Err(format!("写了还不支持的设置 {key}"));
+        let mut claude = handler.clone();
+        claude.retain(|key, value| !value.is_null() && !known(key, value));
+        if let Some(why) = pack_hooks::settings_problem(&claude) {
+            return Err(why);
+        }
+        for (key, value) in &claude {
+            if value.to_string().contains(OPTION) {
+                return Err(NEEDS_OPTIONS.into());
+            }
+            // Claude Code fills variables into the command alone, and Aeroric's
+            // plugin is another one: here it would mean something else.
+            let mut here = value.clone();
+            each_text(&mut here, &|text| self.said(text));
+            if here != *value {
+                return Err(format!("设置 {key} 里写了插件的变量或工具名，在这里对不上"));
+            }
         }
         let command = handler.get("command").and_then(Value::as_str);
         let command = command.unwrap_or_default().trim();
@@ -982,6 +998,7 @@ impl Reader<'_> {
             command: format!("{}{line}", self.places.exports()),
             matcher,
             timeout_secs: timeout,
+            claude,
         })
     }
 

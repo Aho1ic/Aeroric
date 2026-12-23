@@ -433,9 +433,9 @@ struct SourceConfirmSheet: View {
                 .font(.system(size: AeroricType.secondary))
             if !reaches.isEmpty {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: AeroricSpace.m) {
+                    VStack(alignment: .leading, spacing: AeroricSpace.l) {
                         ForEach(Array(reaches.enumerated()), id: \.offset) { _, entry in
-                            Reach(what: entry.what, target: entry.target, with: entry.with)
+                            Reach(what: entry.what, target: entry.target, with: entry.with, settings: entry.settings)
                         }
                         if reaches.contains(where: { $0.with.contains { $0.contains("••") } }) {
                             PanelText("打码的变量名字像密钥，它们的值不显示，但会一起交给它。", quiet: true)

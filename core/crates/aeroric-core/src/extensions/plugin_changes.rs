@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use aeroric_protocol::packs::{Pack, PackHook, PackServer};
 use serde::Serialize;
+use serde_json::Value;
 
 use super::pack_hooks;
 use super::plugin_import::{is_markdown, last, quoted, Places};
@@ -223,11 +224,15 @@ fn servers(moved: &Moved, out: &mut PluginChanges) {
             out.changed
                 .push(format!("MCP 服务器 {name}：{before} → {now}"));
         }
-        for (what, before, now, plain) in [
-            ("变量", &old.env, &server.env, true),
-            ("请求头", &old.headers, &server.headers, false),
+        // A header's value is a key; a variable's can be part of what is run,
+        // under a name that sounds like a key's.
+        let variable: Said = &|name, value| format!("{name}={}", quoted(value));
+        let header: Said = &|name, _| name.to_string();
+        for (what, before, now, say) in [
+            ("变量", &old.env, &server.env, variable),
+            ("请求头", &old.headers, &server.headers, header),
         ] {
-            if let Some(said) = named_changes(before, now, plain) {
+            if let Some(said) = named_changes(before, now, say) {
                 out.changed
                     .push(format!("MCP 服务器 {name} 的{what}：{said}"));
             }
@@ -235,17 +240,15 @@ fn servers(moved: &Moved, out: &mut PluginChanges) {
     }
 }
 
-/// `plain`: with the values. A header's is a key; a variable's can be part of
-/// what is run, under a name that sounds like a key's.
+/// How a name with its value is written.
+type Said<'a> = &'a dyn Fn(&str, &str) -> String;
+
 fn named_changes(
     old: &BTreeMap<String, String>,
     new: &BTreeMap<String, String>,
-    plain: bool,
+    say: Said,
 ) -> Option<String> {
-    let said = |(name, value): (&String, &String)| match plain {
-        true => format!("{name}={}", quoted(value)),
-        false => name.clone(),
-    };
+    let said = |(name, value): (&String, &String)| say(name, value);
     let added = new.iter().filter(|(name, _)| !old.contains_key(*name));
     let gone = old.keys().filter(|name| !new.contains_key(*name));
     let other = new
@@ -274,7 +277,20 @@ fn hooks(moved: &Moved, out: &mut PluginChanges) {
         };
         let command = command.strip_prefix(&exports).unwrap_or(&command);
         let limit = hook.timeout_secs.map(|s| format!("（最多 {s} 秒）"));
-        (at, format!("{command}{}", limit.unwrap_or_default()))
+        let line = format!("{command}{}", limit.unwrap_or_default());
+        let settings = hook.claude.iter();
+        let settings: BTreeMap<String, String> = settings
+            .map(|(name, value)| (name.clone(), Value::to_string(value)))
+            .collect();
+        (at, line, settings)
+    };
+    let setting: Said = &|name, value| format!("{name}: {value}");
+    let whole = |line: &str, settings: &BTreeMap<String, String>| {
+        let settings: Vec<String> = settings.iter().map(|(n, v)| setting(n, v)).collect();
+        match settings.is_empty() {
+            true => line.to_string(),
+            false => format!("{line}（{}）", settings.join("；")),
+        }
     };
     let old = moved.old.pack.hooks.iter();
     let mut gone: Vec<_> = old.map(|h| read(h, moved.text(&h.command))).collect();
@@ -286,11 +302,24 @@ fn hooks(moved: &Moved, out: &mut PluginChanges) {
             None => come.push(hook),
         }
     }
-    for (at, now) in come {
+    // The same command there with other settings: only those are different.
+    come.retain(|(at, line, settings)| {
+        let same = |old: &(String, String, _)| old.0 == *at && old.1 == *line;
+        let Some(place) = gone.iter().position(same) else {
+            return true;
+        };
+        let (.., before) = gone.remove(place);
+        let said = named_changes(&before, settings, setting).unwrap_or_default();
+        out.changed.push(format!("{at}：{line} 的设置：{said}"));
+        false
+    });
+    for (at, line, settings) in come {
+        let now = whole(&line, &settings);
         // One in the same place has become this one.
-        match gone.iter().position(|(old, _)| *old == at) {
+        match gone.iter().position(|(old, ..)| *old == at) {
             Some(place) => {
-                let (_, before) = gone.remove(place);
+                let (_, before, settings) = gone.remove(place);
+                let before = whole(&before, &settings);
                 out.changed.push(format!("{at}：{before} → {now}"));
             }
             None => out.added.push(format!("{at}：{now}")),
@@ -298,7 +327,7 @@ fn hooks(moved: &Moved, out: &mut PluginChanges) {
     }
     let gone = gone
         .into_iter()
-        .map(|(at, before)| format!("{at}：{before}"));
+        .map(|(at, before, settings)| format!("{at}：{}", whole(&before, &settings)));
     out.removed.extend(gone);
 }
 

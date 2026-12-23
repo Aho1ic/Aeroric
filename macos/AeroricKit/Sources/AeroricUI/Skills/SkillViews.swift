@@ -80,9 +80,10 @@ public struct BuiltinSkillsPane: View {
     private var projects: some View {
         VStack(alignment: .leading, spacing: AeroricSpace.s) {
             Text("项目里的副本").font(.system(size: AeroricType.secondary, weight: .semibold))
-            Text("Codex 直连会话要把技能放进项目的 .agents/skills 才能用；这些副本已排除在 Git 之外。")
+            Text("直连的 Codex 从项目的 .agents/skills 读技能；只给部分项目的，Codex 预设、OMP 和 DSH 也从这里读。这些副本不会进 Git。")
                 .font(.system(size: AeroricType.caption))
                 .foregroundStyle(AeroricColor.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
             ForEach(book.projects) { project in
                 HStack {
                     Text(project.name).lineLimit(1)

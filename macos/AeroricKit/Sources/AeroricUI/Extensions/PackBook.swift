@@ -431,13 +431,14 @@ public enum PackText {
 
     /// Everything sessions run or connect to once the source is confirmed: what
     /// each is, its command or URL, and what goes with it — the variables, as
-    /// `NODE_OPTIONS` can load another file, or the names of the headers.
-    public static func reaches(_ pack: LivePack) -> [(what: String, target: String, with: [String])] {
+    /// `NODE_OPTIONS` can load another file, or the names of the headers; and a
+    /// hook's settings that only Claude knows.
+    public static func reaches(_ pack: LivePack) -> [(what: String, target: String, with: [String], settings: [String])] {
         pack.servers.map { server in
             ("MCP 服务器 \(server.name)", ServerText.target(server),
              server.url == nil ? ServerText.envLines(server.env)
-                 : server.headers.isEmpty ? [] : ["请求头 \(ServerText.headerNames(server.headers))"])
-        } + pack.hooks.map { (HookText.heading($0), HookText.plain($0.command, of: pack), []) }
+                 : server.headers.isEmpty ? [] : ["请求头 \(ServerText.headerNames(server.headers))"], [])
+        } + pack.hooks.map { (HookText.heading($0), HookText.plain($0.command, of: pack), [], HookText.settings($0.claude)) }
     }
 
     /// What the confirm sheet says over that list.

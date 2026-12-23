@@ -4,6 +4,7 @@ use super::{skill_id, tier_in, Rollout, Tier, RECALL};
 use crate::extensions::builtin_skills::{
     learned_described, learned_offers, write_learned_index, LearnedEntry, LearnedIndex,
 };
+use crate::extensions::packs::Scope;
 
 fn rig() -> (Rollout, PathBuf) {
     let data = std::env::temp_dir().join(format!("aeroric-rollout-{}", uuid::Uuid::new_v4()));
@@ -123,10 +124,10 @@ fn a_candidate_skill_is_not_offered() {
             "SSH 连接超时时加 ConnectTimeout".to_string()
         )]
     );
-    assert_eq!(learned_offers(&data, None).len(), 1);
+    assert_eq!(learned_offers(&data, Scope::Session(None)).len(), 1);
     r.set(&skill_id("ssh-timeout"), Tier::Candidate, 1).unwrap();
-    assert!(learned_offers(&data, None).is_empty());
+    assert!(learned_offers(&data, Scope::Session(None)).is_empty());
     r.revert(&skill_id("ssh-timeout")).unwrap();
-    assert_eq!(learned_offers(&data, None).len(), 1);
+    assert_eq!(learned_offers(&data, Scope::Session(None)).len(), 1);
     std::fs::remove_dir_all(&data).ok();
 }

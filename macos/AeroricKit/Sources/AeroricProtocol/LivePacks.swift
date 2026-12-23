@@ -79,15 +79,21 @@ public struct LivePackHook: Equatable, Sendable {
     public var matcher: String?
     /// Nil: the harness's own limit.
     public var timeoutSecs: Int?
+    /// Its other settings as the author wrote them (`if`, `asyncRewake`), known
+    /// by name or not. With any, only Claude is given the hook.
+    public var claude: [String: JSONValue]
 
-    public init(event: String, command: String = "", matcher: String? = nil, timeoutSecs: Int? = nil) {
+    public init(event: String, command: String = "", matcher: String? = nil, timeoutSecs: Int? = nil,
+                claude: [String: JSONValue] = [:]) {
         self.event = event; self.command = command; self.matcher = matcher; self.timeoutSecs = timeoutSecs
+        self.claude = claude
     }
 
     static func decode(_ value: JSONValue) -> LivePackHook? {
         value["event"]?.stringValue.map {
             LivePackHook(event: $0, command: value["command"]?.stringValue ?? "", matcher: value["matcher"]?.stringValue,
-                         timeoutSecs: value["timeoutSecs"]?.numberText.flatMap { Int($0) })
+                         timeoutSecs: value["timeoutSecs"]?.numberText.flatMap { Int($0) },
+                         claude: value["claude"]?.objectValue ?? [:])
         }
     }
 }

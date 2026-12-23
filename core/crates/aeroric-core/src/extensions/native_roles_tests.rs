@@ -128,15 +128,15 @@ fn the_folder_keeps_only_aerorics_current_roles() {
 fn mounting_gives_claude_and_omp_the_roles() {
     use crate::extensions::builtin_skills::{mount, Mount};
     let data = temp();
-    let plugin = mount(&data, "claude", None, Mount::ClaudePlugin { project: None })
+    let plugin = mount(&data, "claude", None, None, Mount::ClaudePlugin)
         .unwrap()
         .unwrap();
     assert!(plugin.join("agents/researcher.md").is_file());
     let omp_home = temp();
-    mount(&data, "omp", None, Mount::Home(&omp_home)).unwrap();
+    mount(&data, "omp", None, None, Mount::Home(&omp_home)).unwrap();
     assert!(omp_home.join("agents/aeroric-researcher.md").is_file());
     let codex_home = temp();
-    mount(&data, "codex", None, Mount::Home(&codex_home)).unwrap();
+    mount(&data, "codex", None, None, Mount::Home(&codex_home)).unwrap();
     assert!(!codex_home.join("agents").exists());
     for dir in [&data, &omp_home, &codex_home] {
         std::fs::remove_dir_all(dir).ok();

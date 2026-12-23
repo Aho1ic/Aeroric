@@ -78,8 +78,8 @@ B5-3a 之后，经验只有在 Agent 主动调用 `memory_recall` 时才会被�
 - 2026-10-31 目检报告（computer-use `2026-10-31-1512-aeroric-b5-skill-proposals`）后修了三处：
   - **配置型 Codex 拿不到"本项目"技能（P1）**：
     - 原因：一个配置的 Codex app-server 由所有项目共用，启动时以 `cwd = None` 挂载到共享的托管目录，于是项目技能被过滤掉了；逐会话的挂载钩子又只处理直接启动的 Codex。
-    - 修法：`before_codex_session` 遇到 `ServerKey::Config` 时，走新的 `Mount::CodexProjectLearned`，把这个项目适用的学会技能写成项目 `.agents/skills` 里带标记的副本（`sync_learned`）。清理时只动 marker 以 `learned-` 开头的副本，不碰直接启动的 Codex 留下的内置副本。同时，没有 cwd 的共享 home 不再挂任何学会的技能，免得同一个技能出现两份。
-    - 已知限制：配置型 Claude 和 omp 启动时带 cwd，项目技能能挂上；但同一配置的托管目录在并发会话之间共用，两个不同项目的会话同时启动时，理论上可能看到对方项目的技能。
+    - 修法：`before_codex_session` 遇到 `ServerKey::Config` 时，把这个项目适用的学会技能写成项目 `.agents/skills` 里带标记的副本。清理时不碰直接启动的 Codex 留下的内置副本。共享 home 只挂给所有项目的学会技能，免得同一个技能出现两份。
+    - 只属于一个项目的，配置型 Claude 从这次启动的插件拿，OMP 和 DSH 也从项目的副本拿，共用的托管目录里不放，见[每一家都给得到](2026-12-23-limited-skills-reach-every-agent.md)。
   - **同一会话的待确认记忆遮住了技能提案（P2）**：`AttentionQueue` 原来每个会话只出一行，记忆待确认排在技能提案前面。现在会话自身的那一行之外，记忆和技能提案各占一行，行 id 分别是 `<task>#memory`、`<task>#skill`。
   - **停止后任务一直显示运行中（P2）**：
     - 原因：关闭原生会话时会先退订，收不到回合结束；会话进程已经退出时，`cancel` 又找不到驱动。两种情况下都没有人回写终态。

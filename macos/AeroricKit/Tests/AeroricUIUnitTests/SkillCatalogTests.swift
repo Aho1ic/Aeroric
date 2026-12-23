@@ -84,6 +84,25 @@ final class SkillCatalogTests: XCTestCase {
         XCTAssertEqual(Set(cards.map(\.id)).count, 4)
     }
 
+    /// A Claude session of an Agent configuration has a limited skill in its
+    /// plugin, so it is called as in a direct one; the same skill of a pack for
+    /// every project is another card.
+    func testALimitedSkillIsCalledByItsPluginInEveryClaudeSession() {
+        func skill(_ limited: Bool?) -> LiveSkillDefinition? {
+            var fields = definition("triage", "pack", version: "插件“团队包”").fields
+            fields["limited"] = limited.map { .bool($0) }
+            fields["harnesses"] = .array(SkillCard.order.map { .string($0) })
+            return LiveSkillDefinition.decode(.object(fields))
+        }
+        let cards = SkillCard.merge([skill(true), skill(nil)].compactMap { $0 })
+        XCTAssertEqual(cards.map(\.skill.limited), [true, false])
+        XCTAssertEqual(Set(cards.map(\.id)).count, 2)
+        XCTAssertEqual(cards[0].calls.map(\.text), ["/aeroric:triage", "$triage", "/triage"])
+        XCTAssertEqual(cards[0].calls.map(\.titles), [["直连的 Claude", "Claude 预设"], ["Codex"], ["OMP", "DSH"]])
+        XCTAssertEqual(cards[1].calls.map(\.text), ["/aeroric:triage", "/triage", "$triage"])
+        XCTAssertEqual(cards[1].calls[1].titles, ["Claude 预设", "OMP", "DSH"])
+    }
+
     /// 会话信息 says how many skills the last launch had, what changed from
     /// the launch before, and 未记录 for a session from before C7.
     func testASessionsLaunchesSayWhatTheyHad() async {

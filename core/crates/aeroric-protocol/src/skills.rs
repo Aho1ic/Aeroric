@@ -42,6 +42,10 @@ pub struct SkillDefinition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     pub embedded: bool,
+    /// For some projects only: a Claude session with an Agent configuration has
+    /// it in a plugin and calls it `/aeroric:<id>`, not `/<id>`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub limited: bool,
     #[serde(default)]
     pub summary: String,
     /// The harnesses that can be given it.

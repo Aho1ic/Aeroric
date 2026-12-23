@@ -18,7 +18,7 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
 use super::packs::{self, Plan, Target};
-use super::secret_text;
+use super::{json_size, secret_text};
 
 /// What a hook's matcher is compared with.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -66,6 +66,79 @@ pub(super) fn event_in(family: ProtocolFamily, event: &str) -> Option<&'static s
         ProtocolFamily::Codex => codex.then_some(name),
         ProtocolFamily::Omp | ProtocolFamily::Dsh => None,
     }
+}
+
+/// Whether `family` can be given the hook at all: it has the event, and knows
+/// every setting. Only Claude Code knows those in [`PackHook::claude`]; without
+/// them the hook would run when its author did not want it.
+pub(super) fn takes(family: ProtocolFamily, hook: &PackHook) -> bool {
+    let knows = family == ProtocolFamily::Claude || hook.claude.is_empty();
+    knows && event_in(family, &hook.event).is_some()
+}
+
+/// How much a hook's settings may hold, as JSON.
+const MOST_SETTINGS: usize = 4 * 1024;
+
+/// Whether the app can read every number in `value`. Apple's parser gives up on
+/// one that is too large for it, and the app then drops its connection to the
+/// host. With an exponent that is hard to tell: it refuses some a double holds.
+pub(super) fn numbers_fit(value: &Value) -> bool {
+    match value {
+        Value::Number(number) => {
+            let written = number.to_string();
+            written.len() <= 32 && !written.contains(['e', 'E'])
+        }
+        Value::Array(all) => all.iter().all(numbers_fit),
+        Value::Object(fields) => fields.values().all(numbers_fit),
+        _ => true,
+    }
+}
+
+/// Whether the names in `fields`, and in what they hold, are plain: the page takes
+/// two that look the same for one, and shows one of them.
+fn names_fit(fields: &Map<String, Value>) -> bool {
+    fn within(value: &Value) -> bool {
+        match value {
+            Value::Array(all) => all.iter().all(within),
+            Value::Object(fields) => names_fit(fields),
+            _ => true,
+        }
+    }
+    let in_name = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    let fits = |name: &str| (1..=40).contains(&name.len()) && name.chars().all(in_name);
+    fields
+        .iter()
+        .all(|(name, value)| fits(name) && within(value))
+}
+
+/// Why Claude is not given a hook with these settings. What runs, how and for
+/// how long is said by the pack's own fields. Of a file with a bad value Claude
+/// Code can refuse the whole, and every pack's hooks are in one.
+pub(super) fn settings_problem(claude: &Map<String, Value>) -> Option<String> {
+    if !names_fit(claude) {
+        return Some("有一个设置的名字看不懂".into());
+    }
+    for (name, value) in claude {
+        if !numbers_fit(value) {
+            return Some(format!("设置 {name} 里有一个数带了指数，或者太长"));
+        }
+        let fits = match name.as_str() {
+            // One with either of the last two is a guard it cannot load to Claude
+            // Code, whatever the event.
+            "type" | "command" | "args" | "timeout" | "shell" | "PreToolUse"
+            | "PermissionRequest" => return Some(format!("写了还不支持的设置 {name}")),
+            "if" | "statusMessage" => value.is_string(),
+            "async" | "asyncRewake" | "once" | "holdsTools" => value.is_boolean(),
+            "rewakeMessage" | "rewakeSummary" => value.as_str().is_some_and(|t| !t.is_empty()),
+            "onFailure" => value == "continue" || value == "block",
+            _ => true,
+        };
+        if !fits {
+            return Some(format!("设置 {name} 的值，Claude 不认"));
+        }
+    }
+    let long = json_size(claude) > MOST_SETTINGS;
+    long.then(|| "它的设置加起来超过 4 KB".into())
 }
 
 pub(super) fn about_a_tool(event: &str) -> bool {
@@ -146,7 +219,13 @@ fn withheld(pack: &Pack, hook: &PackHook, target: Target) -> Option<String> {
             packs::harness(family),
             hook.event
         )),
-        _ => None,
+        ProtocolFamily::Claude => settings_problem(&hook.claude),
+        ProtocolFamily::Codex if !takes(target.family, hook) => {
+            let names: Vec<&str> = hook.claude.keys().map(String::as_str).collect();
+            let names = secret_text::cut(&names.join("、"), 100);
+            Some(format!("写了只有 Claude 认识的设置 {names}"))
+        }
+        ProtocolFamily::Codex => None,
     }
 }
 
@@ -160,10 +239,9 @@ pub(super) fn plan(all: &[Pack], target: Target, out: &mut Plan) {
                         pack: pack.name.clone(),
                         hook: hook.clone(),
                     });
-                    let place = match (target.family, target.managed) {
-                        (ProtocolFamily::Codex, _) => "写进本次会话的 config.hooks，带信任记录",
-                        (_, true) => "写进这次启动的 Hook 插件（--plugin-dir）",
-                        (_, false) => "写进会话插件的 hooks/hooks.json",
+                    let place = match target.family {
+                        ProtocolFamily::Codex => "写进本次会话的 config.hooks，带信任记录",
+                        _ => "写进会话插件的 hooks/hooks.json",
                     };
                     (true, place.into())
                 }
@@ -221,7 +299,10 @@ pub fn claude(all: &[Pack], project: Option<&str>) -> Option<Value> {
             let Some(event) = event_in(target.family, &hook.event) else {
                 continue;
             };
-            let mut handler = json!({"type": "command", "command": hook.command});
+            // The pack's own fields last: no setting takes their place.
+            let mut handler = Value::Object(hook.claude.clone());
+            handler["type"] = json!("command");
+            handler["command"] = json!(hook.command);
             if let Some(seconds) = hook.timeout_secs {
                 handler["timeout"] = json!(seconds);
             }

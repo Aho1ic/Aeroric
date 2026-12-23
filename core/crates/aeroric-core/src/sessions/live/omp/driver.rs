@@ -35,6 +35,8 @@ use aeroric_protocol::delivery::{DeliveredTurn, ReceiptOutcome};
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OmpStart {
     pub task_id: String,
+    /// What is limited to some projects goes by it.
+    pub project_id: String,
     pub agent: String,
     pub cwd: String,
     /// `--add-dir` for each linked folder.
@@ -618,6 +620,7 @@ impl Actor {
             let state = self.state.lock();
             OmpStart {
                 task_id: self.task_id.clone(),
+                project_id: state.project_id.clone(),
                 agent: state.agent.clone(),
                 cwd: state.cwd.clone(),
                 extra_dirs: state.extra_dirs.clone(),

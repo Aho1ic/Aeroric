@@ -301,8 +301,8 @@ fn limit(pack: &Pack, registered: &[String]) -> Option<String> {
 }
 
 /// The packs' hooks as a session of `project` gets them; without one, as a
-/// session of the pack's own. A pack is a group of each harness that has the
-/// event of one of its hooks, with those; one that neither has is Claude's.
+/// session of the pack's own. A pack is a group of each harness that takes one
+/// of its hooks, with those; one that neither takes is Claude's.
 fn pack_groups(
     data_dir: &Path,
     project: Option<&str>,
@@ -352,14 +352,14 @@ fn pack_groups(
                 _ => None,
             };
             let listed = |(at, hook): (usize, &PackHook)| {
-                let event = pack_hooks::event_in(family, &hook.event);
-                if event.is_none() && family != Family::Claude {
+                if family != Family::Claude && !pack_hooks::takes(family, hook) {
                     return None;
                 }
+                let event = pack_hooks::event_in(family, &hook.event);
                 let run = |(place, target, items): &(&str, Target, Vec<PackItem>)| {
                     let item = items.get(at)?;
-                    let listed_there = target.family != family
-                        && pack_hooks::event_in(target.family, &hook.event).is_some();
+                    let listed_there =
+                        target.family != family && pack_hooks::takes(target.family, hook);
                     let verdict = if listed_there {
                         Err(other.to_string())
                     } else if !item.ready {

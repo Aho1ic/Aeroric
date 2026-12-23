@@ -339,6 +339,33 @@ public enum HookText {
             .compactMap { $0 }.joined(separator: " · ")
     }
 
+    /// Said over a hook's `settings`.
+    static let onlyClaude = "只有 Claude 会运行它"
+
+    /// The settings of a hook that only Claude knows, a line each, as JSON and
+    /// whole: they are part of what is agreed to, and Claude can know more of
+    /// them than this page does.
+    static func settings(_ claude: [String: JSONValue]) -> [String] {
+        claude.sorted { $0.key < $1.key }.map { "\(Written.whole($0.key)): \(json($0.value))" }
+    }
+
+    private static func json(_ value: JSONValue) -> String {
+        switch value {
+        case .null: "null"
+        case let .bool(on): on ? "true" : "false"
+        case let .number(text): text
+        case let .string(text): quoted(text)
+        case let .array(all): "[" + all.map(json).joined(separator: ", ") + "]"
+        case let .object(fields):
+            "{" + fields.sorted { $0.key < $1.key }.map { "\(quoted($0.key)): \(json($0.value))" }.joined(separator: ", ") + "}"
+        }
+    }
+
+    /// By scalars: a letter of Swift's can be a quote and what follows it.
+    private static func quoted(_ text: String) -> String {
+        "\"" + Written.whole(text.unicodeScalars.map { $0 == "\"" || $0 == "\\" ? "\\\($0)" : String($0) }.joined()) + "\""
+    }
+
     /// Said once where such commands are looked at.
     static let variables = "插件的命令运行前，会先设好它自己的两个变量：CLAUDE_PLUGIN_ROOT 和 CLAUDE_PLUGIN_DATA；插件不在了就不运行。"
 

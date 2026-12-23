@@ -77,10 +77,14 @@ pub fn support(family: ProtocolFamily, place: Place, feature: Feature) -> Capabi
             "DSH 的 ACP 没有声明 systemPrompt，没有系统层入口；开场白和交接简报以“Aeroric 附加的上下文”放在第一条消息前",
         ),
         (_, F::SurfaceSkills) if place == Place::Remote => no("Aeroric 不给远端会话挂技能"),
-        (P::Codex, F::SurfaceSkills) => yes(Some("项目 .agents/skills 下带标记的副本")),
+        (P::Codex, F::SurfaceSkills) => yes(Some(
+            "直连：项目 .agents/skills 下带标记的副本；Agent 预设：受管 home，只给部分项目的在项目 .agents/skills",
+        )),
         (P::Claude, F::SurfaceSkills) => yes(Some("会话插件（--plugin-dir）或受管 home")),
-        (P::Omp, F::SurfaceSkills) => yes(Some("受管 home")),
-        (P::Dsh, F::SurfaceSkills) => yes(Some("受管配置目录")),
+        (P::Omp, F::SurfaceSkills) => yes(Some("受管 home；只给部分项目的在项目 .agents/skills")),
+        (P::Dsh, F::SurfaceSkills) => yes(Some(
+            "受管配置目录；只给部分项目的在项目 .agents/skills",
+        )),
         (_, F::SurfaceEvents) if place == Place::Remote => no("远端会话没有接 Harness 自己的 Hook"),
         (P::Claude, F::SurfaceEvents) => {
             yes(Some("启动时用 --plugin-dir 给，写在插件的 hooks/hooks.json 里"))
@@ -197,6 +201,11 @@ mod tests {
     #[test]
     fn the_drivers_facts_hold() {
         let at = |f, feature| support(f, Place::Local, feature);
+        for family in ProtocolFamily::ALL {
+            let skills = at(*family, Feature::SurfaceSkills).note.unwrap();
+            let copies = skills.contains("只给部分项目的在项目 .agents/skills");
+            assert_eq!(copies, *family != ProtocolFamily::Claude, "{skills}");
+        }
         assert_eq!(
             at(ProtocolFamily::Codex, Feature::Review).state,
             SupportState::Yes

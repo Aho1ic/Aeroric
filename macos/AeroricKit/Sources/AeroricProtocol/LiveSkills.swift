@@ -11,6 +11,8 @@ public struct LiveSkillDefinition: Equatable, Sendable, Identifiable {
     public var contentHash: String
     public var path: String?
     public var embedded: Bool
+    /// For some projects only: every Claude session has it in a plugin.
+    public var limited: Bool
     public var summary: String
     public var harnesses: [String]
     public var active: Bool
@@ -19,8 +21,8 @@ public struct LiveSkillDefinition: Equatable, Sendable, Identifiable {
     public var id: String { "\(source)#\(skillId)#\(path ?? "")" }
 
     public init(skillId: String, name: String = "", source: String, version: String = "", contentHash: String = "",
-                path: String? = nil, embedded: Bool = false, summary: String = "", harnesses: [String] = [],
-                active: Bool = true, note: String? = nil) {
+                path: String? = nil, embedded: Bool = false, limited: Bool = false, summary: String = "",
+                harnesses: [String] = [], active: Bool = true, note: String? = nil) {
         self.skillId = skillId
         self.name = name.isEmpty ? skillId : name
         self.source = source
@@ -28,6 +30,7 @@ public struct LiveSkillDefinition: Equatable, Sendable, Identifiable {
         self.contentHash = contentHash
         self.path = path
         self.embedded = embedded
+        self.limited = limited
         self.summary = summary
         self.harnesses = harnesses
         self.active = active
@@ -41,6 +44,7 @@ public struct LiveSkillDefinition: Equatable, Sendable, Identifiable {
                                    version: f["version"]?.stringValue ?? "",
                                    contentHash: f["contentHash"]?.stringValue ?? "",
                                    path: f["path"]?.stringValue, embedded: f["embedded"]?.boolValue ?? false,
+                                   limited: f["limited"]?.boolValue ?? false,
                                    summary: f["summary"]?.stringValue ?? "",
                                    harnesses: (f["harnesses"]?.arrayValue ?? []).compactMap(\.stringValue),
                                    active: f["active"]?.boolValue ?? true, note: f["note"]?.stringValue)

@@ -24,6 +24,25 @@ fn skill(dir: &Path, description: &str) {
     .unwrap();
 }
 
+/// A launch of project `p1` with an Agent configuration.
+fn launch(family: ProtocolFamily) -> Target<'static> {
+    Target {
+        family,
+        remote: false,
+        managed: true,
+        project: Some("p1"),
+    }
+}
+
+/// The projects Aeroric has, by id.
+fn register(data: &Path, projects: &[(&str, &Path)]) {
+    let listed = projects
+        .iter()
+        .map(|(id, path)| serde_json::json!({"id": id, "path": path}));
+    let listed = serde_json::Value::Array(listed.collect());
+    std::fs::write(data.join("projects.json"), listed.to_string()).unwrap();
+}
+
 fn learned(data: &Path, name: &str, version: u32, project: Option<&Path>) {
     let dir = builtin::learned_dir(data)
         .join(name)
@@ -99,7 +118,13 @@ fn every_source_is_listed_with_its_version() {
     );
 
     // What a Claude launch is given: all four; Codex gets no plugin.
-    let claude = plan(&data, "claude", Scope::Shared, Some(&project), Some(&home));
+    let claude = plan(
+        &data,
+        "claude",
+        Scope::Managed(Some("p1")),
+        Some(&project),
+        Some(&home),
+    );
     let reasons: BTreeSet<(SkillSource, MountReason)> =
         claude.iter().map(|m| (m.source, m.reason)).collect();
     assert_eq!(
@@ -111,7 +136,13 @@ fn every_source_is_listed_with_its_version() {
             (SkillSource::Plugin, MountReason::Plugin),
         ])
     );
-    let codex = plan(&data, "codex", Scope::Shared, Some(&project), Some(&home));
+    let codex = plan(
+        &data,
+        "codex",
+        Scope::Managed(Some("p1")),
+        Some(&project),
+        Some(&home),
+    );
     assert!(codex
         .iter()
         .all(|m| m.source != SkillSource::Plugin && m.source != SkillSource::User));
@@ -192,7 +223,13 @@ fn a_name_in_two_sources_says_which_wins() {
     assert!(!plans[0].active);
     assert_eq!(plans[0].note.as_deref(), Some("已关闭"));
 
-    let claude = plan(&data, "claude", Scope::Shared, Some(&project), Some(&home));
+    let claude = plan(
+        &data,
+        "claude",
+        Scope::Managed(Some("p1")),
+        Some(&project),
+        Some(&home),
+    );
     let source = |id: &str| {
         claude
             .iter()
@@ -203,7 +240,13 @@ fn a_name_in_two_sources_says_which_wins() {
     assert_eq!(source("brainstorming"), vec![SkillSource::User]);
     assert_eq!(source("systematic-debugging"), vec![SkillSource::Builtin]);
     assert!(source("executing-plans").is_empty());
-    let codex = plan(&data, "codex", Scope::Shared, Some(&project), Some(&home));
+    let codex = plan(
+        &data,
+        "codex",
+        Scope::Managed(Some("p1")),
+        Some(&project),
+        Some(&home),
+    );
     assert_eq!(
         codex
             .iter()
@@ -215,33 +258,103 @@ fn a_name_in_two_sources_says_which_wins() {
 }
 
 /// A learned skill of one project is listed with where it applies, and a
-/// launch elsewhere is not given it.
+/// launch of another is not given it, wherever that one lies.
 #[test]
 fn a_project_skill_applies_in_its_project_only() {
-    let (data, home, project, other) = (temp(), temp(), temp(), temp());
+    let (data, home, project) = (temp(), temp(), temp());
+    let other = project.join("other");
+    std::fs::create_dir_all(other.join(".git")).unwrap();
+    register(&data, &[("p1", &project), ("p2", &other)]);
     learned(&data, "deploy-steps", 1, Some(&project));
-    let here = catalog(&data, Some(("p1", &project)), &[], Some(&home));
-    let skill = here.iter().find(|s| s.id == "deploy-steps").unwrap();
-    assert!(skill.active);
-    assert!(skill.note.as_deref().unwrap().starts_with("只在项目 "));
-    let there = catalog(&data, Some(("p1", &other)), &[], Some(&home));
-    assert!(
-        !there
-            .iter()
-            .find(|s| s.id == "deploy-steps")
-            .unwrap()
-            .active
-    );
-    assert!(
-        plan(&data, "omp", Scope::Shared, Some(&project), Some(&home))
-            .iter()
-            .any(|m| m.skill_id == "deploy-steps")
-    );
-    assert!(
-        !plan(&data, "omp", Scope::Shared, Some(&other), Some(&home))
-            .iter()
-            .any(|m| m.skill_id == "deploy-steps")
-    );
+    let listed = |asked: Option<(&str, &Path)>| {
+        let all = catalog(&data, asked, &[], Some(&home));
+        all.into_iter().find(|s| s.id == "deploy-steps").unwrap()
+    };
+    let here = listed(Some(("p1", &project)));
+    assert!(here.active && here.limited);
+    assert_eq!(here.harnesses, HARNESSES);
+    assert!(here.note.as_deref().unwrap().starts_with("只在项目 "));
+    assert!(listed(None).active);
+    assert!(!listed(Some(("p2", &other))).active);
+    let given = |family, managed, id| {
+        let target = Target {
+            managed,
+            project: Some(id),
+            ..launch(family)
+        };
+        let scope = target.scope(&data);
+        let all = plan(&data, "omp", scope, Some(&project), Some(&home));
+        all.iter().any(|m| m.skill_id == "deploy-steps")
+    };
+    for family in ProtocolFamily::ALL {
+        for managed in [true, false] {
+            assert!(given(*family, managed, "p1"), "{family:?}");
+            assert!(!given(*family, managed, "p2"), "{family:?}");
+        }
+    }
+
+    // DSH reads the folder of the repository above the project, not its own.
+    let repo = temp();
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    let app = repo.join("app");
+    register(&data, &[("p1", &app)]);
+    learned(&data, "deploy-steps", 1, Some(&app));
+    let below = listed(Some(("p1", &app)));
+    assert_eq!(below.harnesses, ["claude", "codex", "omp"]);
+    assert!(below.note.unwrap().contains("DSH 只读仓库最上层"));
+    assert!(!given(ProtocolFamily::Dsh, true, "p1"));
+    assert!(given(ProtocolFamily::Omp, true, "p1"));
+    for dir in [&data, &home, &project, &repo] {
+        std::fs::remove_dir_all(dir).ok();
+    }
+}
+
+/// Where sessions of other projects would read the copies too, the page says who
+/// is not given a limited skill, and the launch is not either.
+#[test]
+fn a_skill_other_projects_would_read_says_who_goes_without() {
+    let (data, home, repo) = (temp(), temp(), temp());
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    let app = repo.join("app");
+    let pack = packs::dir(&data).join("team");
+    skill(&pack.join("skills/triage"), "分拣议题");
+    let manifest = serde_json::json!({"id": "team", "name": "team", "projects": ["p1"],
+        "skills": ["triage"]});
+    std::fs::write(pack.join(packs::MANIFEST), manifest.to_string()).unwrap();
+    let rows = |folder: &Path| {
+        register(&data, &[("p1", folder), ("p2", &app)]);
+        learned(&data, "deploy-steps", 1, Some(folder));
+        let all = catalog(
+            &data,
+            Some(("p1", folder)),
+            &["p1".to_string()],
+            Some(&home),
+        );
+        let limited: Vec<_> = all.into_iter().filter(|s| s.limited).collect();
+        assert_eq!(limited.len(), 2);
+        limited
+    };
+    for (folder, why) in [(&home, "你的个人文件夹"), (&repo, "还有别的项目")] {
+        for row in rows(folder) {
+            assert_eq!(row.harnesses, ["claude", "codex"], "{}", row.id);
+            let note = row.note.unwrap();
+            let who = "Codex 预设、OMP 和 DSH 里没有：";
+            assert!(note.contains(who) && note.contains(why), "{note}");
+        }
+    }
+    for family in ProtocolFamily::ALL {
+        let scope = launch(*family).scope(&data);
+        let shared = matches!(scope, Scope::Shared(_));
+        assert_eq!(shared, *family != ProtocolFamily::Claude, "{family:?}");
+    }
+    // In a repository of its own a session looks no further up.
+    std::fs::create_dir_all(app.join(".git")).unwrap();
+    for row in rows(&repo) {
+        assert_eq!(row.harnesses, HARNESSES, "{}", row.id);
+    }
+    for dir in [&data, &home, &repo] {
+        std::fs::remove_dir_all(dir).ok();
+    }
 }
 
 /// Each launch keeps what it was given: a skill upgraded mid-session shows
@@ -255,7 +368,7 @@ fn each_launch_keeps_the_versions_it_had() {
     log.note(
         "task-1",
         "claude",
-        Scope::Shared,
+        launch(ProtocolFamily::Claude),
         Some(&project),
         Some(&home),
         10,
@@ -269,7 +382,7 @@ fn each_launch_keeps_the_versions_it_had() {
     log.note(
         "task-1",
         "claude",
-        Scope::Shared,
+        launch(ProtocolFamily::Claude),
         Some(&project),
         Some(&home),
         10,
@@ -278,7 +391,7 @@ fn each_launch_keeps_the_versions_it_had() {
     log.note(
         "task-1",
         "claude",
-        Scope::Shared,
+        launch(ProtocolFamily::Claude),
         Some(&project),
         Some(&home),
         20,
@@ -313,7 +426,7 @@ fn each_launch_keeps_the_versions_it_had() {
         log.note(
             "task-1",
             "codex",
-            Scope::Shared,
+            launch(ProtocolFamily::Codex),
             Some(&project),
             Some(&home),
             100 + at,
@@ -321,7 +434,8 @@ fn each_launch_keeps_the_versions_it_had() {
     }
     assert_eq!(log.launches("task-1").len(), 20);
     // An id that is not a plain file name is kept under its hash.
-    log.note("../evil", "codex", Scope::Shared, None, Some(&home), 1);
+    let codex = launch(ProtocolFamily::Codex);
+    log.note("../evil", "codex", codex, None, Some(&home), 1);
     assert_eq!(log.launches("../evil").len(), 1);
     assert!(!data.join("evil.json").exists());
     assert_eq!(harness_of("claude-code"), "claude");
@@ -364,17 +478,23 @@ fn a_packs_skills_and_commands_are_listed_and_recorded() {
     assert!(!row("gone").active && row("gone").note.unwrap().contains("SKILL.md"));
 
     let mounted = |harness: &str| {
-        plan(&data, harness, Scope::Shared, Some(&project), Some(&home))
-            .into_iter()
-            .filter(|s| s.reason == MountReason::Pack)
-            .map(|s| s.skill_id)
-            .collect::<Vec<_>>()
+        plan(
+            &data,
+            harness,
+            Scope::Managed(Some("p1")),
+            Some(&project),
+            Some(&home),
+        )
+        .into_iter()
+        .filter(|s| s.reason == MountReason::Pack)
+        .map(|s| s.skill_id)
+        .collect::<Vec<_>>()
     };
     assert_eq!(mounted("codex"), ["standup", "triage"]);
     let before = fingerprint(&plan(
         &data,
         "codex",
-        Scope::Shared,
+        Scope::Managed(Some("p1")),
         Some(&project),
         Some(&home),
     ));
@@ -382,7 +502,7 @@ fn a_packs_skills_and_commands_are_listed_and_recorded() {
     let after = fingerprint(&plan(
         &data,
         "codex",
-        Scope::Shared,
+        Scope::Managed(Some("p1")),
         Some(&project),
         Some(&home),
     ));
@@ -403,7 +523,7 @@ fn a_packs_skills_and_commands_are_listed_and_recorded() {
 }
 
 /// 2026-12-23: a pack for one project is listed and recorded as it is mounted:
-/// for that project's direct Claude and Codex sessions, and for nobody else.
+/// for that project's sessions, of every harness, and for nobody else's.
 #[test]
 fn a_limited_packs_skill_is_listed_where_it_is_mounted() {
     let (data, home, project) = (temp(), temp(), temp());
@@ -423,26 +543,24 @@ fn a_limited_packs_skill_is_listed_where_it_is_mounted() {
         catalog(&data, project, &["p1".to_string()], Some(&home))
             .into_iter()
             .filter(|s| s.source == SkillSource::Pack)
-            .map(|s| (s.version, s.harnesses, s.active, s.note.unwrap_or_default()))
             .collect::<Vec<_>>()
     };
-    let direct = vec!["claude".to_string(), "codex".to_string()];
     for asked in [Some(("p1", project.as_path())), None] {
-        let rows = listed(asked);
-        assert_eq!((&rows[0].1, rows[0].2), (&direct, true), "{asked:?}");
-        assert!(rows[0].3.starts_with("只给直连的 Claude 和 Codex"));
+        let row = &listed(asked)[0];
+        assert_eq!(row.harnesses, HARNESSES, "{asked:?}");
+        assert!(row.active && row.limited && row.note.is_none(), "{row:?}");
     }
-    let rows = listed(Some(("p2", &project)));
-    assert!(rows[0].1.is_empty() && !rows[0].2);
-    assert!(rows[0].3.contains("不包括这个项目"), "{}", rows[0].3);
+    let row = &listed(Some(("p2", &project)))[0];
+    assert!(row.harnesses.is_empty() && !row.active);
+    assert!(row.note.as_ref().unwrap().contains("不包括这个项目"));
 
     // The first of its projects was removed: asked as the one that is left.
     write("a-team", Some(&["gone", "p1"]));
-    assert_eq!(listed(None)[0].1, direct);
+    assert_eq!(listed(None)[0].harnesses, HARNESSES);
     write("a-team", Some(&["gone"]));
-    let rows = listed(None);
-    assert!(rows[0].1.is_empty() && !rows[0].2);
-    assert_eq!(rows[0].3, "选的项目都已移除");
+    let row = &listed(None)[0];
+    assert!(row.harnesses.is_empty() && !row.active);
+    assert_eq!(row.note.as_deref(), Some("选的项目都已移除"));
     write("a-team", Some(&["p1"]));
 
     let given = |scope: Scope| {
@@ -452,19 +570,30 @@ fn a_limited_packs_skill_is_listed_where_it_is_mounted() {
             .map(|s| s.version)
             .collect::<Vec<_>>()
     };
-    assert_eq!(given(Scope::Session(Some("p1"))), ["插件“a-team”"]);
-    assert!(given(Scope::Session(Some("p2"))).is_empty());
-    assert!(given(Scope::Shared).is_empty());
+    for own in [Scope::Session(Some("p1")), Scope::Managed(Some("p1"))] {
+        assert_eq!(given(own), ["插件“a-team”"]);
+    }
+    for other in [Scope::Session(Some("p2")), Scope::Managed(Some("p2"))] {
+        assert!(given(other).is_empty());
+    }
 
-    // One for every project with a skill of the same name: the limited one has
-    // it in its project's direct sessions, this one everywhere else.
+    // One for every project with a skill of the same name: the first has it in
+    // the direct sessions of the project, and the home, where this one is for
+    // the others, is not given a second.
     write("b-all", None);
     assert_eq!(given(Scope::Session(Some("p1"))), ["插件“a-team”"]);
-    assert_eq!(given(Scope::Shared), ["插件“b-all”"]);
+    assert_eq!(given(Scope::Managed(Some("p1"))), ["插件“b-all”"]);
     let rows = listed(Some(("p1", &project)));
-    let all = rows.iter().find(|r| r.0.contains("b-all")).unwrap();
-    assert_eq!(all.1, ["omp", "dsh"]);
-    assert!(all.3.contains("同名技能已由“a-team”提供"), "{}", all.3);
+    let said = |id: &str| {
+        let row = rows.iter().find(|r| r.version.contains(id)).unwrap();
+        (row.harnesses.clone(), row.note.clone().unwrap())
+    };
+    let (harnesses, note) = said("a-team");
+    assert_eq!(harnesses, ["claude", "codex"]);
+    assert!(note.starts_with("只给直连的 Claude 和 Codex：同名技能已由“b-all”"));
+    let (harnesses, note) = said("b-all");
+    assert_eq!(harnesses, ["omp", "dsh"]);
+    assert!(note.contains("同名技能已由“a-team”提供"), "{note}");
     for dir in [&data, &home, &project] {
         std::fs::remove_dir_all(dir).ok();
     }

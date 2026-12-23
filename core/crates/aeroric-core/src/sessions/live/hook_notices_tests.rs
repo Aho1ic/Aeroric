@@ -101,7 +101,12 @@ fn a_claude_hook_that_refuses_says_so() {
     let block = json!({"decision": "block", "reason": "还有测试没过"});
     assert_eq!(
         claude(response("Stop", "success", Some(0), &block.to_string(), "")),
-        "“回合结束”的 Hook 没让它停下：还有测试没过"
+        "“回合结束”的 Hook 要它接着做：还有测试没过"
+    );
+    // One that ran in the background, after the turn had ended.
+    assert_eq!(
+        claude(response("Stop", "error", Some(2), "", "有个漏洞")),
+        "“回合结束”的 Hook 要它接着做：有个漏洞"
     );
 }
 

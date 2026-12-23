@@ -15,11 +15,12 @@ use std::path::{Path, PathBuf};
 use aeroric_protocol::skills::{
     MountReason, MountedSkill, SkillDefinition, SkillLaunch, SkillSource,
 };
+use aeroric_protocol::ProtocolFamily;
 use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
 
 use super::builtin_skills::{self as builtin, LearnedIndex};
-use super::packs::{self, Scope};
+use super::packs::{self, Scope, Target};
 use super::{json_size, REPLY_LIMIT};
 use crate::storage::launch_log;
 
@@ -218,50 +219,65 @@ impl PackSkill {
     }
 }
 
-/// A limited pack stays out of the places where the other kinds of session of
-/// the same project would read it.
-const DIRECT_ONLY: &str = "只给直连的 Claude 和 Codex；别的目录由几个项目的会话共用，不放进去";
-
-/// The packs' skills and commands. A direct Claude or Codex session is given
-/// those open to its project, every other one those open to all; without a
-/// `project`, a limited pack is shown as a session of one of its own gets it.
+/// The packs' skills and commands, for the sessions of `project`; without one, a
+/// limited pack is shown as a session of one of its own projects gets it. A
+/// direct session and one with a home that others read can have a name from
+/// different packs ([`packs::Scope`]).
 fn pack_definitions(
     data_dir: &Path,
     project: Option<&str>,
     registered: &[String],
+    home: Option<&Path>,
     user_of: &dyn Fn(&str) -> Vec<&'static str>,
 ) -> Vec<SkillDefinition> {
     let (found, _) = packs::load(data_dir);
-    let shared = packs::skills(data_dir, &found, Scope::Shared);
     let mut out = Vec::new();
     for pack in &found {
         let project = project.or_else(|| packs::own_project(pack, registered));
-        let direct = packs::skills(data_dir, &found, Scope::Session(project));
-        // Both list every skill of every pack in the same order.
-        for ((of, _, name, direct), (_, _, _, shared)) in direct.into_iter().zip(&shared) {
-            if of.id != pack.id {
-                continue;
-            }
+        let given = |family, managed| {
+            let target = Target {
+                family,
+                remote: false,
+                managed,
+                project,
+            };
+            let scope = target.scope_for(data_dir, home);
+            let all = packs::skills(data_dir, &found, scope);
+            let of_it = all.into_iter().filter(|(of, ..)| of.id == pack.id);
+            of_it.map(|(_, _, name, source)| (name, source))
+        };
+        let direct = given(ProtocolFamily::Claude, false);
+        let managed = given(ProtocolFamily::Claude, true);
+        // A configured Codex has its skills where OMP does.
+        let omp = given(ProtocolFamily::Omp, true);
+        let dsh = given(ProtocolFamily::Dsh, true);
+        // Each lists every skill of the pack in the same order.
+        let rows = direct.zip(managed).zip(omp.zip(dsh));
+        for (((name, direct), (_, managed)), ((_, omp), (_, dsh))) in rows {
             let shadowed = user_of(&name);
             let harnesses: Vec<String> = HARNESSES
                 .iter()
                 .filter(|h| !shadowed.contains(h))
                 .filter(|h| match **h {
                     "claude" | "codex" => direct.is_ok(),
-                    _ => shared.is_ok(),
+                    "omp" => omp.is_ok(),
+                    _ => dsh.is_ok(),
                 })
                 .map(|h| h.to_string())
                 .collect();
-            let note = match (&direct, shared) {
+            let note = match (&direct, &managed) {
                 (Err(why), Err(_)) => Some(why.clone()),
                 (Err(why), Ok(_)) => Some(format!("在直连的 Claude 和 Codex 里没有：{why}")),
-                (Ok(_), Err(_)) => Some(DIRECT_ONLY.to_string()),
-                (Ok(_), Ok(_)) if !shadowed.is_empty() => {
-                    Some(format!("在 {} 里被你自己的同名技能盖过", names(&shadowed)))
+                (Ok(_), Err(why)) => Some(format!("只给直连的 Claude 和 Codex：{why}")),
+                (Ok(_), Ok(_)) => {
+                    let why = |given: Result<_, String>| given.err();
+                    not_copied(why(omp).as_deref(), why(dsh).as_deref()).or_else(|| {
+                        let own = || format!("在 {} 里被你自己的同名技能盖过", names(&shadowed));
+                        (!shadowed.is_empty()).then(own)
+                    })
                 }
-                (Ok(_), Ok(_)) => None,
             };
-            let source = direct.as_ref().or(shared.as_ref());
+            let source = direct.as_ref().or(managed.as_ref());
             let says = source.map(PackSkill::read).unwrap_or_default();
             out.push(SkillDefinition {
                 id: name.clone(),
@@ -271,6 +287,7 @@ fn pack_definitions(
                 content_hash: says.hash,
                 path: says.path.map(|dir| dir.display().to_string()),
                 embedded: false,
+                limited: pack.projects.is_some(),
                 summary: says.summary,
                 active: !harnesses.is_empty(),
                 harnesses,
@@ -279,6 +296,13 @@ fn pack_definitions(
         }
     }
     out
+}
+
+/// Who goes without a limited skill, and why: `omp` and `dsh` are the reasons why
+/// those two are not given it, the first a configured Codex's too.
+fn not_copied(omp: Option<&str>, dsh: Option<&str>) -> Option<String> {
+    let all = omp.map(|why| format!("Codex 预设、OMP 和 DSH 里没有：{why}"));
+    all.or_else(|| dsh.map(|why| format!("DSH 里没有：{why}")))
 }
 
 fn pack_version(pack: &aeroric_protocol::packs::Pack) -> String {
@@ -310,6 +334,7 @@ pub fn catalog(
             .collect()
     };
     let mut out = Vec::new();
+    let projects = packs::project_dirs(data_dir);
     let bundle = builtin::content_hash();
     let builtin_ids: BTreeSet<String> = builtin::catalog().into_iter().map(|s| s.id).collect();
     for skill in builtin::catalog() {
@@ -341,6 +366,7 @@ pub fn catalog(
             content_hash: bundle.clone(),
             path: None,
             embedded: true,
+            limited: false,
             summary: skill.detail.clone(),
             harnesses: given.clone(),
             active: !off && !given.is_empty(),
@@ -349,22 +375,22 @@ pub fn catalog(
     }
     for entry in learned_index(data_dir).skills {
         let (summary, hash) = skill_md(&entry.dir);
-        let here = entry.global
-            || match (&entry.project_path, cwd) {
-                (Some(project), Some(cwd)) => cwd.starts_with(project),
-                (_, None) => true,
-                _ => false,
-            };
+        let own = entry.project_path.as_deref();
+        let here = entry.global || cwd.is_none_or(|cwd| own == Some(cwd));
+        let why = |family| {
+            let dir = own.filter(|_| !entry.global)?;
+            packs::read_by_others(family, dir, home, &projects)
+        };
+        let (omp, dsh) = (why(ProtocolFamily::Omp), why(ProtocolFamily::Dsh));
         let shadowed = user_of(&entry.name);
         let note = if builtin_ids.contains(&entry.name) {
             Some("被同名的内置技能盖过".to_string())
         } else if !shadowed.is_empty() {
             Some(format!("在 {} 里被你自己的同名技能盖过", names(&shadowed)))
         } else if !entry.global {
-            entry
-                .project_path
-                .as_ref()
-                .map(|p| format!("只在项目 {} 里", p.display()))
+            let but = not_copied(omp, dsh).map(|but| format!("；{but}"));
+            let but = but.unwrap_or_default();
+            own.map(|p| format!("只在项目 {} 里{but}", p.display()))
         } else {
             None
         };
@@ -377,7 +403,16 @@ pub fn catalog(
             path: Some(entry.dir.display().to_string()),
             embedded: false,
             summary,
-            harnesses: HARNESSES.iter().map(|h| h.to_string()).collect(),
+            harnesses: HARNESSES
+                .iter()
+                .filter(|h| match **h {
+                    "omp" => omp.is_none(),
+                    "dsh" => dsh.is_none(),
+                    _ => true,
+                })
+                .map(|h| h.to_string())
+                .collect(),
+            limited: !entry.global,
             active: here && !builtin_ids.contains(&entry.name) && shadowed.len() < HARNESSES.len(),
             note,
         });
@@ -403,6 +438,7 @@ pub fn catalog(
             content_hash: hash,
             path: Some(path.display().to_string()),
             embedded: false,
+            limited: false,
             summary,
             harnesses,
             active: true,
@@ -419,6 +455,7 @@ pub fn catalog(
             content_hash: hash,
             path: Some(dir.display().to_string()),
             embedded: false,
+            limited: false,
             summary,
             harnesses: vec!["claude".into()],
             active: true,
@@ -429,6 +466,7 @@ pub fn catalog(
         data_dir,
         project.map(|(id, _)| id),
         registered,
+        home,
         &user_of,
     ));
     out.sort_by(|a, b| (&a.id, a.source).cmp(&(&b.id, b.source)));
@@ -461,7 +499,7 @@ fn names(harnesses: &[&str]) -> String {
 
 /// What one launch of `harness` in `cwd` is given: the built-in skills
 /// that are on and not shadowed, the packs' that are open to `scope` (the
-/// user's own names win), the accepted learned skills for `cwd` (the user's
+/// user's own names win), the accepted learned skills that are (the user's
 /// own, built-in and pack names win), the user's own skills, and — for Claude —
 /// the plugins'.
 pub fn plan(
@@ -498,11 +536,9 @@ pub fn plan(
             });
         }
     }
-    let taken: BTreeSet<String> = out.iter().map(|m| m.skill_id.clone()).collect();
-    for offer in builtin::learned_offers(data_dir, cwd) {
-        if user_names.contains(&offer.id) || taken.contains(&offer.id) {
-            continue;
-        }
+    let mut taken = user_names;
+    taken.extend(out.iter().map(|m| m.skill_id.clone()));
+    for offer in builtin::learned_given(data_dir, scope, &taken) {
         out.push(MountedSkill {
             content_hash: skill_md(&offer.dir).1,
             version: offer
@@ -583,15 +619,15 @@ impl MountLog {
         Some(launch_log::file(&dir, FOLDER, task_id))
     }
 
-    /// A launch of `harness` in `cwd` starts: what it is given is kept.
-    /// Never fails the launch: a write that fails is only logged. H1: how
-    /// many of them Aeroric gives (built-in, learned, a pack's); `None` with no
-    /// data folder.
+    /// A launch of `harness`, which is `target`'s, starts in `cwd`: what it is
+    /// given is kept. Never fails the launch: a write that fails is only logged.
+    /// H1: how many of them Aeroric gives (built-in, learned, a pack's); `None`
+    /// with no data folder.
     pub fn note(
         &self,
         task_id: &str,
         harness: &str,
-        scope: Scope,
+        target: Target,
         cwd: Option<&Path>,
         home: Option<&Path>,
         at_ms: u64,
@@ -600,7 +636,13 @@ impl MountLog {
         let launch = SkillLaunch {
             at_ms,
             harness: harness.to_string(),
-            skills: plan(&data_dir, harness, scope, cwd, home),
+            skills: plan(
+                &data_dir,
+                harness,
+                target.scope_for(&data_dir, home),
+                cwd,
+                home,
+            ),
         };
         let own = launch
             .skills

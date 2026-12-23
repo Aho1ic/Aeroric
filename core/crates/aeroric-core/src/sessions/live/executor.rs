@@ -16,7 +16,7 @@ use super::codex::server::{CodexServer, Launcher};
 use super::omp::driver::{OmpLauncher, OmpSession, OmpSessionSpec};
 use super::{now_ms, Decision, DriverRegistry, LiveStatusSink, SessionDriver, SharedLog};
 use crate::context::SecretStore;
-use crate::extensions::packs::Scope;
+use crate::extensions::packs::Target;
 use crate::extensions::user_config;
 use crate::tasks::executor::{
     CancelTarget, Execution, ExecutorFailure, LaunchRequest, ResetOutcome, ResumeRequest,
@@ -122,6 +122,16 @@ impl Route {
             self,
             Route::Codex(ServerKey::Remote(_)) | Route::RemoteClaude(_) | Route::RemoteOmp(_)
         )
+    }
+
+    /// H6: the launch of a session of `project` on this route, as the packs see it.
+    fn target<'a>(&self, project: &'a str) -> Target<'a> {
+        Target {
+            family: self.family(),
+            remote: !self.runs_locally(),
+            managed: self.managed_home(),
+            project: Some(project),
+        }
     }
 
     /// H1: the family of the harness the route starts.
@@ -559,13 +569,13 @@ impl StructuredExecutor {
     fn hand_brief(
         &self,
         task_id: &str,
-        project_id: &str,
+        target: Target,
         session: &Arc<dyn SessionDriver>,
         prompt: Option<String>,
         resuming: bool,
         injection: super::tool_catalog::Injection,
     ) -> (Option<String>, super::surfaces::Opening) {
-        let opening = self.opening(task_id, project_id, injection);
+        let opening = self.opening(task_id, target, injection);
         self.hand_handoff(task_id, session, prompt, resuming, Some(&opening))
     }
 
@@ -574,10 +584,11 @@ impl StructuredExecutor {
     fn opening(
         &self,
         task_id: &str,
-        project_id: &str,
+        target: Target,
         injection: super::tool_catalog::Injection,
     ) -> String {
         use super::opening;
+        let project_id = target.project.unwrap_or_default();
         let with_tools = injection == super::tool_catalog::Injection::Injected;
         let offered = self.offered_tools(project_id);
         let profile = self
@@ -599,7 +610,7 @@ impl StructuredExecutor {
                     .into_iter()
                     .map(|r| r.name)
                     .collect();
-                opening::pointers_with(&wiki, &roles, &self.default_skills(task_id))
+                opening::pointers_with(&wiki, &roles, &self.default_skills(target))
             })
             .flatten();
         opening::compose(
@@ -703,26 +714,13 @@ impl StructuredExecutor {
         cwd: &str,
         session: &Arc<dyn SessionDriver>,
     ) -> Vec<aeroric_protocol::packs::PackItem> {
-        use crate::extensions::{builtin_skills, pack_store, packs};
+        use crate::extensions::{pack_store, packs};
         let Some(source) = self.packs.lock().clone() else {
             return Vec::new();
         };
         let (found, broken) = pack_store::load(&source.data_dir, source.secrets.as_ref());
         for (folder, why) in broken {
             eprintln!("[aeroric] capability pack {folder} skipped: {why}");
-        }
-        // A direct Codex session leaves copies of the packs' skills in the
-        // project, and every harness but Claude reads that folder.
-        if route.runs_locally() && route.family() != ProtocolFamily::Claude {
-            if let Err(why) = builtin_skills::drop_closed_copies(
-                &source.data_dir,
-                &found,
-                std::path::Path::new(cwd),
-                project_id,
-                &builtin_skills::move_to_trash,
-            ) {
-                eprintln!("[aeroric] pack skills left in {cwd}: {why}");
-            }
         }
         // The files these names come from are the user's: read only when there
         // is a server to compare with them.
@@ -734,17 +732,7 @@ impl StructuredExecutor {
             Route::Omp(key) => self.routing.omp_variables(key, cwd),
             _ => BTreeSet::new(),
         };
-        let mut plan = packs::plan(
-            &source.data_dir,
-            &found,
-            packs::Target {
-                family: route.family(),
-                remote: !route.runs_locally(),
-                managed: route.managed_home(),
-                project: Some(project_id),
-            },
-            &names,
-        );
+        let mut plan = packs::plan(&source.data_dir, &found, route.target(project_id), &names);
         if !plan.servers.is_empty() && !session.set_pack_servers(plan.servers) {
             packs::refused(&mut plan.items, route.family());
         }
@@ -780,14 +768,13 @@ impl StructuredExecutor {
         }
     }
 
-    /// H8: the learned skills at 默认生效 a session in `cwd` is offered.
-    fn default_skills(&self, task_id: &str) -> Vec<String> {
+    /// H8: the learned skills at 默认生效 a launch of `target` is offered.
+    fn default_skills(&self, target: Target) -> Vec<String> {
         use super::rollout::{self, Tier};
         let Some(data_dir) = self.recall.rollout().data_dir() else {
             return Vec::new();
         };
-        let cwd = self.task_cwd(task_id);
-        crate::extensions::builtin_skills::learned_offers(&data_dir, cwd.as_deref())
+        crate::extensions::builtin_skills::learned_offers(&data_dir, target.scope(&data_dir))
             .into_iter()
             .filter(|o| rollout::tier_in(&data_dir, &rollout::skill_id(&o.id)) == Tier::Default)
             .map(|o| o.id)
@@ -1016,7 +1003,6 @@ impl StructuredExecutor {
     fn note_skills(
         &self,
         task_id: &str,
-        family: ProtocolFamily,
         route: &Route,
         project_id: &str,
         cwd: &str,
@@ -1024,17 +1010,11 @@ impl StructuredExecutor {
         if route.is_remote() {
             return None;
         }
-        let harness = match family {
-            ProtocolFamily::Codex => "codex",
-            ProtocolFamily::Claude => "claude",
-            ProtocolFamily::Omp => "omp",
-            ProtocolFamily::Dsh => "dsh",
-        };
         let home = crate::settings::home_dir();
         self.skill_mounts.note(
             task_id,
-            harness,
-            Scope::of(family, route.managed_home(), Some(project_id)),
+            route.harness(),
+            route.target(project_id),
             Some(std::path::Path::new(cwd)),
             home.as_deref(),
             crate::clock::now_ms_u64(),
@@ -1406,7 +1386,6 @@ impl TaskExecutor for StructuredExecutor {
         );
         let skills = self.note_skills(
             &request.task_id,
-            request.family,
             &route,
             &request.project_id,
             &local_path(&request.working_directory),
@@ -1419,7 +1398,7 @@ impl TaskExecutor for StructuredExecutor {
             .unwrap_or_else(|| request.prompt.clone());
         let (prompt, opening) = self.hand_brief(
             &request.task_id,
-            &request.project_id,
+            route.target(&request.project_id),
             &session,
             Some(prompt),
             false,
@@ -1485,14 +1464,13 @@ impl TaskExecutor for StructuredExecutor {
         );
         let skills = self.note_skills(
             &request.task_id,
-            request.family,
             &route,
             &request.project_id,
             &local_path(&request.working_directory),
         );
         let (_, opening) = self.hand_brief(
             &request.task_id,
-            &request.project_id,
+            route.target(&request.project_id),
             &session,
             None,
             true,

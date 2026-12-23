@@ -1054,6 +1054,7 @@ fn an_added_hook_is_its_own_trusted_pack() {
         command: command.into(),
         matcher: matcher.map(str::to_string),
         timeout_secs: Some(seconds),
+        ..PackHook::default()
     };
     let masked = "sh check.sh --token ••••••••";
     assert_eq!(
@@ -1154,6 +1155,65 @@ fn a_hook_that_cannot_be_saved_says_why() {
     };
     assert!(why(gone).contains("找不到"));
     assert_eq!(packs::load(&data).0.len(), 1, "nothing was written");
+    std::fs::remove_dir_all(&data).ok();
+}
+
+/// The settings only Claude knows come in with a folder as they are written, and
+/// are shown whole before and after it is confirmed. The form has none.
+#[test]
+fn an_imported_hook_keeps_its_settings() {
+    let data = temp();
+    let folder = folder_with(
+        r#"{"id": "guard", "name": "guard", "hooks": [{"event": "preToolUse", "command": "x",
+            "claude": {"if": "Bash(API_KEY=k *)", "new": [1.5, null]}}]}"#,
+    );
+    let settings = serde_json::json!({"if": "Bash(API_KEY=k *)", "new": [1.5, null]});
+    let settings = settings.as_object().unwrap();
+    assert_eq!(&bring(&data, &folder).unwrap().hooks[0].claude, settings);
+    set_confirmed(&data, "guard", true).unwrap();
+    let view = &listed(&data).packs[0];
+    assert_eq!(&view.pack.hooks[0].claude, settings);
+    let ready = view.places.iter().filter(|place| place.items[0].ready);
+    let ready: Vec<&str> = ready.map(|place| place.place.as_str()).collect();
+    assert_eq!(ready, ["Claude", "Claude（Agent 预设）"]);
+
+    let sent = serde_json::json!({"name": "n", "events": ["stop"], "command": "x",
+        "claude": {"async": true}});
+    assert!(serde_json::from_value::<OwnHook>(sent).is_err());
+    for dir in [&data, &folder] {
+        std::fs::remove_dir_all(dir).ok();
+    }
+}
+
+/// A hook nobody could run is said before the folder is brought in. A number the
+/// app cannot read reaches no reply either, not even from a file put there by hand:
+/// the page would lose its connection each time, and could not remove the pack.
+#[test]
+fn a_hook_with_settings_that_cannot_be_is_not_brought_in() {
+    let data = temp();
+    let manifest = |settings: &str| {
+        format!(
+            r#"{{"id": "guard", "name": "guard", "hooks": [{{"event": "stop", "command": "x",
+                "claude": {settings}}}]}}"#
+        )
+    };
+    for (settings, why) in [
+        (r#"{"async": "yes"}"#, "async"),
+        (r#"{"weight": 1e999}"#, "数"),
+        (r#"{"weight": {"deep": [1e999]}}"#, "数"),
+    ] {
+        let folder = folder_with(&manifest(settings));
+        let said = bring(&data, &folder).unwrap_err();
+        assert!(said.contains(why), "{settings}: {said}");
+        assert!(!packs::dir(&data).join("guard").exists());
+        std::fs::remove_dir_all(&folder).ok();
+    }
+    let by_hand = packs::dir(&data).join("guard");
+    std::fs::create_dir_all(&by_hand).unwrap();
+    let text = manifest(r#"{"weight": [1e999]}"#);
+    std::fs::write(by_hand.join(packs::MANIFEST), text).unwrap();
+    let page = listed(&data);
+    assert!(page.packs.is_empty() && page.broken[0].reason.contains("数"));
     std::fs::remove_dir_all(&data).ok();
 }
 

@@ -100,6 +100,10 @@ pub struct PackHook {
     /// How long it may take; none for the harness's own limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_secs: Option<u64>,
+    /// Its other settings as the author wrote them (`if`, `asyncRewake`), known
+    /// by name or not. Only Claude Code has them, so only it is given the hook.
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub claude: serde_json::Map<String, serde_json::Value>,
 }
 
 /// Something a plugin has that a pack cannot carry, and why.

@@ -250,18 +250,21 @@ fn start(live: &Live, request: &Request) -> Frame {
         // C7: what its launch in that copy will be given, by the same rules.
         let skills = copy.as_ref().map(|copy| {
             let home = aeroric_core::settings::home_dir();
+            let data_dir = live.context.paths.data_dir();
+            let launch = aeroric_core::extensions::packs::Target {
+                family: live.families.session_family(&configuration.agent),
+                remote: false,
+                managed: aeroric_core::agent_connections::launch::config_id_from_catalog(
+                    &configuration.id,
+                )
+                .is_some(),
+                project: Some(&project_id),
+            };
             vec![aeroric_core::extensions::catalog::fingerprint(
                 &aeroric_core::extensions::catalog::plan(
-                    live.context.paths.data_dir(),
+                    data_dir,
                     aeroric_core::extensions::catalog::harness_of(&configuration.agent),
-                    aeroric_core::extensions::packs::Scope::of(
-                        live.families.session_family(&configuration.agent),
-                        aeroric_core::agent_connections::launch::config_id_from_catalog(
-                            &configuration.id,
-                        )
-                        .is_some(),
-                        Some(&project_id),
-                    ),
+                    launch.scope(data_dir),
                     Some(std::path::Path::new(&copy.path)),
                     home.as_deref(),
                 ),

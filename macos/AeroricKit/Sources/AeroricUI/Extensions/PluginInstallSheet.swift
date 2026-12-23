@@ -199,7 +199,9 @@ struct PluginInstallSheet: View {
     @ViewBuilder private func runs(_ found: LivePluginPreview) -> some View {
         let commands = found.servers.filter { $0.url == nil }.map {
             Reach(what: "MCP 服务器 \($0.name)", target: ServerText.target($0), with: ServerText.envLines($0.env))
-        } + found.hooks.map { Reach(what: HookText.heading($0), target: HookText.plain($0.command)) }
+        } + found.hooks.map {
+            Reach(what: HookText.heading($0), target: HookText.plain($0.command), settings: HookText.settings($0.claude))
+        }
         let connects = found.servers.filter { $0.url != nil }.map {
             Reach(what: "MCP 服务器 \($0.name)", target: ServerText.target($0),
                   with: $0.headers.isEmpty ? [] : ["请求头 \(ServerText.headerNames($0.headers))"])
@@ -208,7 +210,7 @@ struct PluginInstallSheet: View {
             PanelText("它不运行命令，也不连接网址。", quiet: true)
         }
         if !commands.isEmpty {
-            VStack(alignment: .leading, spacing: AeroricSpace.m) {
+            VStack(alignment: .leading, spacing: AeroricSpace.l) {
                 Label("会在这台 Mac 上运行，用你的全部权限", systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: AeroricType.body, weight: .semibold))
                     .foregroundStyle(AeroricColor.text)
@@ -308,6 +310,9 @@ struct Reach: View {
     let what: String
     let target: String
     var with: [String] = []
+    /// `HookText.settings`: under the command, not in with it, where a line of
+    /// the command itself could look like one.
+    var settings: [String] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: AeroricSpace.xs) {
@@ -322,6 +327,28 @@ struct Reach: View {
                 .padding(.horizontal, AeroricSpace.l)
                 .padding(.vertical, AeroricSpace.m)
                 .background(AeroricColor.textSecondary.opacity(0.09), in: AeroricRadius.shape(AeroricRadius.m))
+            ClaudeSettings(lines: settings).padding(.leading, AeroricSpace.l)
+        }
+    }
+}
+
+/// What of a hook only Claude knows: a line for each setting, none folded away.
+struct ClaudeSettings: View {
+    /// `HookText.settings`.
+    let lines: [String]
+
+    var body: some View {
+        if !lines.isEmpty {
+            VStack(alignment: .leading, spacing: AeroricSpace.xs) {
+                Text(HookText.onlyClaude).font(.system(size: AeroricType.caption)).foregroundStyle(AeroricColor.textSecondary)
+                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                    Text(line)
+                        .font(AeroricType.mono(AeroricType.caption))
+                        .foregroundStyle(AeroricColor.text)
+                        .textSelection(.enabled)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

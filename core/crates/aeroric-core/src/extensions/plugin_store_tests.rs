@@ -366,6 +366,60 @@ fn an_update_says_what_is_different() {
     assert!(changes.needs_confirm);
 }
 
+/// A condition decides when the command runs: one that is changed is named, and
+/// has to be confirmed again.
+#[test]
+fn a_changed_condition_asks_again() {
+    let rig = Rig::new();
+    let hook = |more: Value| {
+        let mut hook = json!({"type": "command", "command": "check"});
+        let more = more.as_object().unwrap().clone();
+        hook.as_object_mut().unwrap().extend(more);
+        hook
+    };
+    let write = |all: &[Value]| {
+        let hooks = json!({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": all}]}});
+        rig.write("tool/hooks/hooks.json", &hooks.to_string());
+    };
+    let push = hook(json!({"if": "Bash(git push *)"}));
+    write(&[
+        hook(json!({"if": "Bash(git *)", "async": true})),
+        push.clone(),
+    ]);
+    let shown = rig.look(rig.folder()).unwrap();
+    assert_eq!(shown.hooks[0].claude["if"], "Bash(git *)");
+    let pack = rig.install(&shown).unwrap();
+    assert_eq!(pack.hooks[0].claude["if"], "Bash(git *)", "shown as it is");
+    assert!(packs::trusted(&rig.on_disk()));
+
+    write(&[
+        push.clone(),
+        hook(json!({"if": "Bash(*)", "holdsTools": true})),
+    ]);
+    let shown = rig.newer();
+    let changes = shown.changes.clone().unwrap();
+    assert!(changes.needs_confirm);
+    assert_eq!(
+        changes.changed,
+        [
+            "Hook 工具运行前（Bash）：check 的设置：加了 holdsTools: true；去掉了 async；\
+             改了 if: \"Bash(*)\"",
+            "文件 hooks/hooks.json"
+        ]
+    );
+    rig.install(&shown).unwrap();
+    assert!(packs::trusted(&rig.on_disk()));
+
+    // One that comes or goes is said with its settings.
+    write(&[push, hook(json!({"timeout": 5, "async": true}))]);
+    let changes = rig.newer().changes.unwrap();
+    assert_eq!(
+        changes.changed[0],
+        "Hook 工具运行前（Bash）：check（holdsTools: true；if: \"Bash(*)\"） → \
+         check（最多 5 秒）（async: true）"
+    );
+}
+
 #[test]
 fn the_version_before_comes_back_with_its_own_confirmation() {
     let rig = Rig::new();

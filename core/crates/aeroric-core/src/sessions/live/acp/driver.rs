@@ -43,6 +43,8 @@ use aeroric_protocol::packs::PackServer;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AcpStart {
     pub task_id: String,
+    /// What is limited to some projects goes by it.
+    pub project_id: String,
     pub agent: String,
     pub cwd: String,
     pub model: Option<String>,
@@ -893,6 +895,7 @@ impl Actor {
                 state.permission.clone(),
                 AcpStart {
                     task_id: self.task_id.clone(),
+                    project_id: state.project_id.clone(),
                     agent: state.agent.clone(),
                     cwd: state.cwd.clone(),
                     model: state.model.clone(),

@@ -214,8 +214,8 @@ fn what_cannot_be_carried_is_listed_with_why() {
         "hooks": {"PreToolUse": [{"hooks": [
                 {"type": "http", "url": "https://x.dev"},
                 {"type": "prompt", "prompt": "ok?"},
-                {"type": "command", "command": "a", "if": "Bash(git *)"},
-                {"type": "command", "command": "b", "async": true},
+                {"type": "command", "command": "a", "shell": "powershell"},
+                {"type": "command", "command": "b", "if": ["Bash(git *)"]},
                 {"type": "command", "command": "c ${user_config.x}"},
                 {"type": "command", "command": "d $CLAUDE_PLUGIN_OPTION_X"},
                 {"type": "command", "command": "e ${CLAUDE_PROJECT_DIR}/x"},
@@ -301,8 +301,8 @@ fn what_cannot_be_carried_is_listed_with_why() {
     for (reason, said) in hooks.iter().zip([
         "http",
         "prompt",
+        " shell",
         " if",
-        "async",
         "选项",
         "选项",
         "${CLAUDE_PROJECT_DIR}",
@@ -378,29 +378,121 @@ fn manifest_keys_combine_as_in_claude_code() {
     assert_eq!(servers, ["new", "b"]);
 }
 
-/// A setting that says when or how a hook runs keeps it out; one that changes
-/// nothing on a Mac does not (`obra/superpowers` has all of these).
+/// A setting that says when or how a hook runs goes along as it is written,
+/// known or not; one that changes nothing on a Mac does not (`obra/superpowers`
+/// has all of these).
 #[test]
-fn a_hook_with_settings_for_elsewhere_is_brought_in() {
+fn a_hook_keeps_the_settings_only_claude_knows() {
     let with = |more: Value| {
         let mut hook = json!({"type": "command", "command": "run-hook.cmd start"});
         let more = more.as_object().unwrap().clone();
         hook.as_object_mut().unwrap().extend(more);
-        let hooks = json!({"hooks": {"SessionStart": [{"hooks": [hook]}]}});
-        let done = read(&[("hooks/hooks.json", &hooks.to_string())]);
-        (done.pack.hooks.len(), done.pack.left_out.len())
+        let hooks = json!({"hooks": {"PreToolUse": [{"hooks": [hook]}]}});
+        let manifest = r#"{"name": "p"}"#;
+        let done = read(&[(MANIFEST, manifest), (HOOKS, &hooks.to_string())]);
+        let mut pack = done.pack;
+        assert_eq!(pack.hooks.len() + pack.left_out.len(), 1);
+        match pack.hooks.pop() {
+            Some(hook) => Ok(Value::Object(hook.claude)),
+            None => Err(pack.left_out.remove(0).reason),
+        }
     };
-    let elsewhere = json!({"powershell": "& x", "shell": "bash", "async": false, "once": true});
-    assert_eq!(with(elsewhere), (1, 0));
-    for more in [
-        json!({"shell": "powershell"}),
-        json!({"async": true}),
-        json!({"if": "Bash(git *)"}),
-        json!({"asyncRewake": true}),
-        json!({"somethingNew": 1}),
+    let elsewhere = json!({"powershell": "& x", "shell": "bash", "async": false, "once": true,
+        "statusMessage": "正在看", "if": "", "asyncRewake": false, "somethingNew": null});
+    assert_eq!(with(elsewhere), Ok(json!({})));
+    let kept = json!({"if": "Bash(git *)", "async": true, "asyncRewake": true,
+        "rewakeMessage": " 看一下 $HOME\n", "holdsTools": false,
+        "somethingNew": {"a": [1, 2.5, null, "x"]}});
+    assert_eq!(with(kept.clone()), Ok(kept));
+
+    let long = "长".repeat(1400);
+    for (more, said) in [
+        (json!({"shell": "powershell"}), "shell"),
+        // Dropping the condition would run it every time.
+        (json!({"if": false}), "if"),
+        (json!({"asyncRewake": "yes"}), "asyncRewake"),
+        (json!({"rewakeMessage": long}), "4 KB"),
+        (
+            serde_json::from_str(r#"{"weight": {"a": [1e999]}}"#).unwrap(),
+            "数",
+        ),
+        (json!({"a b": true}), "名字"),
+        // Claude Code fills these in nowhere but in the command, and a tool of
+        // the plugin has another name here.
+        (json!({"if": "Read(${CLAUDE_PLUGIN_ROOT}/**)"}), "if"),
+        (json!({"new": {"deep": ["${CLAUDE_PLUGIN_DATA}"]}}), "new"),
+        (json!({"if": "mcp__plugin_p_db__query"}), "工具名"),
+        (json!({"rewakeMessage": "${user_config.word}"}), "选项"),
     ] {
-        assert_eq!(with(more.clone()), (0, 1), "{more}");
+        let why = with(more.clone()).expect_err(&more.to_string());
+        assert!(why.contains(said), "{more}: {why}");
     }
+}
+
+/// The hooks of the official `security-guidance`, with shorter commands: Claude
+/// is given all nine, Codex those that need nothing of Claude's.
+#[test]
+fn every_hook_of_security_guidance_comes_along() {
+    let run =
+        "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/sg.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/remind.py\"";
+    let hook = |more: Value| {
+        let mut hook = json!({"type": "command", "command": run});
+        let more = more.as_object().unwrap().clone();
+        hook.as_object_mut().unwrap().extend(more);
+        hook
+    };
+    let review = |rule: &str| {
+        hook(json!({"if": rule, "asyncRewake": true,
+            "rewakeMessage": "A review found issues:", "rewakeSummary": "Found issues"}))
+    };
+    let hooks = json!({"hooks": {
+        "SessionStart": [{"hooks": [hook(json!({"timeout": 180}))]}],
+        "UserPromptSubmit": [{"hooks": [hook(json!({"holdsTools": true}))]}],
+        "PostToolUse": [
+            {"matcher": "Edit|Write", "hooks": [hook(json!({"timeout": 60}))]},
+            {"matcher": "Bash", "hooks": [review("Bash(git*commit*)"),
+                review("Bash(git*push*)"), review("Bash(gt *)")]},
+            {"matcher": "PowerShell", "hooks": [review("PowerShell(git*commit*)"),
+                review("PowerShell(git*push*)")]}],
+        "Stop": [{"hooks": [hook(json!({"asyncRewake": true, "rewakeMessage": "Later:"}))]}],
+    }});
+    let mut pack = read(&[(HOOKS, &hooks.to_string())]).pack;
+    assert_eq!((pack.hooks.len(), pack.left_out.len()), (9, 0));
+    pack.confirmed = true;
+    let packs = [pack];
+    let given = pack_hooks::claude(&packs, None).unwrap()["hooks"].clone();
+    let groups = given["PostToolUse"].as_array().unwrap();
+    let rules: Vec<_> = groups
+        .iter()
+        .map(|g| g["hooks"][0]["if"].as_str().unwrap_or("-"))
+        .collect();
+    assert_eq!(
+        rules,
+        [
+            "-",
+            "Bash(git*commit*)",
+            "Bash(git*push*)",
+            "Bash(gt *)",
+            "PowerShell(git*commit*)",
+            "PowerShell(git*push*)"
+        ]
+    );
+    let all = given.as_object().unwrap().values();
+    assert_eq!(
+        all.map(|groups| groups.as_array().unwrap().len())
+            .sum::<usize>(),
+        9
+    );
+    let mut plan = packs::Plan::default();
+    let codex = packs::Target {
+        family: ProtocolFamily::Codex,
+        remote: false,
+        managed: false,
+        project: None,
+    };
+    pack_hooks::plan(&packs, codex, &mut plan);
+    let events: Vec<&str> = plan.hooks.iter().map(|g| &*g.hook.event).collect();
+    assert_eq!(events, ["sessionStart", "postToolUse"]);
 }
 
 #[test]

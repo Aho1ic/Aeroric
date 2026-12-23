@@ -215,6 +215,38 @@ fn hooks_are_grouped_by_who_put_them_there() {
     assert_eq!(scratch.list().len(), 5, "no project asked about");
 }
 
+/// A hook with settings only Claude knows is Claude's alone: it has no line for
+/// Codex, and Claude's line says why Codex does not run it.
+#[test]
+fn a_hook_only_claude_can_be_given_says_so() {
+    let scratch = Scratch::new();
+    let hook = |command: &str| PackHook {
+        event: "postToolUse".into(),
+        matcher: Some("Bash".into()),
+        command: command.into(),
+        ..PackHook::default()
+    };
+    let mut limited = hook("review");
+    limited.claude.insert("if".into(), json!("Bash(git *)"));
+    scratch.pack(Pack {
+        id: "guard".into(),
+        name: "guard".into(),
+        confirmed: true,
+        enabled: true,
+        hooks: vec![limited, hook("format")],
+        ..Pack::default()
+    });
+    let groups = scratch.list();
+    let (claude, codex) = (&groups[0].hooks, &groups[1].hooks);
+    assert_eq!((claude.len(), codex.len()), (2, 1));
+    assert_eq!(run_by(&claude[0]), ["Claude", "Claude（Agent 预设）"]);
+    for place in ["Codex", "Codex（Agent 预设）"] {
+        assert_eq!(why(&claude[0], place), "写了只有 Claude 认识的设置 if");
+        assert!(why(&claude[1], place).contains("另有一行"));
+    }
+    assert_eq!(codex[0].command, "format");
+}
+
 /// `disableAllHooks` stops a pack's too; the most particular file wins, and a
 /// preset never reads the user's. Codex's own switch is the user's as well.
 #[test]

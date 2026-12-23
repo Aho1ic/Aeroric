@@ -153,13 +153,16 @@ final class LiveExtensionsTests: XCTestCase {
          "source": {"kind": "git", "origin": "https://github.com/o/r", "reference": "main", "revision": "abc"},
          "contentHash": "h", "choices": [], "skills": ["a"], "commands": ["b"], "roles": [],
          "servers": [{"name": "s", "command": "node", "args": ["x.js"], "env": {}}],
-         "hooks": [{"event": "preToolUse", "matcher": "Bash", "command": "c", "timeoutSecs": 30}],
+         "hooks": [{"event": "preToolUse", "matcher": "Bash", "command": "c", "timeoutSecs": 30},
+                   {"event": "stop", "command": "c", "claude": {"if": "Bash(git *)", "new": [1, null]}}],
          "leftOut": [{"kind": "hook", "name": "Stop", "reason": "r"}],
          "changes": {"added": ["x"], "removed": [], "changed": [], "files": 2, "needsConfirm": false}}
         """))
         XCTAssertEqual(found.revision, "abc")
         XCTAssertEqual(found.servers.map(\.name), ["s"])
-        XCTAssertEqual(found.hooks, [LivePackHook(event: "preToolUse", command: "c", matcher: "Bash", timeoutSecs: 30)])
+        XCTAssertEqual(found.hooks, [LivePackHook(event: "preToolUse", command: "c", matcher: "Bash", timeoutSecs: 30),
+                                     LivePackHook(event: "stop", command: "c",
+                                                  claude: ["if": .string("Bash(git *)"), "new": .array([.number("1"), .null])])])
         XCTAssertEqual(found.leftOut, [LiveLeftOut(kind: "hook", name: "Stop", reason: "r")])
         XCTAssertEqual(found.changes, LivePluginPreview.Changes(added: ["x"], files: 2, needsConfirm: false))
         XCTAssertNil(found.problem)

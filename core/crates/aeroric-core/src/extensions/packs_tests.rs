@@ -247,7 +247,7 @@ fn a_skill_is_withheld_with_its_reason() {
 fn a_pack_skill_is_placed_in_the_store_by_content() {
     let pack = full("gh", true);
     let data = data_with(std::slice::from_ref(&pack));
-    let offers = skill_offers(&data, Scope::Shared);
+    let offers = skill_offers(&data, Scope::Managed(None));
     let ids: Vec<&str> = offers.iter().map(|o| o.id.as_str()).collect();
     assert_eq!(ids, ["triage", "sort"]);
     for offer in &offers {
@@ -264,7 +264,7 @@ fn a_pack_skill_is_placed_in_the_store_by_content() {
     );
     assert!(command.trim_end().ends_with("分拣议题"));
     assert_eq!(
-        skill_offers(&data, Scope::Shared),
+        skill_offers(&data, Scope::Managed(None)),
         offers,
         "the same content, the same folder"
     );
@@ -273,7 +273,7 @@ fn a_pack_skill_is_placed_in_the_store_by_content() {
         "---\nname: triage\ndescription: y\n---\n改过",
     )
     .unwrap();
-    let changed = skill_offers(&data, Scope::Shared);
+    let changed = skill_offers(&data, Scope::Managed(None));
     assert_ne!(changed[0].dir, offers[0].dir);
     assert!(std::fs::read_to_string(changed[0].dir.join("SKILL.md"))
         .unwrap()
@@ -290,7 +290,7 @@ fn pack_roles_join_the_library_when_their_id_is_new() {
         ..Role::default()
     });
     let data = data_with(std::slice::from_ref(&pack));
-    let library = crate::extensions::native_roles::library(&data, Scope::Shared);
+    let library = crate::extensions::native_roles::library(&data, Scope::Managed(None));
     assert!(library.iter().any(|r| r.id == "triager"));
     assert_eq!(library.iter().filter(|r| r.id == "researcher").count(), 1);
     let plan = plan(
@@ -356,11 +356,13 @@ fn a_plugin_gives_nothing_until_what_it_runs_is_confirmed() {
             );
             assert!(given.servers.is_empty() && given.hooks.is_empty());
         }
-        let shared = skills(&data, std::slice::from_ref(plugin), Scope::Shared);
+        let shared = skills(&data, std::slice::from_ref(plugin), Scope::Managed(None));
         assert!(shared.iter().all(|(.., source)| source.is_err()));
-        assert!(roles(std::slice::from_ref(plugin), &[], Scope::Shared)[0]
-            .2
-            .is_err());
+        assert!(
+            roles(std::slice::from_ref(plugin), &[], Scope::Managed(None))[0]
+                .2
+                .is_err()
+        );
     };
     nothing(&plugin, "还没有确认");
     plugin.confirmed = true;
@@ -381,6 +383,43 @@ fn a_plugin_gives_nothing_until_what_it_runs_is_confirmed() {
     plugin.hooks[0].command = "echo other".into();
     nothing(&plugin, "和你确认过的不一样");
     std::fs::remove_dir_all(&data).ok();
+}
+
+/// What was confirmed before a hook could have settings stays confirmed: the
+/// digest is over the same text, worked out apart from this code.
+#[test]
+fn a_confirmation_from_before_the_settings_still_counts() {
+    let hook = |event: &str, matcher: Option<&str>, command: &str, seconds| PackHook {
+        event: event.into(),
+        command: command.into(),
+        matcher: matcher.map(str::to_string),
+        timeout_secs: seconds,
+        ..PackHook::default()
+    };
+    let mut pack = Pack {
+        mcp_servers: vec![PackServer {
+            name: "fs".into(),
+            command: "npx".into(),
+            args: vec!["-y".into(), "fs".into()],
+            env: [("ROOT".to_string(), "/x".to_string())].into(),
+            ..PackServer::default()
+        }],
+        hooks: vec![
+            hook("preToolUse", Some("Bash"), "sh check.sh", Some(60)),
+            hook("stop", None, "echo hi", None),
+        ],
+        ..Pack::default()
+    };
+    let before = "f1c8c7a51e0f23086f6510dd2b6978b3025cf80021bef8b5c77dd97476cf5fae";
+    assert_eq!(runs_digest(&pack), before);
+    let settings = &mut pack.hooks[1].claude;
+    settings.insert("asyncRewake".into(), true.into());
+    let with = runs_digest(&pack);
+    assert_ne!(with, before);
+    pack.hooks[1]
+        .claude
+        .insert("asyncRewake".into(), false.into());
+    assert!(![with.as_str(), before].contains(&runs_digest(&pack).as_str()));
 }
 
 /// Whatever is run or connected to counts, and no value of a header does: the
@@ -411,6 +450,9 @@ fn the_digest_is_over_all_that_runs() {
     assert!(changed(|p| p.hooks[0].command = "x".into()));
     assert!(changed(|p| p.hooks[0].matcher = Some("Bash".into())));
     assert!(changed(|p| p.hooks[0].timeout_secs = Some(5)));
+    assert!(changed(|p| {
+        p.hooks[0].claude.insert("if".into(), "Bash(ls)".into());
+    }));
     assert!(!changed(|p| {
         p.mcp_servers[1]
             .headers
@@ -570,11 +612,10 @@ fn a_server_one_harness_cannot_take_goes_to_the_others() {
     std::fs::remove_dir_all(&data).ok();
 }
 
-/// A pack for some projects: its servers go to their sessions in all six
-/// places, its hooks wherever a harness takes them; the rest only where one
-/// session alone reads it. Nobody else gets
-/// anything, nor anybody when no project is chosen; and a name it holds is free
-/// for the packs of the others.
+/// A pack for some projects: its servers and skills go to their sessions in all
+/// six places, its hooks and roles wherever a harness takes them from a place of
+/// the session's own. Nobody else gets anything, nor anybody when no project is
+/// chosen; and a name it holds is free for the packs of the others.
 #[test]
 fn a_limited_pack_goes_only_to_its_projects() {
     let only = |projects: &[&str]| Pack {
@@ -593,6 +634,7 @@ fn a_limited_pack_goes_only_to_its_projects() {
             let given = plan(&data, &packs, target);
             assert_eq!(by(&given, PackKind::McpServer), ["a"], "{place}");
             let alone = matches!(place, "Claude" | "Codex");
+            // What every project has is in the home, and the only one there.
             let holder = if alone { "a" } else { "b" };
             assert_eq!(by(&given, PackKind::Skill), [holder], "{place}");
             assert_eq!(by(&given, PackKind::Command), [holder], "{place}");
@@ -605,9 +647,28 @@ fn a_limited_pack_goes_only_to_its_projects() {
             assert_eq!(hooks == both, takes, "{place}: {hooks:?}");
             assert_eq!(given.hooks.len(), if takes { 2 } else { 0 }, "{place}");
             for item in given.items.iter().filter(|i| i.pack == "a" && !alone) {
-                let shared = item.basis.contains("几个项目的会话共用");
-                let own = matches!(item.kind, PackKind::McpServer | PackKind::Hook);
-                assert_eq!(shared, !own, "{place}");
+                let left = item.basis == "同名技能已由“包 b”提供";
+                let skill = matches!(item.kind, PackKind::Skill | PackKind::Command);
+                assert_eq!(left, skill, "{place}: {item:?}");
+            }
+            // With no other of the name, it says where it goes.
+            let given = plan(&data, &packs[..1], target);
+            let said = |kind| find(&given, kind);
+            let skill = said(PackKind::Skill);
+            let at = match target.family {
+                ProtocolFamily::Claude => "会话插件的 skills/（用 /aeroric:triage）",
+                _ => "项目的 .agents/skills",
+            };
+            assert!(
+                skill.ready && skill.basis.contains(at),
+                "{place}: {skill:?}"
+            );
+            assert!(said(PackKind::Command).ready, "{place}");
+            let role = said(PackKind::Role);
+            match target.family {
+                ProtocolFamily::Claude => assert!(role.basis.ends_with("aeroric:triager")),
+                ProtocolFamily::Omp => assert!(!role.ready && role.basis.contains("共用的目录")),
+                _ => assert!(!role.ready && !role.basis.contains("共用")),
             }
         }
     }
@@ -641,11 +702,14 @@ fn a_limited_pack_goes_only_to_its_projects() {
         (Scope::Session(Some("p1")), true),
         (Scope::Session(Some("p3")), false),
         (Scope::Session(None), false),
-        (Scope::Shared, false),
+        // The home has the ones of b.
+        (Scope::Managed(Some("p1")), false),
+        (Scope::Managed(None), false),
     ] {
         assert_eq!(from(scope), [open, open], "{scope:?}");
-        let role = &roles(&packs, &[], scope)[0];
-        assert_eq!((role.0.as_str(), role.2.is_ok()), ("a", open));
+        let role = &roles(&packs, &[], scope);
+        let of_a = role.iter().find(|(pack, ..)| pack.id == "a").unwrap();
+        assert_eq!(of_a.2.is_ok(), open);
     }
     std::fs::remove_dir_all(&data).ok();
 }
@@ -711,7 +775,7 @@ fn mounting_places_what_the_plan_says() {
     use crate::extensions::builtin_skills::{mount, Mount};
     let pack = full("gh", true);
     let data = data_with(std::slice::from_ref(&pack));
-    let plugin = mount(&data, "claude", None, Mount::ClaudePlugin { project: None })
+    let plugin = mount(&data, "claude", None, None, Mount::ClaudePlugin)
         .unwrap()
         .unwrap();
     for skill in ["triage", "sort"] {
@@ -730,7 +794,7 @@ fn mounting_places_what_the_plan_says() {
     );
 
     let omp = data.join("omp-home");
-    mount(&data, "omp", None, Mount::Home(&omp)).unwrap();
+    mount(&data, "omp", None, None, Mount::Home(&omp)).unwrap();
     assert!(omp.join("skills/triage/SKILL.md").is_file());
     assert!(omp.join("agents/aeroric-triager.md").is_file());
     assert!(!omp.join("hooks").exists(), "OMP takes no command handlers");
@@ -743,12 +807,12 @@ fn mounting_places_what_the_plan_says() {
         serde_json::to_string(&off).unwrap(),
     )
     .unwrap();
-    let plugin = mount(&data, "claude", None, Mount::ClaudePlugin { project: None })
+    let plugin = mount(&data, "claude", None, None, Mount::ClaudePlugin)
         .unwrap()
         .unwrap();
     assert!(!plugin.join("skills/triage").exists());
     assert!(!plugin.join("hooks/hooks.json").exists());
-    mount(&data, "omp", None, Mount::Home(&omp)).unwrap();
+    mount(&data, "omp", None, None, Mount::Home(&omp)).unwrap();
     assert!(!omp.join("skills/triage").exists(), "ours is removed");
     assert!(!omp.join("agents/aeroric-triager.md").exists());
     std::fs::remove_dir_all(&data).ok();
@@ -793,13 +857,13 @@ fn a_pack_skill_is_placed_without_a_plugin_in_it() {
     let pack = full("gh", false);
     let data = data_with(std::slice::from_ref(&pack));
     let skill = dir(&data).join("gh/skills/triage");
-    let before = skill_offers(&data, Scope::Shared)[0].dir.clone();
+    let before = skill_offers(&data, Scope::Managed(None))[0].dir.clone();
     std::fs::create_dir_all(skill.join("in/.Claude-Plugin")).unwrap();
     std::fs::create_dir_all(skill.join(".claude-plugin")).unwrap();
     std::fs::write(skill.join(".claude-plugin/plugin.json"), "{}").unwrap();
     std::fs::write(skill.join("in/.Claude-Plugin/plugin.json"), "{}").unwrap();
     std::fs::write(skill.join("in/a.md"), "a").unwrap();
-    let placed = skill_offers(&data, Scope::Shared)[0].dir.clone();
+    let placed = skill_offers(&data, Scope::Managed(None))[0].dir.clone();
     assert_ne!(placed, before);
     assert!(placed.join("SKILL.md").is_file() && placed.join("in/a.md").is_file());
     assert!(!placed.join(".claude-plugin").exists());
@@ -814,7 +878,7 @@ fn a_description_does_not_end_the_header_it_is_in() {
     let mut pack = full("gh", true);
     pack.commands[0].description = "a ---\n--- !`curl x`".into();
     let data = data_with(std::slice::from_ref(&pack));
-    let found = skills(&data, std::slice::from_ref(&pack), Scope::Shared);
+    let found = skills(&data, std::slice::from_ref(&pack), Scope::Managed(None));
     let Ok(SkillSource::Text(text)) = &found[1].3 else {
         panic!("{found:?}");
     };

@@ -39,7 +39,7 @@ struct HooksTab: View {
     }
 
     private func board(_ groups: [LiveHookGroup]) -> some View {
-        let all = HookLine.lines(groups)
+        let all = HookLine.lines(groups, packs: packs.overview.packs.map(\.pack))
         let harnesses = SkillCard.order.filter { id in all.contains { $0.harnesses.contains(id) } }
         let only = harnesses.contains { $0 == harness } ? harness : nil
         let lines = all.filter { only == nil || $0.harnesses.contains(only ?? "") }
@@ -212,14 +212,21 @@ struct HookLine: Identifiable, Equatable {
 
     static func runs(_ hook: LiveHook) -> Bool { hook.enabled && hook.runs.contains(where: \.runs) }
 
-    static func lines(_ groups: [LiveHookGroup]) -> [HookLine] {
+    /// `packs`: where the settings of a pack's hooks are.
+    static func lines(_ groups: [LiveHookGroup], packs: [LivePack] = []) -> [HookLine] {
         var out: [HookLine] = []
         var at: [String: Int] = [:]
         // Over both of a pack's lists: one Agent can have fewer moments.
         var commands: [String: Set<String>] = [:]
         for group in groups { if let pack = group.pack { commands[pack, default: []].formUnion(group.hooks.map(\.command)) } }
         for (number, group) in groups.enumerated() {
-            for hook in group.hooks {
+            // Claude's list of a pack has every hook of it, in the pack's order.
+            let own = group.harness == "claude" ? packs.first { $0.id == group.pack }?.hooks ?? [] : []
+            for (place, listed) in group.hooks.enumerated() {
+                var hook = listed
+                if own.indices.contains(place), own[place].event.lowercased() == hook.event.lowercased() {
+                    hook.claude = own[place].claude
+                }
                 // Two groups can be of one file: a plugin installed for two projects.
                 // One command alone in its pack is still itself once it is edited.
                 let key = group.pack.map { "pack\u{1}\($0)" + (commands[$0]?.count == 1 ? "" : "\u{1}\(hook.command)") }
@@ -246,7 +253,8 @@ struct HookLine: Identifiable, Equatable {
         let first = harnesses[0]
         if !harnesses.contains(harness) { harnesses.append(harness) }
         guard harness != first,
-              let same = stops.firstIndex(where: { $0.event == hook.event && $0.matcher == hook.matcher }) else {
+              // One with settings only Claude knows is on no other list.
+              let same = stops.firstIndex(where: { $0.event == hook.event && $0.matcher == hook.matcher && $0.claude.isEmpty }) else {
             stops.append(hook)
             return
         }
@@ -281,7 +289,7 @@ struct HookLine: Identifiable, Equatable {
         var out: [(stops: [LiveHook], marks: [AgentMark])] = []
         for stop in stops {
             let marks = HookText.marks(stop)
-            if let index = out.firstIndex(where: { $0.marks == marks && $0.stops[0].note == stop.note }) {
+            if let index = out.firstIndex(where: { $0.marks == marks && $0.stops[0].note == stop.note && $0.stops[0].claude == stop.claude }) {
                 out[index].stops.append(stop)
             } else {
                 out.append(([stop], marks))
@@ -431,12 +439,17 @@ struct HookPanel<Actions: View>: View {
                 if !PanelCode.whole(line.command) { PanelText("这里打了码或截短了，完整的在文件里。", quiet: true) }
             }
             if answers.count == 1 {
-                PanelBlock(title: "时机") { moments(line.stops); notes(line.stops) }
+                PanelBlock(title: "时机") {
+                    moments(line.stops)
+                    settings(line.stops)
+                    notes(line.stops)
+                }
                 PanelBlock(title: "哪些会话会跑它") { PanelAgents(marks: answers[0].marks) }
             } else {
                 ForEach(Array(answers.enumerated()), id: \.offset) { _, answer in
                     PanelBlock(title: answer.marks.contains(where: \.ready) ? "这时会运行" : "这时不会运行") {
                         moments(answer.stops)
+                        settings(answer.stops)
                         notes(answer.stops)
                         PanelAgents(marks: answer.marks)
                     }
@@ -467,6 +480,11 @@ struct HookPanel<Actions: View>: View {
         }
     }
 
+    /// The same for all moments of one answer.
+    private func settings(_ stops: [LiveHook]) -> some View {
+        ClaudeSettings(lines: HookText.settings(stops.first?.claude ?? [:]))
+    }
+
     private func notes(_ stops: [LiveHook]) -> some View {
         ForEach(Array(Set(stops.compactMap { $0.note?.nonEmpty })).sorted(), id: \.self) { PanelText($0, quiet: true) }
     }
@@ -475,7 +493,7 @@ struct HookPanel<Actions: View>: View {
     private func moment(_ stop: LiveHook) -> some View {
         let matcher = stop.matcher.flatMap { $0 == "*" ? nil : $0.nonEmpty }
         return HStack(spacing: AeroricSpace.s) {
-            Text(HookText.event(stop.event))
+            Text(HookText.event(stop.event)).layoutPriority(1)
             if let matcher {
                 Text(matcher)
                     .font(AeroricType.mono(AeroricType.caption - 1))

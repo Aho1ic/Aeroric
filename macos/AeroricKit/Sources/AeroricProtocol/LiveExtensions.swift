@@ -148,6 +148,9 @@ public struct LiveHook: Equatable, Sendable {
     public var enabled: Bool
     public var note: String?
     public var runs: [LiveHookRun]
+    /// A pack's settings only Claude knows (`LivePackHook.claude`). Not in this
+    /// reply: the page takes them from the pack.
+    public var claude: [String: JSONValue] = [:]
 
     public init(event: String, matcher: String? = nil, command: String, enabled: Bool = true, note: String? = nil,
                 runs: [LiveHookRun] = []) {

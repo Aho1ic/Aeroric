@@ -20,31 +20,23 @@ use crate::services::ok;
 
 pub use skills::Mount;
 
-/// Prepares the skills for one launch; returns the plugin folder for
-/// [`Mount::ClaudePlugin`]. A failure is logged and the session starts
-/// without them.
+/// Prepares the skills for one launch, a session of `project`; returns the
+/// plugin folder a Claude one is started with, which holds the packs' hooks too.
+/// A failure is logged and the session starts without them.
 pub fn prepare(
     context: &CoreContext,
     harness: &str,
+    project: Option<&str>,
     cwd: Option<&Path>,
     mount: Mount,
 ) -> Option<PathBuf> {
-    match skills::mount(context.paths.data_dir(), harness, cwd, mount) {
+    match skills::mount(context.paths.data_dir(), harness, project, cwd, mount) {
         Ok(plugin) => plugin,
         Err(reason) => {
             eprintln!("[aeroric] built-in skills not offered to {harness}: {reason}");
             None
         }
     }
-}
-
-/// The plugin of a Claude session with an Agent configuration: the packs' hooks
-/// open to `project`. A failure is logged and the session starts without them.
-pub fn prepare_hooks(context: &CoreContext, project: Option<&str>) -> Option<PathBuf> {
-    skills::claude_hooks_plugin(context.paths.data_dir(), project).unwrap_or_else(|reason| {
-        eprintln!("[aeroric] hooks not given to claude: {reason}");
-        None
-    })
 }
 
 pub fn register_builtin_skill_services(set: &mut ServiceSet, context: Arc<CoreContext>) {

@@ -42,7 +42,9 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
 }
 
 /// Exit code 2 is Claude's way to refuse, but only where there is something to
-/// refuse; elsewhere it is a failure as any other.
+/// refuse; elsewhere it is a failure as any other. A hook with `asyncRewake`
+/// wakes the model with it after the turn, and nothing in the message tells the
+/// two apart: what is said of a stop has to be true of both.
 fn can_refuse(event: &str) -> bool {
     matches!(
         event,
@@ -57,7 +59,7 @@ fn notice(event: &str, end: &End, line: Option<&str>) -> SessionUpdateKind {
         End::Refused => match event.to_ascii_lowercase().as_str() {
             "userpromptsubmit" => "拦下了这条消息",
             "precompact" => "拦下了压缩",
-            "stop" | "subagentstop" => "没让它停下",
+            "stop" | "subagentstop" => "要它接着做",
             "posttooluse" => "不同意这一步的结果",
             _ => "拦下了这一步",
         }

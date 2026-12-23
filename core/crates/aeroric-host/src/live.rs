@@ -284,32 +284,25 @@ impl Routing for HostRouting {
     }
 
     fn before_codex_session(&self, key: &ServerKey, project: &str, cwd: &str) {
-        let mount = match key {
-            ServerKey::Agent(agent) if agent == "codex" => {
-                crate::builtin_skills_services::Mount::CodexProject {
-                    project: Some(project),
-                }
-            }
-            // CU 2026-10-31: a configured Codex's home is shared by every
-            // project; its project's learned skills go into the project. The
-            // home is brought in line here too and not only when its server
-            // starts: that one runs on while a pack is taken from some projects.
-            ServerKey::Config(_) => {
-                if let Some(home) = self.codex_home(key).filter(|home| home.is_dir()) {
-                    crate::builtin_skills_services::prepare(
-                        &self.context,
-                        "codex",
-                        None,
-                        crate::builtin_skills_services::Mount::Home(&home),
-                    );
-                }
-                crate::builtin_skills_services::Mount::CodexProjectLearned
-            }
+        use crate::builtin_skills_services::Mount;
+        // CU 2026-10-31: a configured Codex's home is every project's, and what
+        // is limited to this one goes into the project. The home is brought in
+        // line here too and not only when its server starts: that one runs on
+        // while a pack is changed.
+        let home = match key {
+            ServerKey::Config(_) => self.codex_home(key).filter(|home| home.is_dir()),
+            _ => None,
+        };
+        let mount = match (key, &home) {
+            (ServerKey::Agent(agent), _) if agent == "codex" => Mount::CodexProject,
+            (ServerKey::Config(_), Some(home)) => Mount::Home(home),
+            (ServerKey::Config(_), None) => Mount::ProjectCopies,
             _ => return,
         };
         crate::builtin_skills_services::prepare(
             &self.context,
             "codex",
+            Some(project),
             Some(std::path::Path::new(cwd)),
             mount,
         );
@@ -891,6 +884,7 @@ fn dsh_acp_launcher(context: Arc<CoreContext>, key: AcpKey) -> AcpLauncher {
         crate::builtin_skills_services::prepare(
             &context,
             "dsh",
+            Some(&start.project_id),
             Some(std::path::Path::new(&start.cwd)),
             crate::builtin_skills_services::Mount::Home(&home),
         );
@@ -951,6 +945,7 @@ fn omp_launcher(context: Arc<CoreContext>, key: OmpKey) -> OmpLauncher {
             crate::builtin_skills_services::prepare(
                 &context,
                 "omp",
+                Some(&start.project_id),
                 Some(std::path::Path::new(&start.cwd)),
                 crate::builtin_skills_services::Mount::Home(home),
             );
@@ -1126,6 +1121,7 @@ fn omp_config_launcher(context: Arc<CoreContext>, config_id: String) -> OmpLaunc
         crate::builtin_skills_services::prepare(
             &context,
             "omp",
+            Some(&start.project_id),
             Some(std::path::Path::new(&start.cwd)),
             crate::builtin_skills_services::Mount::Home(&home),
         );
@@ -1305,10 +1301,9 @@ fn claude_launcher(context: Arc<CoreContext>, key: ClaudeKey) -> ClaudeLauncher 
             if let Some(plugin) = crate::builtin_skills_services::prepare(
                 &context,
                 "claude",
+                Some(&start.project_id),
                 Some(cwd),
-                crate::builtin_skills_services::Mount::ClaudePlugin {
-                    project: Some(&start.project_id),
-                },
+                crate::builtin_skills_services::Mount::ClaudePlugin,
             ) {
                 args.extend(plugin_args(&plugin));
             }
@@ -1322,15 +1317,15 @@ fn claude_launcher(context: Arc<CoreContext>, key: ClaudeKey) -> ClaudeLauncher 
                 .data_dir()
                 .join("agent-homes")
                 .join(&config.home_dir_name);
-            crate::builtin_skills_services::prepare(
+            // The home is several projects': what is limited to this one, and the
+            // hooks, are in a plugin of the process.
+            if let Some(plugin) = crate::builtin_skills_services::prepare(
                 &context,
                 "claude",
+                Some(&start.project_id),
                 Some(cwd),
                 crate::builtin_skills_services::Mount::Home(&home),
-            );
-            // The home is several projects'; the hooks go with the process.
-            let project = Some(start.project_id.as_str());
-            if let Some(plugin) = crate::builtin_skills_services::prepare_hooks(&context, project) {
+            ) {
                 args.extend(plugin_args(&plugin));
             }
             let token = aeroric_core::local_router::task_tokens::issue(
@@ -1547,6 +1542,7 @@ fn config_launcher(context: Arc<CoreContext>, config_id: String) -> Launcher {
             &context,
             "codex",
             None,
+            None,
             crate::builtin_skills_services::Mount::Home(&home),
         );
         let token_id = server_token_id(&config_id);
@@ -1646,22 +1642,29 @@ mod linked_folder_args {
     }
 
     /// 2026-12-23: a session of an Agent configuration is started with a plugin
-    /// of its project's hooks, and asked to say how each one ended; without a
-    /// hook there is neither.
+    /// of what is its project's, which is in no home. With a hook in it Claude is
+    /// asked to say how each one ended; another project has no plugin.
     #[test]
-    fn claude_gets_its_hooks_as_a_plugin_and_reports_them() {
+    fn claude_gets_its_projects_own_as_a_plugin_and_reports_its_hooks() {
         let data = std::env::temp_dir().join(format!("aeroric-hooks-{}", uuid::Uuid::new_v4()));
         let pack = data.join("packs/hook-1");
         std::fs::create_dir_all(&pack).unwrap();
         let text = serde_json::json!({"id": "hook-1", "name": "x", "confirmed": true,
-            "projects": ["p1"], "hooks": [{"event": "stop", "command": "say done"}]});
+            "projects": ["p1"], "hooks": [{"event": "stop", "command": "say done"}],
+            "commands": [{"name": "a1b2-standup", "body": "x"}]});
         std::fs::write(pack.join("pack.json"), text.to_string()).unwrap();
         let paths =
             aeroric_core::paths::AppPaths::with_data_dir(std::path::Path::new("/"), Some(&data));
         let context = CoreContext::read_only(paths);
-        let hooks = |project| crate::builtin_skills_services::prepare_hooks(&context, project);
-        assert_eq!(hooks(Some("p2")), None);
-        let plugin = hooks(Some("p1")).unwrap();
+        let home = data.join("agent-homes/a");
+        let prepare = |project| {
+            let mount = crate::builtin_skills_services::Mount::Home(&home);
+            crate::builtin_skills_services::prepare(&context, "claude", Some(project), None, mount)
+        };
+        assert_eq!(prepare("p2"), None);
+        let plugin = prepare("p1").unwrap();
+        let own = "skills/a1b2-standup";
+        assert!(plugin.join(own).join("SKILL.md").is_file() && !home.join(own).exists());
         let folder = plugin.to_string_lossy().into_owned();
         assert_eq!(
             plugin_args(&plugin),
@@ -1956,6 +1959,11 @@ mod linked_folder_args {
         assert!(home.join("skills/foo/SKILL.md").is_file());
         limit(serde_json::json!(["p1"]));
         session("p2");
+        assert!(std::fs::symlink_metadata(home.join("skills/foo")).is_err());
+        let copy = work.join(".agents/skills/foo/SKILL.md");
+        assert!(!copy.exists());
+        session("p1");
+        assert!(copy.is_file(), "its own project has it, beside the home");
         assert!(std::fs::symlink_metadata(home.join("skills/foo")).is_err());
         std::fs::remove_dir_all(&data).ok();
     }

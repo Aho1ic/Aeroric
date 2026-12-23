@@ -284,6 +284,7 @@ mod tests {
 
     use super::super::{evidence, Memory, MemoryError};
     use crate::extensions::builtin_skills::{learned_offers, Mount};
+    use crate::extensions::packs::Scope;
 
     fn rig() -> (Memory, std::path::PathBuf) {
         let data = std::env::temp_dir().join(format!("aeroric-skills-{}", uuid::Uuid::new_v4()));
@@ -379,6 +380,10 @@ mod tests {
         assert!(edited.versions.is_empty(), "pending edits make no version");
         let project = data.join("proj");
         std::fs::create_dir_all(&project).unwrap();
+        let projects = serde_json::json!([{"id": "p1", "path": project},
+            {"id": "p2", "path": data.join("other")}]);
+        std::fs::write(data.join("projects.json"), projects.to_string()).unwrap();
+        let (own, other) = (Scope::Session(Some("p1")), Scope::Session(Some("p2")));
         let accepted = memory
             .decide_proposal(&p.id, true, Some(project.clone()), 7)
             .unwrap();
@@ -386,10 +391,10 @@ mod tests {
             (accepted.state, accepted.active_version),
             (SkillProposalState::Accepted, Some(1))
         );
-        let offers = learned_offers(&data, Some(&project));
+        let offers = learned_offers(&data, own);
         assert_eq!(offers.len(), 1);
         assert_eq!(offers[0].version, "learned-v1");
-        assert!(learned_offers(&data, Some(&data.join("other"))).is_empty());
+        assert!(learned_offers(&data, other).is_empty());
 
         let v2 = memory
             .edit_proposal(
@@ -403,25 +408,24 @@ mod tests {
             )
             .unwrap();
         assert_eq!(v2.active_version, Some(2));
-        let offers = learned_offers(&data, Some(&data.join("other")));
+        let offers = learned_offers(&data, other);
         assert_eq!(offers[0].version, "learned-v2", "global now");
         assert!(std::fs::read_to_string(offers[0].dir.join("SKILL.md"))
             .unwrap()
             .contains("# v2"));
         let back = memory.use_version(&p.id, 1, 9).unwrap();
         assert_eq!(back.active_version, Some(1));
-        assert_eq!(
-            learned_offers(&data, Some(&project))[0].version,
-            "learned-v1"
-        );
+        assert_eq!(learned_offers(&data, own)[0].version, "learned-v1");
         memory.disable_skill(&p.id, true, 10).unwrap();
-        assert!(learned_offers(&data, Some(&project)).is_empty());
+        assert!(learned_offers(&data, own).is_empty());
         let home = data.join("home");
-        crate::extensions::builtin_skills::mount(&data, "omp", Some(&project), Mount::Home(&home))
+        let (id, cwd) = (Some("p1"), Some(project.as_path()));
+        crate::extensions::builtin_skills::mount(&data, "omp", id, cwd, Mount::Home(&home))
             .unwrap();
         assert!(!home.join("skills").join(&p.name).exists());
+        assert!(!project.join(".agents").exists());
         memory.disable_skill(&p.id, false, 11).unwrap();
-        assert_eq!(learned_offers(&data, Some(&project)).len(), 1);
+        assert_eq!(learned_offers(&data, own).len(), 1);
         assert_eq!(
             memory.decide_proposal(&p.id, false, None, 12),
             Err(MemoryError::WrongState)
